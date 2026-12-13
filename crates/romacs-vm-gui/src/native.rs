@@ -46,6 +46,7 @@ pub fn event_root(event: &InputEvent) -> Option<u64> {
         | InputEvent::KeyEdge(_)
         | InputEvent::SurfaceStreamEnded { .. }
         | InputEvent::SurfacePointer(_)
+        | InputEvent::SurfaceIme(_)
         | InputEvent::Tracked { .. } => return None,
     };
     (id != 0).then_some(id)

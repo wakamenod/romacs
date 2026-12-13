@@ -134,6 +134,9 @@ pub(super) struct RenderApp {
     pub(super) key_edges: bool,
     /// The pointer over surfaces, for Lisp, and its capture.
     pub(super) surface_pointers: super::surface_pointer::SurfacePointers,
+    /// The selected buffer composes the input method's text itself
+    /// (`ConfigCommand::SurfaceIme`).
+    pub(super) surface_ime: super::surface_ime::SurfaceImeRoute,
     /// The modifier keys the key edges saw down (`input::MODIFIER_KEYS`).
     pub(super) edge_modifier_keys: u8,
     pub(super) key_repeats: super::key_repeat::KeyRepeats,
@@ -305,6 +308,7 @@ impl RenderApp {
             #[cfg(target_os = "macos")]
             _input_source_watch: input_source_watch,
             key_edges: false,
+            surface_ime: super::surface_ime::SurfaceImeRoute::default(),
             surface_pointers: super::surface_pointer::SurfacePointers::default(),
             edge_modifier_keys: 0,
             key_repeats: super::key_repeat::KeyRepeats::default(),

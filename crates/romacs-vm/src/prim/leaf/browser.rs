@@ -18,6 +18,11 @@ fn dimension(value: Value) -> R<u32> {
     value.integer_value().and_then(|n| u32::try_from(n).ok()).map(|n| n.max(1)).ok_or_else(|| Fault::Wrong("natnump", value))
 }
 
+/// VALUE as an offset into a composition's text, in characters.
+fn offset_of(value: Value) -> R<u32> {
+    value.integer_value().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", value))
+}
+
 /// VALUE as a pixel coordinate.
 fn coordinate(value: Value) -> R<i32> {
     value.integer_value().and_then(|n| i32::try_from(n).ok()).ok_or_else(|| Fault::Wrong("fixnump", value))
@@ -198,6 +203,23 @@ impl Leaf<'_> {
     pub(crate) fn browser_type_text(&mut self, id: Value, text: Value) -> Out {
         let (page, text) = (page_id(id)?, self.string_text(text)?);
         self.browser_do(|host| host.text(page, &text))
+    }
+
+    pub(crate) fn browser_ime(&mut self, id: Value, action: Value, text: Value, (start, end): (Value, Value)) -> Out {
+        let page = page_id(id)?;
+        let ime = match self.symbol_name(action)?.as_str() {
+            "compose" => {
+                let text = self.string_text(text)?;
+                let length = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+                let offset = |value: Value| if value == Value::NIL { Ok(length) } else { offset_of(value) };
+                crate::BrowserIme::Compose { start: offset(start)?, end: offset(end)?, text }
+            }
+            "commit" => crate::BrowserIme::Commit(self.string_text(text)?),
+            "finish" => crate::BrowserIme::Finish,
+            "cancel" => crate::BrowserIme::Cancel,
+            _ => return Err(Fault::Error("IME step must be compose, commit, finish or cancel".into())),
+        };
+        self.browser_do(|host| host.ime(page, &ime))
     }
 
     pub(crate) fn browser_resize(&mut self, id: Value, width: Value, height: Value, scale: Value) -> Out {

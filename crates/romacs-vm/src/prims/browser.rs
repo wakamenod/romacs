@@ -57,6 +57,14 @@ fn romacs_browser_key(cx, id: Value, event: Value; optional editing: Value) { cx
 defsubr! { name = "romacs-browser--text", gnu = "romacs:browser", effect = Global,
 fn romacs_browser_text(cx, id: Value, string: Value) { cx.browser_type_text(id, string) }}
 
+// Take the input method's step ACTION on page ID's focused element:
+// `compose' makes its composition TEXT, selected from START to END in
+// characters (both nil: the caret at its end), `commit' replaces the
+// composition with TEXT and ends it, `finish' keeps its text and ends it,
+// and `cancel' drops it.  Nil.
+defsubr! { name = "romacs-browser--ime", gnu = "romacs:browser", effect = Global,
+fn romacs_browser_ime(cx, id: Value, action: Value; optional text: Value, start: Value, end: Value) { cx.browser_ime(id, action, text, (start, end)) }}
+
 // Do the pointer's ACTION on page ID at (X, Y) of its view, in CSS pixels,
 // with MODS, a list of `shift', `control' and `meta': ACTION is `move',
 // `leave', (down BUTTON CLICKS), (up BUTTON CLICKS), BUTTON 1, 2 or 3, or

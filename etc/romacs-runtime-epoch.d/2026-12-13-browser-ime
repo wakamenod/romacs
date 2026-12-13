@@ -1,0 +1,1 @@
+a page takes the input method's steps (romacs-browser--ime) and says where it shows them (its ime event)

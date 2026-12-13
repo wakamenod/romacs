@@ -31,11 +31,13 @@
 //! began before it asked.
 
 pub mod endpoint;
+pub mod ime;
 pub mod prompt;
 pub mod shm;
 pub mod stage;
 pub mod trace;
 
+pub use ime::Ime;
 pub use prompt::{Ask, Dialog, Download, DownloadAction, DownloadStatus, FileMode};
 
 use romacs_record::{ClassRange, Error, Reader, Writer};
@@ -46,8 +48,9 @@ pub const FRAME_CLASS: u16 = 4;
 pub const FRAME_NAME: &str = "browser-frames";
 /// The version both sides built from this source speak: 6 added
 /// [`Push::PopupOpened`], [`Request::PopupIds`] and the self-close flag of
-/// [`Push::Closed`].
-pub const VERSION: u16 = 6;
+/// [`Push::Closed`], 7 the input method's composition ([`Request::Ime`],
+/// [`Push::ImeBounds`]).
+pub const VERSION: u16 = 7;
 /// The least base of the ids the helper gives pages pages open; the
 /// session's own count from 1 and stay below it. Each helper's popups
 /// take ids above its base and below the next [`POPUP_BASE`] multiple.
@@ -162,6 +165,9 @@ pub enum Request {
     PromptReply { prompt: u64, ok: bool, values: Vec<String> },
     /// Do ACTION to download DOWNLOAD.
     Download { download: u32, action: DownloadAction },
+    /// A step of the input method's composition on the page's focused
+    /// element ([`ime`]).
+    Ime { page: u64, ime: Ime },
     /// The pages pages open take ids from BASE + 1 on, BASE a multiple of
     /// [`POPUP_BASE`] below [`POPUP_LIMIT`]: each helper the session starts
     /// gets a new one first, so no id names pages of two helpers.
@@ -274,6 +280,8 @@ pub mod kind {
     pub const DOWNLOAD: u16 = 15;
     /// base u64.
     pub const POPUP_IDS: u16 = 16;
+    /// page u64, then [`super::Ime`] (tag u8 and its fields).
+    pub const IME: u16 = 17;
 
     /// Helper: cef version str, chromium version str, api version u32.
     /// Sent once, after libcef initialised.
@@ -295,6 +303,9 @@ pub mod kind {
     /// Helper: opener u64, page u64, url str, disposition u8 (0 popup,
     /// 1 foreground tab, 2 background tab, 3 new window).
     pub const POPUP_OPENED: u16 = 28;
+    /// Helper: page u64, then bounds (0, or 1 and x, y, width, height,
+    /// each u32 two's complement): where the page shows its composition.
+    pub const IME_BOUNDS: u16 = 29;
 }
 
 impl Request {
@@ -329,6 +340,7 @@ impl Request {
             Request::PromptReply { prompt, ok, values } => (kind::PROMPT_REPLY, prompt::write_values(w.u64(*prompt).u8(u8::from(*ok)), values)),
             Request::Download { download, action } => (kind::DOWNLOAD, w.u32(*download).u8(action.code())),
             Request::PopupIds { base } => (kind::POPUP_IDS, w.u64(*base)),
+            Request::Ime { page, ime } => (kind::IME, ime.write(w.u64(*page))),
         };
         (kind, w.finish())
     }
@@ -371,6 +383,7 @@ impl Request {
             kind::PROMPT_REPLY => Request::PromptReply { prompt: r.u64()?, ok: r.u8()? != 0, values: prompt::read_values(&mut r)? },
             kind::DOWNLOAD => Request::Download { download: r.u32()?, action: DownloadAction::of(r.u8()?)? },
             kind::POPUP_IDS => Request::PopupIds { base: r.u64()? },
+            kind::IME => Request::Ime { page: r.u64()?, ime: Ime::read(&mut r)? },
             _ => return Ok(None),
         }))
     }
@@ -490,6 +503,9 @@ pub enum Push {
     /// yet), which wants to be shown as DISPOSITION says: it comes before
     /// anything else of PAGE's, whose first load's serial is 1.
     PopupOpened { opener: u64, page: u64, url: String, disposition: PopupDisposition },
+    /// Where PAGE shows its composition's selection end now, or that it
+    /// shows none.
+    ImeBounds { page: u64, bounds: Option<ime::Bounds> },
 }
 
 impl Push {
@@ -506,6 +522,7 @@ impl Push {
             Push::PromptGone { page, prompt } => (kind::PROMPT_GONE, w.u64(*page).u64(*prompt)),
             Push::Download { page, download } => (kind::DOWNLOAD_STATE, download.write(w.u64(*page))),
             Push::PopupOpened { opener, page, url, disposition } => (kind::POPUP_OPENED, w.u64(*opener).u64(*page).str(url).u8(disposition.code())),
+            Push::ImeBounds { page, bounds } => (kind::IME_BOUNDS, ime::Bounds::write(*bounds, w.u64(*page))),
         };
         (kind, w.finish())
     }
@@ -535,6 +552,7 @@ impl Push {
                 let Some(disposition) = PopupDisposition::of(r.u8()?) else { return Ok(None) };
                 Push::PopupOpened { opener, page, url, disposition }
             }
+            kind::IME_BOUNDS => Push::ImeBounds { page: r.u64()?, bounds: ime::Bounds::read(&mut r)? },
             _ => return Ok(None),
         }))
     }

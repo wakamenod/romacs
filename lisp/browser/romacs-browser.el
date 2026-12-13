@@ -108,6 +108,10 @@ wants to be shown as WHERE says (romacs-browser-popup.el).")
 (defvar-local romacs-browser-state nil
   "This buffer's page's state as its last event gave it.")
 
+(defun romacs-browser--live-p ()
+  "Whether this buffer shows a page that is not dead."
+  (and romacs-browser-page (not (plist-get (romacs-browser-page-state romacs-browser-page) :dead))))
+
 (defun romacs-browser-cef-runtime ()
   "The directory of the CEF runtime a start would try first: the first of
 `romacs-browser-cef-path' that holds one, or nil.  Starts no helper."

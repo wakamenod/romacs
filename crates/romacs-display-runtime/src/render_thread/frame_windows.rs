@@ -315,7 +315,7 @@ impl GuiFrameWindowState {
     }
 
     /// The IME cursor area last asked for.
-    #[cfg(test)]
+    #[cfg(any(test, target_os = "macos"))]
     pub(super) fn last_ime_cursor_area(&self) -> Option<ImeCursorArea> {
         self.last_ime_cursor_area
     }

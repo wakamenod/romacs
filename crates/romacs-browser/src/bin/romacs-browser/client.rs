@@ -248,6 +248,9 @@ wrap_render_handler! {
                 crate::paint::place_popup(self.page, (rect.x, rect.y, rect.width, rect.height));
             }
         }
+        fn on_ime_composition_range_changed(&self, _browser: Option<&mut Browser>, selected_range: Option<&Range>, character_bounds: Option<&[Rect]>) {
+            crate::ime::moved(self.page, selected_range, character_bounds.unwrap_or_default());
+        }
         fn on_virtual_keyboard_requested(&self, _browser: Option<&mut Browser>, input_mode: TextInputMode) {
             let editable = *input_mode.as_ref() != sys::cef_text_input_mode_t::CEF_TEXT_INPUT_MODE_NONE;
             update(self.page, |state| state.editable_focus = editable);

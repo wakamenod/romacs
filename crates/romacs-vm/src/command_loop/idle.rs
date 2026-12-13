@@ -734,6 +734,7 @@ mod tests {
         fn key(&mut self, _: u64, _: &crate::BrowserKey) -> Result<(), String> { Err("none".into()) }
         fn mouse(&mut self, _: u64, _: &crate::BrowserMouse) -> Result<(), String> { Err("none".into()) }
         fn text(&mut self, _: u64, _: &str) -> Result<(), String> { Err("none".into()) }
+        fn ime(&mut self, _: u64, _: &crate::BrowserIme) -> Result<(), String> { Err("none".into()) }
         fn close(&mut self, _: u64) -> Result<(), String> { Err("none".into()) }
         fn page_state(&mut self, _: u64) -> Result<crate::BrowserPageState, String> { Err("none".into()) }
         fn settled(&mut self, _: u64) -> Result<bool, String> { Err("none".into()) }

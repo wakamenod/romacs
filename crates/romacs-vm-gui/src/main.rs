@@ -2238,7 +2238,7 @@ fn run_surface_event(
     leave_evaluator_busy(vm, sender);
     if let Err(error) = result { echo::show(vm, &error)?; }
     if closed && close_window(vm, host, Lent { live, width, height })? { return Ok(true); }
-    if matches!(event, InputEvent::KeyEdge(_) | InputEvent::SurfacePointer(_)) {
+    if matches!(event, InputEvent::KeyEdge(_) | InputEvent::SurfacePointer(_) | InputEvent::SurfaceIme(_)) {
         if vm.echo_area_message_unshown() { echo::sync_current_message(vm)?; } // as after timers
         trigger.after_lisp(vm, false, live, previous, sender, host)?;
     } else { live.changed(); }

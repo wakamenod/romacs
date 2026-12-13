@@ -90,7 +90,7 @@ fn host(page: u64) -> Option<BrowserHost> { browser(page)?.host() }
 fn carry(request: Request) {
     match request {
         Request::Key { page, .. } | Request::Text { page, .. } | Request::Mouse { page, .. } | Request::Navigate { page, .. }
-        | Request::Go { page, .. } => match state::with(|helper| helper.offer(page, request)) {
+        | Request::Go { page, .. } | Request::Ime { page, .. } => match state::with(|helper| helper.offer(page, request)) {
             Some(Offer::Now(request)) => perform(request),
             Some(Offer::Held(Some(hold))) => arm(page, hold),
             _ => {}
@@ -143,7 +143,7 @@ fn perform(request: Request) {
         // A display arrives only before CEF starts, from a session that
         // gave a frame socket; once pages run it changes nothing.
         Request::Display { .. } | Request::Hidden { .. } => {}
-        Request::Key { page, .. } | Request::Text { page, .. } | Request::Mouse { page, .. } => give(page, &request),
+        Request::Key { page, .. } | Request::Text { page, .. } | Request::Mouse { page, .. } | Request::Ime { page, .. } => give(page, &request),
         Request::PromptReply { prompt, ok, values } => crate::prompts::reply(prompt, ok, &values),
         Request::Download { download, action } => crate::downloads::act(download, action),
         Request::PopupIds { base } => { state::with(|helper| helper.popup_ids(base)); }
@@ -175,6 +175,7 @@ fn give(page: u64, input: &Request) {
         }
         Request::Key { key, mods, text, .. } => crate::keys::press(page, &host, *key, *mods, text),
         Request::Text { text, .. } => crate::keys::commit(page, &host, text),
+        Request::Ime { ime, .. } => crate::ime::step(&host, ime),
         Request::Mouse { action, x, y, mods, .. } => {
             let held = state::with(|helper| helper.buttons(page, *action)).unwrap_or(0);
             crate::pointer::act(&host, *action, (*x, *y), *mods, held);

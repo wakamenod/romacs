@@ -57,6 +57,10 @@ pub enum BrowserEventKind {
     /// the fields name it (`:popup-page`), its URL and where it wants
     /// to be shown (`:disposition`).
     Popup,
+    /// Where the page shows the input method's composition moved: the
+    /// fields' `:x`, `:y`, `:width` and `:height`, in CSS pixels of its
+    /// view, or none once it shows none.
+    Ime,
 }
 
 impl BrowserEventKind {
@@ -75,6 +79,7 @@ impl BrowserEventKind {
             BrowserEventKind::PromptGone => "prompt-gone",
             BrowserEventKind::Download => "download",
             BrowserEventKind::Popup => "popup",
+            BrowserEventKind::Ime => "ime",
         }
     }
 }
@@ -103,6 +108,20 @@ pub enum BrowserField {
     /// A symbol: a prompt's type, a download's status.
     Symbol(&'static str),
     Flag(bool),
+}
+
+/// A step of the input method's composition on a page's focused element,
+/// offsets in characters of its text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BrowserIme {
+    /// The composition is now TEXT, selected from START to END.
+    Compose { text: String, start: u32, end: u32 },
+    /// Replace the composition with TEXT, ending it.
+    Commit(String),
+    /// Keep the composition's text, ending it.
+    Finish,
+    /// Drop the composition and its text.
+    Cancel,
 }
 
 /// What to do to a running download.
@@ -237,6 +256,8 @@ pub trait BrowserHost {
     fn key(&mut self, page: u64, key: &BrowserKey) -> Result<(), String>;
     /// Type TEXT into PAGE's focused element at once.
     fn text(&mut self, page: u64, text: &str) -> Result<(), String>;
+    /// Take the input method's step IME on PAGE's focused element.
+    fn ime(&mut self, page: u64, ime: &BrowserIme) -> Result<(), String>;
     /// Do the pointer's MOUSE on PAGE.
     fn mouse(&mut self, page: u64, mouse: &BrowserMouse) -> Result<(), String>;
     /// Close PAGE: a `Closed` event follows, and the page leaves. A dead

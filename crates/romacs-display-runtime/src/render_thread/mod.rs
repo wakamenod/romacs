@@ -7,6 +7,8 @@ mod asset_commands;
 mod bootstrap;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod external_frames;
+#[cfg(target_os = "macos")]
+mod ime_feed;
 pub(crate) mod busy_toast;
 pub(crate) mod child_frames;
 mod command_processing;
@@ -48,6 +50,7 @@ mod render_quality;
 mod runtime_tests;
 mod scroll_input;
 mod startup;
+mod surface_ime;
 mod surface_pointer;
 mod state;
 mod text_animations;

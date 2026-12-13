@@ -79,6 +79,8 @@ impl ApplicationHandler for RenderApp {
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         self.flush_surface_pointer(romacs_display_protocol::frame_time::observe_platform_now());
+        #[cfg(target_os = "macos")]
+        self.ime_feed(event_loop);
         self.handle_about_to_wait(event_loop);
         // Readiness decided in this pass goes out with it.
         self.send_answers(event_loop);

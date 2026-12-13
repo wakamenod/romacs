@@ -34,6 +34,7 @@ impl Vm {
     /// capture held for another buffer is let go.
     pub(crate) fn publish_input_wishes(&mut self) -> Result<()> {
         self.publish_key_edges()?;
+        self.publish_surface_ime()?;
         // Until a buffer first asks, one global read and nothing more.
         let asked = self.slot(SURFACE_POINTERS_ASKED);
         if self.variable_value(asked)? == Value::NIL {

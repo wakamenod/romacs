@@ -54,7 +54,7 @@ const SIDES: &[(&str, Side)] = &[
     ("display.bind_browser_surface", Through), ("display.attach_surface_stream", Through),
     ("display.detach_surface_stream", Through), ("display.surface_stream_attached", Through),
     ("display.bind_external_surface", Through), ("display.unbind_external_surface", Through),
-    ("display.set_key_edges", Through), ("display.set_surface_pointers", Through),
+    ("display.set_key_edges", Through), ("display.set_surface_pointers", Through), ("display.set_surface_ime", Through),
     ("display.set_modifier_policy", Through), ("display.decline_quit", Through), ("display.input_source", Through),
     ("display.capture_pointer", Through), ("display.release_pointer", Through),
     // fonts.rs: noted in the evaluator's own residency list; the command
@@ -92,7 +92,7 @@ const SIDES: &[(&str, Side)] = &[
     // browser_service.rs: the pages' mirror is locked against the thread
     // that reads the helper's pushes, and requests go down its socket.
     ("browser.open", Cross), ("browser.navigate", Cross), ("browser.go", Cross), ("browser.resize", Cross),
-    ("browser.set_hidden", Cross), ("browser.focus", Cross), ("browser.key", Cross), ("browser.text", Cross), ("browser.mouse", Cross),
+    ("browser.set_hidden", Cross), ("browser.focus", Cross), ("browser.key", Cross), ("browser.text", Cross), ("browser.ime", Cross), ("browser.mouse", Cross),
     ("browser.close", Cross), ("browser.page_state", Cross),
     ("browser.settled", Cross), ("browser.call", Cross), ("browser.take_reply", Cross), ("browser.cancel", Cross),
     ("browser.answer", Cross), ("browser.download", Cross),
@@ -102,7 +102,7 @@ const SIDES: &[(&str, Side)] = &[
     ("sender.submit_scene", Cross), ("sender.load_image", Cross), ("sender.retire_image", Cross),
     ("sender.debug_lose_device", Cross), ("sender.set_frame_alpha", Cross), ("sender.set_fullscreen", Cross), ("sender.set_title", Cross),
     ("sender.hide", Cross), ("sender.set_visual_config", Cross), ("sender.set_key_edges", Cross), ("sender.raise", Cross),
-    ("sender.set_surface_pointers", Cross), ("sender.capture_pointer", Cross), ("sender.release_pointer", Cross),
+    ("sender.set_surface_pointers", Cross), ("sender.set_surface_ime", Cross), ("sender.capture_pointer", Cross), ("sender.release_pointer", Cross),
     ("sender.set_modifier_policy", Cross), ("sender.decline_quit", Cross),
     ("sender.shutdown", Cross), ("sender.on_render", Cross), ("sender.create_model", Cross), ("sender.update_model", Cross),
     ("sender.create_document", Cross), ("sender.update_document", Cross), ("sender.free_surface", Cross),
@@ -239,6 +239,7 @@ impl DisplayHost for Counted<Box<dyn DisplayHost>> {
         fn decline_quit(&mut self) -> bool;
         fn input_source(&mut self, request: romacs_display_protocol::input_source::InputSourceRequest) -> Option<romacs_display_protocol::input_source::InputSourceAnswer>;
         fn set_surface_pointers(&mut self, on: bool);
+        fn set_surface_ime(&mut self, wish: Option<romacs_display_protocol::surface_ime::SurfaceIme>);
         fn capture_pointer(&mut self, surface: u32, generation: u64) -> Result<Option<u64>, String>;
         fn release_pointer(&mut self, reason: romacs_display_protocol::surface_pointer::PointerResetReason);
     }
@@ -299,6 +300,7 @@ impl crate::BrowserHost for Counted<Box<dyn crate::BrowserHost>> {
         fn key(&mut self, page: u64, key: &crate::BrowserKey) -> Result<(), String>;
         fn mouse(&mut self, page: u64, mouse: &crate::BrowserMouse) -> Result<(), String>;
         fn text(&mut self, page: u64, text: &str) -> Result<(), String>;
+        fn ime(&mut self, page: u64, ime: &crate::browser_host::BrowserIme) -> Result<(), String>;
         fn close(&mut self, page: u64) -> Result<(), String>;
         fn page_state(&mut self, page: u64) -> Result<crate::BrowserPageState, String>;
         fn settled(&mut self, page: u64) -> Result<bool, String>;

@@ -23,6 +23,7 @@ pub mod image_diagnostic;
 pub mod input_progress;
 pub mod key_edge;
 pub mod surface_pointer;
+pub mod surface_ime;
 pub mod key_repeat_log;
 pub(crate) mod layer;
 pub mod meter;

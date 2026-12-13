@@ -46,6 +46,7 @@ mod external_surfaces;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod no_external_surfaces;
 mod mac_app;
+mod surface_ime;
 
 impl PaintHost {
     /// Connect to this exact compositor, never the user's ambient X11 display.

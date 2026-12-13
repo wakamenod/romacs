@@ -15,6 +15,10 @@ fn every_request_reads_back() {
         Request::Close { page: 8 },
         Request::Shutdown,
         Request::PopupIds { base: 3 << 32 },
+        Request::Ime { page: 1, ime: Ime::Compose { text: "にほんご".into(), start: 4, end: 4 } },
+        Request::Ime { page: 1, ime: Ime::Commit { text: "日本語".into() } },
+        Request::Ime { page: 1, ime: Ime::Finish },
+        Request::Ime { page: 1, ime: Ime::Cancel },
         Request::Display { render_node: 0xe280, formats: vec![(0x3432_5241, 0), (0x3432_5258, 0x0200_0000_1876_7b03)] },
         Request::Key { page: 9, key: 0x41, mods: modifier::SHIFT | modifier::CONTROL, text: String::new(), commands: vec![] },
         Request::Key { page: 9, key: 0x41, mods: modifier::CONTROL, text: String::new(), commands: vec!["moveToBeginningOfLine".into()] },
@@ -58,6 +62,8 @@ fn every_push_reads_back() {
         Push::PopupOpened { opener: POPUP_BASE + 1, page: POPUP_BASE + 2, url: String::new(), disposition: PopupDisposition::ForegroundTab },
         Push::PopupOpened { opener: 2, page: POPUP_BASE + 3, url: "about:blank".into(), disposition: PopupDisposition::BackgroundTab },
         Push::PopupOpened { opener: 2, page: POPUP_BASE + 4, url: "x".into(), disposition: PopupDisposition::NewWindow },
+        Push::ImeBounds { page: 1, bounds: Some(ime::Bounds { x: -3, y: 40, width: 2, height: 24 }) },
+        Push::ImeBounds { page: 1, bounds: None },
     ];
     for push in pushes {
         let (kind, payload) = push.encode();
@@ -225,6 +231,13 @@ fn a_prompts_text_is_bounded_at_a_character() {
     let cut = prompt::bounded(&long);
     assert!(cut.len() <= prompt::MAX_TEXT && cut.chars().all(|c| c == 'é'));
     assert_eq!(prompt::bounded("short"), "short");
+}
+
+#[test]
+fn character_offsets_become_utf16_units() {
+    assert_eq!(ime::utf16_range("日本語", 1, 3), (1, 3));
+    assert_eq!(ime::utf16_range("a😀b", 2, 3), (3, 4));
+    assert_eq!(ime::utf16_range("ab", 5, 9), (2, 2));
 }
 
 #[test]

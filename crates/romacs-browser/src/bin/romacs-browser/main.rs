@@ -21,6 +21,7 @@ mod dialogs;
 mod downloads;
 mod ffi;
 mod gui;
+mod ime;
 mod keys;
 #[cfg(target_os = "macos")]
 mod loader;

@@ -485,6 +485,16 @@ impl BrowserHost for Service {
 
     fn text(&mut self, page: u64, text: &str) -> Result<(), String> { self.send(&Request::Text { page: self.page(page)?, text: text.to_owned() }) }
 
+    fn ime(&mut self, page: u64, ime: &romacs_vm::BrowserIme) -> Result<(), String> {
+        let ime = match ime {
+            romacs_vm::BrowserIme::Compose { text, start, end } => romacs_browser_proto::Ime::Compose { text: text.clone(), start: *start, end: *end },
+            romacs_vm::BrowserIme::Commit(text) => romacs_browser_proto::Ime::Commit { text: text.clone() },
+            romacs_vm::BrowserIme::Finish => romacs_browser_proto::Ime::Finish,
+            romacs_vm::BrowserIme::Cancel => romacs_browser_proto::Ime::Cancel,
+        };
+        self.send(&Request::Ime { page: self.page(page)?, ime })
+    }
+
     fn mouse(&mut self, page: u64, mouse: &romacs_vm::BrowserMouse) -> Result<(), String> {
         self.send(&crate::browser_mouse::request(self.page(page)?, mouse))
     }

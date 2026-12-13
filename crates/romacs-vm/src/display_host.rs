@@ -9,6 +9,7 @@ mod models;
 mod documents;
 mod key_edges;
 mod surface_streams;
+mod surface_ime;
 mod surface_pointer;
 pub(crate) use models::Surfaces;
 
@@ -248,6 +249,9 @@ pub trait DisplayHost {
     /// Send the pointer over surfaces (ON) or not: the selected buffer's
     /// `romacs-surface-pointer-function`.
     fn set_surface_pointers(&mut self, _on: bool) {}
+    /// The selected buffer composes the input method's text itself (WISH),
+    /// or not (None): its `romacs-surface-ime-function` and anchor.
+    fn set_surface_ime(&mut self, _wish: Option<romacs_display_protocol::surface_ime::SurfaceIme>) {}
     /// Capture the pointer for SURFACE as GENERATION; the display answers
     /// with a `capture` surface pointer event of that generation. A
     /// capture asked for before and not yet taken is superseded, never
@@ -316,6 +320,8 @@ pub(crate) struct Display {
     pub key_edges: bool,
     /// Whether it was told to send the pointer over surfaces.
     pub surface_pointers: bool,
+    /// What it was told of the selected buffer composing its text itself.
+    pub surface_ime: Option<romacs_display_protocol::surface_ime::SurfaceIme>,
     /// The last pointer capture asked of it: each request's own number.
     pub capture_generation: u64,
 }
@@ -330,7 +336,7 @@ impl Vm {
         self.set_var(objects, crate::Value::NIL);
         // Nor are the pane headers it painted: their bands and click maps.
         self.pane_headers = crate::display::HeaderParts::default();
-        let display = host.map(|host| Display { host: Box::new(crate::host_calls::Counted(host)), open: false, face_fonts: rustc_hash::FxHashMap::default(), font_objects: FontObjects::default(), surfaces: Surfaces::default(), key_edges: false, surface_pointers: false, capture_generation: 0 });
+        let display = host.map(|host| Display { host: Box::new(crate::host_calls::Counted(host)), open: false, face_fonts: rustc_hash::FxHashMap::default(), font_objects: FontObjects::default(), surfaces: Surfaces::default(), key_edges: false, surface_pointers: false, surface_ime: None, capture_generation: 0 });
         self.ui_set(display, |ui| &mut ui.display);
     }
     /// Put the frame on the attached display, as GNU's window-system
@@ -353,6 +359,21 @@ impl Vm {
     /// Whether the frame is on an open display: GNU's FRAME_WINDOW_P.
     pub(crate) fn window_system_open(&self) -> bool {
         self.ui_ref(|ui| ui.display.as_ref().is_some_and(|display| display.open)).unwrap_or(false)
+    }
+    /// EVENT, one of the display's special events, as Lisp reads it: a
+    /// native model's `(romacs-model ID TYPE PLIST)`, a document view's, a
+    /// key's edge, or a surface's pointer, composition step or stream end.
+    pub(crate) fn display_event_value(&mut self, event: crate::host_input::HostEvent) -> crate::Result<crate::Value> {
+        use crate::host_input::HostEvent;
+        Ok(match event {
+            HostEvent::Model { id, event } => self.model_event_value(id, &event),
+            HostEvent::Document { id, event } => self.document_event_value(id, &event),
+            HostEvent::KeyEdge(edge) => self.key_edge_value(edge),
+            HostEvent::SurfacePointer(pointer) => self.take_surface_pointer(pointer)?,
+            HostEvent::SurfaceIme(ime) => self.surface_ime_value(&ime)?,
+            HostEvent::SurfaceStreamEnded { stream_id, reason } => self.surface_stream_ended_value(stream_id, reason)?,
+            other => unreachable!("not a display event: {other:?}"),
+        })
     }
     /// GNU's frame type: the open display's backend symbol, else t.
     pub(crate) fn frame_type(&mut self) -> crate::Value {

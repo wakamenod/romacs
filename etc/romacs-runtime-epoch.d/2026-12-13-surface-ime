@@ -1,0 +1,1 @@
+the display hands a buffer that composes itself the input method's steps (romacs-surface-ime-function, romacs-surface-ime-anchor, romacs--surface-ime-dispatch)

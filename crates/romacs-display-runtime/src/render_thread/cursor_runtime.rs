@@ -3,7 +3,7 @@ use super::{ImeCursorArea, RenderApp};
 use crate::render_thread::cursor::CursorTarget;
 
 impl RenderApp {
-    fn ime_cursor_area_for_window_target(
+    pub(super) fn ime_cursor_area_for_window_target(
         window_state: &GuiFrameWindowState,
         target: &CursorTarget,
     ) -> ImeCursorArea {

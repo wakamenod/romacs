@@ -525,18 +525,13 @@ impl RenderApp {
                 self.handle_cursor_left(window_id);
             }
 
-            WindowEvent::MouseWheel {
-                device_id,
-                delta,
-                phase,
-            } => {
-                self.handle_mouse_wheel(window_id, device_id, delta, phase);
-            }
+            WindowEvent::MouseWheel { device_id, delta, phase } => self.handle_mouse_wheel(window_id, device_id, delta, phase),
 
             WindowEvent::RedrawRequested => self.draw_window(window_id),
 
             WindowEvent::ModifiersChanged(mods) => self.handle_modifiers_changed(mods),
 
+            WindowEvent::Ime(ime_event) if self.route_surface_ime(&ime_event) => {}
             WindowEvent::Ime(ime_event) => match ime_event {
                 // Surrounding-text support is not advertised by our IME policy.
                 winit::event::Ime::DeleteSurrounding { .. } => {}

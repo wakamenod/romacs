@@ -40,6 +40,7 @@
 (require 'romacs-browser-view)
 (require 'romacs-browser-popup)
 (require 'romacs-browser-pointer)
+(require 'romacs-browser-ime)
 (require 'romacs-mode-buffers)
 
 (declare-function romacs-browser--go "prims/browser.rs" (id how))
@@ -305,17 +306,15 @@ with romacs-term's generator, so the two share one key-ownership model."
       (unless (eq (current-local-map) map) (use-local-map map)))))
 
 (defun romacs-browser--set-key-state (state)
-  "Put this browser buffer's keys in STATE and update the mode line; the
-keymap follows when the next key sequence starts."
+  "Put this browser buffer's keys in STATE, its input method where STATE
+composes, and update the mode line; the keymap follows when the next key
+sequence starts."
   (unless (eq romacs-browser-key-state state)
     (setq romacs-browser-key-state state)
+    (romacs-browser-ime-follow state)
     (force-mode-line-update)))
 
 ;;;; The page
-
-(defun romacs-browser--live-p ()
-  "Whether this buffer shows a page that is not dead."
-  (and romacs-browser-page (not (plist-get (romacs-browser-page-state romacs-browser-page) :dead))))
 
 (defun romacs-browser--page ()
   "This buffer's live page, or a `user-error' saying there is none."
@@ -325,10 +324,9 @@ keymap follows when the next key sequence starts."
 (defun romacs-browser--eval (expression &optional timeout)
   "Evaluate the JavaScript EXPRESSION in this buffer's page, waiting at most
 TIMEOUT seconds (10 by default); return its value."
-  (plist-get (plist-get (romacs-browser-call (romacs-browser--page) "Runtime.evaluate"
-                                             (list :expression expression :returnByValue t) (or timeout 10))
-                        :result)
-             :value))
+  (let ((reply (romacs-browser-call (romacs-browser--page) "Runtime.evaluate"
+                                    (list :expression expression :returnByValue t) (or timeout 10))))
+    (plist-get (plist-get reply :result) :value)))
 
 (defun romacs-browser--zoom-badge ()
   "Return the mode line's zoom percentage badge when zoomed away from 100%."
@@ -389,9 +387,9 @@ area too."
   "React to this buffer's PAGE's event TYPE with PLIST, unless the buffer
 shows another page since: a state's title and focus edge and whether the
 page runs headless (`romacs-browser-status'); a finished load's history
-entry, and outside Passthrough the
-key state the loaded page's focus calls for (Insert in a text field the
-page focused, such as an `autofocus' one, else Normal); a death's line
+entry, and outside Passthrough the key state the loaded page's focus calls
+for (Insert in a text field the page focused, such as an `autofocus' one,
+else Normal); a death's line
 in place of the page; a page a page opened that closed itself leaves
 \(`romacs-browser-popup-closed')."
   (when (eq page romacs-browser-page)

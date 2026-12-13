@@ -60,6 +60,8 @@ pub enum HostEvent {
     KeyEdge(romacs_display_protocol::key_edge::KeyEdge),
     /// The pointer over a surface, read as `(romacs-surface-pointer ID KIND ...)` (`display_host/surface_pointer.rs`).
     SurfacePointer(romacs_display_protocol::surface_pointer::SurfacePointerEvent),
+    /// A step of the input method's composition, read as `(romacs-surface-ime KIND TEXT START END BUFFER)` (`display_host/surface_ime.rs`).
+    SurfaceIme(romacs_display_protocol::surface_ime::SurfaceImeStep),
     /// A surface stream's end, read as `(romacs-surface-stream-ended ID REASON)` (`display_host/surface_streams.rs`).
     SurfaceStreamEnded { stream_id: u64, reason: romacs_display_protocol::SurfaceStreamEnd },
 }
@@ -793,12 +795,8 @@ fn finish(vm: &mut Vm, (waited, out): (Result<()>, Out<'_>)) -> Result<()> {
             let frame = frame.and_then(|id| vm.frame_of_id(id).ok()).unwrap_or_else(|| vm.frame_value_peek());
             vm.list_value(&[kind, frame])
         }
-        // A native model's event: the special event `(romacs-model ID TYPE PLIST)`.
-        HostEvent::Model { id, event } => vm.model_event_value(id, &event),
-        HostEvent::Document { id, event } => vm.document_event_value(id, &event),
-        HostEvent::KeyEdge(edge) => vm.key_edge_value(edge),
-        HostEvent::SurfaceStreamEnded { stream_id, reason } => vm.surface_stream_ended_value(stream_id, reason)?,
-        HostEvent::SurfacePointer(pointer) => vm.take_surface_pointer(pointer)?,
+        event @ (HostEvent::Model { .. } | HostEvent::Document { .. } | HostEvent::KeyEdge(_) | HostEvent::SurfacePointer(_)
+                 | HostEvent::SurfaceIme(_) | HostEvent::SurfaceStreamEnded { .. }) => vm.display_event_value(event)?,
         HostEvent::Resize { .. } | HostEvent::Background | HostEvent::Process => unreachable!("background events are consumed by the wait"),
         // A window of one of several visible top-level frames closed:
         // GNU's `(delete-frame (FRAME))' special event, which

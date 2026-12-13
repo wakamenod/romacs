@@ -138,6 +138,9 @@ pub enum InputEvent {
     SurfaceStreamEnded { stream_id: u64, reason: romacs_display_protocol::SurfaceStreamEnd },
     /// The pointer over a surface the evaluator subscribed to, or captured.
     SurfacePointer(romacs_display_protocol::surface_pointer::SurfacePointerEvent),
+    /// A step of the input method's composition, for the buffer that
+    /// composes itself (`ConfigCommand::SurfaceIme`).
+    SurfaceIme(romacs_display_protocol::surface_ime::SurfaceImeStep),
     /// Renderer installed this presentation as its drawing and hit-test source.
     /// This editor-snapshot lifetime event is neither GPU submission nor native
     /// display confirmation. Ingestion emits it independently of frame pacing.
@@ -356,6 +359,9 @@ pub(crate) enum ConfigCommand {
     KeyEdges(bool),
     /// Surface pointer subscription and capture (`render_thread::surface_pointer`).
     Pointer(crate::render_thread::PointerCommand),
+    /// Whether the selected buffer composes the input method's text itself,
+    /// and where (`render_thread::surface_ime`).
+    SurfaceIme(Option<romacs_display_protocol::surface_ime::SurfaceIme>),
     /// What each modifier key of a Mac keyboard is to Emacs, for each kind
     /// of event, from GNU's NS modifier variables.
     #[cfg(target_os = "macos")]
@@ -606,6 +612,7 @@ impl RenderComms {
             InputEvent::KeyEdge(_) => "key-edge",
             InputEvent::SurfaceStreamEnded { .. } => "surface-stream-ended",
             InputEvent::SurfacePointer(_) => "surface-pointer",
+            InputEvent::SurfaceIme(_) => "surface-ime",
             InputEvent::PresentationActivated { .. } => "presentation-activated",
         }
     }

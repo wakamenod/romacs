@@ -13,6 +13,7 @@ impl RenderApp {
             }
             ConfigCommand::KeyEdges(on) => self.key_edges = on,
             ConfigCommand::Pointer(command) => self.handle_pointer_command(command),
+            ConfigCommand::SurfaceIme(wish) => self.set_surface_ime(wish),
             #[cfg(target_os = "macos")]
             ConfigCommand::ModifierPolicy(policies) => self.set_modifier_policy(policies),
             #[cfg(target_os = "macos")]

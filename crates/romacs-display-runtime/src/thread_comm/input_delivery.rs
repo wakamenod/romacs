@@ -21,7 +21,7 @@ pub(crate) fn is_lossy_input_event(event: &InputEvent) -> bool {
 pub fn is_discardable_user_input(event: &InputEvent) -> bool {
     match event {
         InputEvent::Tracked { event, .. } => is_discardable_user_input(event),
-        InputEvent::Key { .. } | InputEvent::PositionedPointer(_) => true,
+        InputEvent::Key { .. } | InputEvent::PositionedPointer(_) | InputEvent::SurfaceIme(_) => true,
         InputEvent::WindowResize { .. }
         | InputEvent::WindowClose { .. } | InputEvent::WindowFailed { .. }
         | InputEvent::WindowFocus { .. }
