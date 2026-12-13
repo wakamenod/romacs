@@ -5,24 +5,28 @@
 //! name borrowed from the C library could, once the thread exits, be given
 //! to another port, and `thread_info` would then read or wait on that one.
 //! A held right keeps the name the thread's own: once the thread is gone it
-//! is a dead name, which `thread_info` refuses.
+//! is a dead name, which `thread_info` refuses. And the process's threads
+//! by port name (`task_threads`), for a zygote that forks only alone.
 //!
 //! For worker VMs besides: a socket's `SIGIO` owner, a poll from a signal
-//! handler and a socket's send low-water mark.
+//! handler, a socket's send low-water mark and a process's memory
+//! footprint.
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 use std::sync::{Mutex, PoisonError};
 
-// UNSAFE(no crate in Cargo.lock wraps Mach ports, the libc crate deprecates its mach_thread_self and lacks addinherit_np)
+// UNSAFE(no crate in Cargo.lock wraps Mach ports, the libc crate deprecates its mach_thread_self and lacks addinherit_np and pthread_main_thread_np)
 // SAFETY: these are the system's own declarations (mach/mach_init.h,
-// mach/mach_port.h, spawn.h): the task's port, set before main and never
-// changed; mach_thread_self, which returns a new send right on the calling
-// thread's port; mach_port_deallocate, which gives a right back, taking
-// the task's port and the name; and the inherit file action, taking a
-// file-actions object and a descriptor.
+// mach/mach_port.h, spawn.h, pthread.h): the task's port, set before main
+// and never changed; mach_thread_self, which returns a new send right on
+// the calling thread's port; mach_port_deallocate, which gives a right
+// back, taking the task's port and the name; the inherit file action,
+// taking a file-actions object and a descriptor; and the main thread,
+// taking nothing.
 unsafe extern "C" {
     static mach_task_self_: libc::mach_port_t;
     fn mach_thread_self() -> libc::mach_port_t;
+    fn pthread_main_thread_np() -> libc::pthread_t;
     fn mach_port_deallocate(task: libc::mach_port_t, name: libc::mach_port_t) -> libc::kern_return_t;
     fn posix_spawn_file_actions_addinherit_np(actions: *mut libc::posix_spawn_file_actions_t, fd: libc::c_int) -> libc::c_int;
 }
@@ -130,6 +134,40 @@ pub(super) fn thread_id() -> i32 {
     i32::try_from(port).unwrap_or(i32::MAX)
 }
 
+/// The main thread's Mach port, as `thread_id` names a thread. In a child
+/// forked from another thread the main thread is gone: its port is then
+/// null (0), which names no thread.
+pub(super) fn main_thread() -> u32 {
+    // UNSAFE(rustix has no Mach thread ports: pthread_main_thread_np and pthread_mach_thread_np are the C library's)
+    // SAFETY: both take no memory of the caller and read the C library's
+    // own record of the main thread, which stays valid for the process's
+    // life, a forked child's too, where it outlives the thread it named.
+    unsafe { libc::pthread_mach_thread_np(pthread_main_thread_np()) }
+}
+
+/// The Mach ports of this process's threads (`task_threads`), as
+/// `thread_id` names each: the port names this task already holds for
+/// them, whose references the list added are dropped again.
+pub(super) fn threads() -> io::Result<Vec<u32>> {
+    let mut list: libc::thread_act_array_t = std::ptr::null_mut();
+    let mut count: libc::mach_msg_type_number_t = 0;
+    // UNSAFE(rustix has no Mach calls: task_threads is the kernel's Mach interface)
+    // SAFETY: task_threads writes the array it allocates and its length
+    // into the two locals; on success the array holds COUNT ports, each a
+    // send right of ours, which are read once, released, and the array
+    // freed with the size it was allocated as.
+    unsafe {
+        let task = mach_task_self_;
+        if libc::task_threads(task, &raw mut list, &raw mut count) != libc::KERN_SUCCESS {
+            return Err(io::Error::other("task_threads refused"));
+        }
+        let ports = std::slice::from_raw_parts(list, count as usize).to_vec();
+        for &port in &ports { mach_port_deallocate(task, port); }
+        libc::vm_deallocate(task, list as libc::vm_address_t, count as usize * size_of::<libc::thread_act_t>());
+        Ok(ports)
+    }
+}
+
 /// The length of a `c_int` socket option.
 #[expect(clippy::cast_possible_truncation, reason = "a c_int's size, 4, fits any socklen_t")]
 const INT_LEN: libc::socklen_t = size_of::<libc::c_int>() as libc::socklen_t;
@@ -176,4 +214,15 @@ pub(super) fn send_low_water(socket: BorrowedFd<'_>) -> io::Result<usize> {
     // SAFETY: getsockopt writes at most LEN bytes into the one c_int VALUE.
     super::sys::status(unsafe { libc::getsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDLOWAT, (&raw mut value).cast(), &raw mut len) })?;
     usize::try_from(value).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
+}
+
+/// PID's physical footprint in bytes (`proc_pid_rusage`): the memory
+/// Activity Monitor charges it, its shared pages counted whole. None once
+/// it is gone.
+pub(super) fn footprint(pid: i32) -> Option<u64> {
+    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
+    // UNSAFE(rustix has no proc_pid_rusage: libproc is the C library's)
+    // SAFETY: INFO is a zeroed rusage_info_v4, the record RUSAGE_INFO_V4
+    // asks the call to fill, and it is read only after a success.
+    unsafe { (libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, info.as_mut_ptr().cast()) == 0).then(|| info.assume_init().ri_phys_footprint) }
 }

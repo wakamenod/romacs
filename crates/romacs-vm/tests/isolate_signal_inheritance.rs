@@ -1,6 +1,3 @@
-// Linux's: worker VMs need `SOCK_SEQPACKET` and pidfds, and refuse to start elsewhere (src/host/isolate.rs).
-#![cfg(target_os = "linux")]
-
 #[path = "support/own_test.rs"]
 mod own_test;
 

@@ -517,11 +517,12 @@ pub fn exit_at_once(code: i32) -> ! {
 static FORKED: AtomicBool = AtomicBool::new(false);
 
 /// The threads of this process other than its main thread and the
-/// caller (/proc/self/task): those a fork from the caller would lose. A
-/// thread just joined stays listed while the kernel ends it, about
-/// 100 µs (`pthread_join` returns before Linux drops its
-/// /proc/self/task entry): one listed is asked again, up to 5 ms, before
-/// it is named.
+/// caller: those a fork from the caller would lose. A thread the system
+/// started for a framework counts: a `CoreFoundation` call that left one
+/// makes a zygote refuse to fork, rightly. A thread just joined stays
+/// listed while the kernel ends it, about 100 µs (`pthread_join` returns
+/// before Linux drops its /proc/self/task entry, and macOS its Mach
+/// port): one listed is asked again, up to 5 ms, before it is named.
 ///
 /// # Errors
 /// Reading the thread list failed.
@@ -538,10 +539,8 @@ pub fn other_threads() -> io::Result<Vec<i32>> {
 
 /// The threads /proc/self/task lists now, but the main thread and the
 /// caller.
+#[cfg(target_os = "linux")]
 fn listed_threads() -> io::Result<Vec<i32>> {
-    if cfg!(target_os = "macos") {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, "listing a process's threads is not available on this system"));
-    }
     let (main, caller) = (std::process::id() as i32, sys::thread_id());
     let mut others = Vec::new();
     for entry in std::fs::read_dir("/proc/self/task")? {
@@ -549,6 +548,15 @@ fn listed_threads() -> io::Result<Vec<i32>> {
         if tid != main && tid != caller { others.push(tid); }
     }
     Ok(others)
+}
+
+/// The threads `task_threads` lists now, by Mach port as `thread_id`
+/// names them, but the main thread and the caller.
+#[cfg(target_os = "macos")]
+fn listed_threads() -> io::Result<Vec<i32>> {
+    let (main, caller) = (sys::main_thread(), sys::thread_id());
+    Ok(sys::threads()?.into_iter().filter(|&port| port != main).map(|port| i32::try_from(port).unwrap_or(i32::MAX))
+        .filter(|&port| port != caller).collect())
 }
 
 /// fork(2) from a zygote isolate, which checked that no thread but the
@@ -690,10 +698,21 @@ pub fn thread_affinity(_tid: i32) -> Option<(u32, u64)> { None }
 
 /// PID's proportional set size, in kilobytes (/proc/PID/smaps_rollup);
 /// None once it is gone.
+#[cfg(target_os = "linux")]
 // HOST(pure): a process, user or system query
 pub fn process_pss(pid: i32) -> Option<u64> {
     let rollup = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).ok()?;
     rollup.lines().find_map(|line| line.strip_prefix("Pss:")?.split_whitespace().next()?.parse().ok())
+}
+
+/// PID's physical footprint, in kilobytes; None once it is gone. macOS
+/// has no proportional set size: a page a zygote's children share counts
+/// whole in each (ledger/divergences/VM2-ISOLATE-MACOS-FOOTPRINT.md).
+#[cfg(target_os = "macos")]
+// HOST(pure): a process, user or system query
+#[must_use]
+pub fn process_pss(pid: i32) -> Option<u64> {
+    sys::footprint(pid).map(|bytes| bytes / 1024)
 }
 
 /// Wait at GATE, a pipe's read end, until one byte arrives (true) or the
@@ -716,4 +735,18 @@ pub fn await_gate(gate: OwnedFd) -> bool {
 pub fn open_gate(gate: OwnedFd) -> io::Result<()> {
     self::gate(|| "gate".into())?;
     rustix::io::write(&gate, &[1u8]).map(drop).map_err(os)
+}
+
+#[cfg(test)]
+mod tests {
+    /// A thread just joined is no other thread: a fork right after the join
+    /// is not refused for it.
+    #[test]
+    fn a_joined_thread_is_not_another_thread() {
+        if !crate::alone_tests::in_child() { return; }
+        for _ in 0..200 {
+            std::thread::spawn(|| {}).join().unwrap();
+            assert_eq!(super::other_threads().unwrap(), Vec::<i32>::new());
+        }
+    }
 }

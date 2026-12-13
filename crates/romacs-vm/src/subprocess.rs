@@ -209,6 +209,11 @@ impl Table {
     pub(crate) fn is_empty(&self) -> bool {
         self.channels.is_empty() && self.waits.is_empty() && self.deleted.is_empty()
     }
+    /// Whether a child is held: a channel's, a wait's, one deleted and not
+    /// yet reaped, or an orphan the reaper keeps.
+    pub(crate) fn holds_children(&self) -> bool {
+        !self.is_empty() || REAPER.holds_orphans()
+    }
     pub(crate) fn insert_wait(&mut self, child: ChildWait) -> u64 {
         self.next_wait += 1;
         self.waits.insert(self.next_wait, child);

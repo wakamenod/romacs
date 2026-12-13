@@ -3,7 +3,7 @@
 //! the whole process, where every other test's pool starts its own, so the
 //! test runs again in a process of its own (romacs#422).
 
-// Linux's: worker VMs need `SOCK_SEQPACKET` and pidfds, and refuse to start elsewhere (src/host/isolate.rs).
+// Linux's: it counts the process's threads under /proc/self/task.
 #![cfg(target_os = "linux")]
 
 #[path = "support/own_test.rs"]

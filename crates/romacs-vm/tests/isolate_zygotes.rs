@@ -5,8 +5,8 @@
 //! preparation input retires the zygote; the kill and death paths settle
 //! futures and leave no process behind.
 
-// Linux's: worker VMs need `SOCK_SEQPACKET` and pidfds, and refuse to start elsewhere (src/host/isolate.rs).
-#![cfg(target_os = "linux")]
+#[path = "support/process_state.rs"]
+mod process_state;
 
 use romacs_vm::Vm;
 
@@ -47,16 +47,38 @@ fn ready_zygote(vm: &mut Vm) -> i64 {
     zygote_and_spare(vm).0
 }
 
-fn stat_field(pid: i64, field: usize) -> Option<String> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // Fields after the name, which ends at the last ')'.
-    stat[stat.rfind(')')? + 2..].split_whitespace().nth(field - 3).map(str::to_owned)
-}
-
 fn process_exists(pid: i64) -> bool {
-    stat_field(pid, 3).is_some_and(|state| state != "Z")
+    process_state::state(pid).is_some_and(|state| state != b'Z')
 }
 
+/// PID's parent, or None once no process has it.
+#[cfg(target_os = "linux")]
+fn parent(pid: i64) -> Option<i64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(") ")?.1.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// PID's parent, or None once no process has it.
+#[cfg(target_os = "macos")]
+fn parent(pid: i64) -> Option<i64> {
+    romacs_vm::host::process_record(i32::try_from(pid).ok()?).map(|record| record.ppid)
+}
+
+/// Every process's pid.
+#[cfg(target_os = "linux")]
+fn all() -> Vec<i64> {
+    std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok()).collect()
+}
+
+/// Every process's pid.
+#[cfg(target_os = "macos")]
+fn all() -> Vec<i64> {
+    romacs_vm::host::process_ids().unwrap_or_default().into_iter().map(i64::from).collect()
+}
+
+/// PID's name, as `set_process_name` gives it: Linux's alone, as macOS
+/// names the calling thread, not the process.
+#[cfg(target_os = "linux")]
 fn comm(pid: i64) -> String {
     std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default().trim().to_owned()
 }
@@ -90,6 +112,7 @@ fn numbers(out: &str) -> Vec<i64> {
 fn pooled_jobs_run_in_children_forked_for_one_job() {
     let mut vm = vm();
     let zygote = ready_zygote(&mut vm);
+    #[cfg(target_os = "linux")]
     assert_eq!(comm(zygote), "romacs-zygote");
     eval(&mut vm, "(setq events nil) (push (lambda (_iso event _data) (push event events)) isolate-error-functions)");
     let job = "(let* ((f (isolate-spawn '(lambda () (prog1 (list (emacs-pid) (random 1000000000) (boundp 'job-mark)) (setq job-mark t)))))
@@ -107,7 +130,8 @@ fn pooled_jobs_run_in_children_forked_for_one_job() {
     }
     // Each child was the zygote's, named a worker; the next spare is too.
     let (_, spare) = zygote_and_spare(&mut vm);
-    assert_eq!(stat_field(spare, 4).as_deref(), Some(zygote.to_string().as_str()));
+    assert_eq!(parent(spare), Some(zygote));
+    #[cfg(target_os = "linux")]
     assert_eq!(comm(spare), "romacs-worker");
     // A job that cannot be sent leaves the spare where it was: no child
     // is taken or forked for it.
@@ -177,10 +201,10 @@ fn kills_and_deaths_settle_and_leave_no_process() {
     // (Stopped first, so it cannot fork the child before it dies.)
     let out = eval(&mut vm, "(let* ((z (gethash nil romacs--isolate-zygotes))
                                     (zid (romacs--isolate-id (aref z 1))))
-                               (romacs--isolate-signal zid 19)
+                               (romacs--isolate-signal zid 'SIGSTOP)
                                (let* ((iso (romacs--isolate-zygote-fork z))
                                       (f (romacs--isolate-submit iso '+ '(2 3) nil nil nil)))
-                                 (romacs--isolate-signal zid 9)
+                                 (romacs--isolate-signal zid 'SIGKILL)
                                  (list (isolate-await f 10) (romacs--isolate-pid (romacs--isolate-id iso)))))");
     assert_eq!(out, "(5 nil)");
     eval(&mut vm, "(isolate-kill-all)");
@@ -659,6 +683,8 @@ fn the_pools_memory_limit_holds_jobs_back() {
     eval(&mut vm, "(isolate-kill-all)");
 }
 
+// Linux's: macOS binds no thread to processors.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_pools_width_follows_the_processors_its_zygote_is_pinned_to() {
     let mut vm = vm();
@@ -699,6 +725,8 @@ fn the_pools_width_follows_the_processors_its_zygote_is_pinned_to() {
     eval(&mut vm, "(isolate-kill-all)");
 }
 
+// Linux's: macOS binds no thread to processors.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_waiting_job_is_judged_by_its_own_zygotes_width() {
     let mut vm = vm();
@@ -730,14 +758,13 @@ fn a_waiting_job_is_judged_by_its_own_zygotes_width() {
     eval(&mut vm, "(isolate-kill-all)");
 }
 
-/// The live processes among PIDS and their children, from /proc: what
-/// runs, whatever the spawner's records believe.
+/// The live processes among PIDS and their children, from the kernel's
+/// records: what runs, whatever the spawner's records believe.
 fn live_family(pids: &[i64]) -> Vec<i64> {
     let mut found: Vec<i64> = pids.iter().copied().filter(|&pid| process_exists(pid)).collect();
-    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-        let Ok(pid) = entry.file_name().to_string_lossy().parse::<i64>() else { continue };
+    for pid in all() {
         if found.contains(&pid) || !process_exists(pid) { continue; }
-        if stat_field(pid, 4).and_then(|ppid| ppid.parse::<i64>().ok()).is_some_and(|ppid| pids.contains(&ppid)) {
+        if parent(pid).is_some_and(|ppid| pids.contains(&ppid)) {
             found.push(pid);
         }
     }
@@ -987,5 +1014,21 @@ fn a_signalling_callback_leaves_no_other_future_of_a_killed_worker_unsettled() {
                                (isolate-on-done a (lambda (_) (signal 'error (list \"A callback fails\"))))
                                (list (condition-case e (isolate-kill iso) (error (car (cdr e)))) (aref a 3) (aref b 3)))");
     assert_eq!(out, "(\"A callback fails\" isolate-killed isolate-killed)");
+    eval(&mut vm, "(isolate-kill-all)");
+}
+
+/// A worker whose preparation left a subprocess does not become a zygote:
+/// a child forked from it would share the process's pipes and hold its
+/// handle, which on macOS (a kqueue) the fork does not carry. Its jobs run
+/// on pooled workers, each with the warm function's process of its own.
+#[test]
+fn a_zygote_whose_preparation_left_a_subprocess_is_refused() {
+    let mut vm = vm();
+    eval(&mut vm, "(setq isolate-zygote-warm-functions '((isolate . (lambda () (setq exec-suffixes '(\"\"))
+                                                                      (make-process :name \"warm\" :command '(\"/bin/sleep\" \"3\") :noquery t)))))");
+    let out = eval(&mut vm, "(let ((f (isolate-spawn '(lambda () (processp (get-process \"warm\"))) :require '(isolate))))
+                               (list (isolate-await f 30) (aref (gethash '(isolate) romacs--isolate-zygotes) 3)
+                                     (aref (gethash '(isolate) romacs--isolate-zygotes) 6)))");
+    assert_eq!(out, "(t refused (isolate-refused (\"Cannot become a zygote\" \"a subprocess\")))");
     eval(&mut vm, "(isolate-kill-all)");
 }

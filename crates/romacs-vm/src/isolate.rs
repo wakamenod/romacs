@@ -28,6 +28,8 @@ use crate::frozen::{Backing, INLINE_LIMIT};
 use std::collections::VecDeque;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 
+#[cfg(target_os = "macos")]
+mod orphans;
 mod start;
 pub(crate) use start::refusal;
 pub use start::{refuse, worker_socket};
@@ -612,8 +614,14 @@ impl Vm {
         self.isolates.forked.len()
     }
 
-    /// Why this worker cannot fork now, or None.
+    /// Why this worker cannot fork now, or None. A child keeps only the
+    /// forking thread, and can use no handle on another process: on macOS
+    /// each is a kqueue, which a fork does not copy, and on Linux it would
+    /// watch and signal its parent's children. So the zygote forks holding
+    /// none but its own children's (`fork_child_reinit`).
     pub(crate) fn isolate_fork_refusal(&self) -> Option<String> {
+        if !self.isolates.workers.is_empty() { return Some("Workers of its own run beside the zygote".into()); }
+        if self.subprocesses.holds_children() { return Some("A subprocess of its own is not yet reaped".into()); }
         match crate::host::other_threads() {
             Ok(others) if others.is_empty() => None,
             Ok(others) => Some(format!("Threads {others:?} run beside the zygote's evaluator")),
@@ -629,8 +637,10 @@ impl Vm {
     /// It waits at GATE for the zygote's release, and exits unrun if the
     /// zygote ends first.
     fn fork_child_reinit(&mut self, socket: OwnedFd, zygote: i32, gate: OwnedFd) -> Result<()> {
-        // The zygote's children are not this child's: let go of their pidfds
-        // before the reset makes descriptors, which may take their numbers.
+        // The zygote's children are not this child's: let go of their pidfds,
+        // the only handles on other processes a fork keeps
+        // (`isolate_fork_refusal`), before the reset makes descriptors,
+        // which may take their numbers.
         self.isolates.forked.drain().for_each(|(_, pidfd)| crate::host::release_inherited_pidfd(pidfd));
         crate::host::forked_child_reset(zygote).map_err(|e| e.to_string())?;
         // HOST(escape): the worker exits when its gate closes unwritten: its parent sees the status
@@ -907,10 +917,13 @@ impl Vm {
     }
 
     /// A worker never forked dies (status unknown) once its zygote has,
-    /// whose socket, read before its death was settled, held no `forked'
+    /// whose socket, read before its death was settled, held no `forked`
     /// report for it: the zygote released no such child, so it ran
-    /// nothing. Whether any died.
+    /// nothing. Whether any died. On macOS a released child gets SIGTERM
+    /// once its zygote is gone, as Linux's death signal sends it there.
     fn settle_unforked(&mut self) -> bool {
+        #[cfg(target_os = "macos")]
+        orphans::end_orphans(&self.isolates.workers);
         let workers = &mut self.isolates.workers;
         let orphans: Vec<u64> = workers.iter()
             .filter(|(_, w)| w.status.is_none() && w.zygote.is_some_and(|z| unforkable(workers, z, w)))

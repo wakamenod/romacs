@@ -44,6 +44,11 @@ impl Reaper {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Whether an orphan, and so its pidfd, is kept.
+    pub(super) fn holds_orphans(&self) -> bool {
+        !self.lock().orphans.is_empty()
+    }
+
     /// Register ORPHANS and wake the thread, or start it. A start that fails
     /// keeps every orphan registered; the next handoff, a VM's drop or a
     /// process creation, tries again.
