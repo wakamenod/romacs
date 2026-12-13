@@ -49,7 +49,7 @@ impl GuiFrameNativeWindowState {
     /// Whether the compositor blends this surface's alpha; on an opaque
     /// surface frame transparency would only darken the frame.
     pub(in crate::render_thread) fn composites_alpha(&self) -> bool {
-        self.surface_config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied
+        crate::render_thread::bootstrap::blends_premultiplied(self.surface_backend, self.surface_config.alpha_mode)
     }
 
     /// Whether a present replaces an image still queued for the display

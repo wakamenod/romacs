@@ -306,7 +306,7 @@ fn configure_surface(
         width: size.width,
         height: size.height,
         present_mode: crate::presentation::pacing::present_mode(&caps.present_modes),
-        alpha_mode: composite_alpha_mode(&caps.alpha_modes),
+        alpha_mode: composite_alpha_mode(&caps.alpha_modes, adapter.get_info().backend),
         view_formats: vec![],
         desired_maximum_frame_latency: crate::presentation::pacing::MAXIMUM_FRAME_LATENCY,
     };
@@ -315,14 +315,31 @@ fn configure_surface(
     config
 }
 
-/// The surface's composite mode: pre-multiplied alpha, which `alpha' and
-/// `alpha-background' need, else the surface's first mode, opaque in effect.
-pub(super) fn composite_alpha_mode(modes: &[wgpu::CompositeAlphaMode]) -> wgpu::CompositeAlphaMode {
-    if modes.contains(&wgpu::CompositeAlphaMode::PreMultiplied) {
-        return wgpu::CompositeAlphaMode::PreMultiplied;
+/// Whether the compositor blends a surface of BACKEND composed in MODE as
+/// the pre-multiplied colour the renderer writes. Metal offers no
+/// `PreMultiplied`: its `PostMultiplied` is a `CAMetalLayer` that is not
+/// opaque, whose contents Core Animation always blends as pre-multiplied.
+/// Elsewhere `PostMultiplied` means straight alpha, which the renderer
+/// does not write.
+pub(super) fn blends_premultiplied(backend: wgpu::Backend, mode: wgpu::CompositeAlphaMode) -> bool {
+    match mode {
+        wgpu::CompositeAlphaMode::PreMultiplied => true,
+        wgpu::CompositeAlphaMode::PostMultiplied => backend == wgpu::Backend::Metal,
+        _ => false,
     }
-    eprintln!("romacs: surface composites {modes:?}, not pre-multiplied alpha; frame transparency renders opaque");
-    modes[0]
+}
+
+/// A surface of BACKEND's composite mode, of its MODES: one that blends
+/// pre-multiplied colour, which `alpha' and `alpha-background' need, else
+/// the first, opaque in effect.
+pub(super) fn composite_alpha_mode(modes: &[wgpu::CompositeAlphaMode], backend: wgpu::Backend) -> wgpu::CompositeAlphaMode {
+    let blending = [wgpu::CompositeAlphaMode::PreMultiplied, wgpu::CompositeAlphaMode::PostMultiplied]
+        .into_iter()
+        .find(|mode| modes.contains(mode) && blends_premultiplied(backend, *mode));
+    blending.unwrap_or_else(|| {
+        eprintln!("romacs: surface composites {modes:?}, not pre-multiplied alpha; frame transparency renders opaque");
+        modes[0]
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -342,6 +359,17 @@ pub(crate) fn build_render_event_loop(display: &super::DisplaySelection) -> Resu
         )
     })?;
     build_render_event_loop_wayland_stream(stream, socket)
+}
+
+/// macOS's event loop, on AppKit: a regular application, in the Dock and
+/// frontmost, even when started from a terminal and not from a bundle, with
+/// winit's application menu (About, Services, Hide, Quit).
+#[cfg(target_os = "macos")]
+pub(crate) fn build_render_event_loop(_display: &super::DisplaySelection) -> Result<EventLoop, String> {
+    use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+    let mut builder = EventLoop::builder();
+    builder.with_activation_policy(ActivationPolicy::Regular).with_default_menu(true);
+    builder.build().map_err(|error| format!("Cannot open the macOS window server: {error}"))
 }
 
 /// The caller retains an owned socket duplicate for cancellation of the actual
@@ -412,4 +440,25 @@ fn report_adapter(adapter: &wgpu::Adapter, device: &wgpu::Device) -> (wgpu::Back
         );
     }
     (info.backend, profile)
+}
+
+#[cfg(test)]
+mod composite_alpha_tests {
+    use super::*;
+    use wgpu::Backend::{Metal, Vulkan};
+    use wgpu::CompositeAlphaMode::{Inherit, Opaque, PostMultiplied, PreMultiplied};
+
+    #[test]
+    fn metal_blends_its_post_multiplied_layer_as_pre_multiplied() {
+        assert_eq!(composite_alpha_mode(&[Opaque, PostMultiplied], Metal), PostMultiplied);
+        assert!(blends_premultiplied(Metal, PostMultiplied));
+    }
+
+    #[test]
+    fn elsewhere_only_pre_multiplied_blends() {
+        assert_eq!(composite_alpha_mode(&[Opaque, PreMultiplied, PostMultiplied], Vulkan), PreMultiplied);
+        assert_eq!(composite_alpha_mode(&[Inherit, PostMultiplied], Vulkan), Inherit);
+        assert!(!blends_premultiplied(Vulkan, PostMultiplied));
+        assert!(!blends_premultiplied(Metal, Opaque));
+    }
 }

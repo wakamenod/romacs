@@ -91,7 +91,6 @@ mod window_commands;
 mod window_events;
 
 pub(crate) use bootstrap::run_render_loop_current_thread;
-#[cfg(target_os = "linux")]
 pub(crate) use bootstrap::build_render_event_loop;
 pub use display_selection::DisplaySelection;
 pub(crate) use display_selection::PixelPolicy;
