@@ -152,17 +152,29 @@ impl RegionWriter {
     pub fn fd(&self) -> BorrowedFd<'_> { self.fd.as_fd() }
 
     /// Copy BYTES into the region; `None` when it has no room for them.
-    pub fn put(&mut self, bytes: &[u8]) -> Option<Span> {
-        let span = self.ring.allocate(bytes.len() as u64)?;
-        let (offset, len) = self.map.place(span)?;
-        // SAFETY: the ring gives out spans inside the mapping's capacity
-        // that overlap no live span, so the destination is LEN mapped,
-        // writable bytes; BYTES is ordinary memory and cannot overlap a
-        // shared mapping this struct owns alone in this process. No
-        // reference into the mapping is formed. No crate copies into
-        // memory another process shares without this: a safe slice of it
-        // would claim an exclusivity the reader's process can break.
-        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.map.0.as_mut_ptr().add(offset), len) };
+    pub fn put(&mut self, bytes: &[u8]) -> Option<Span> { self.put_parts(&[bytes]) }
+
+    /// Copy PARTS into the region one after another, as one span (a
+    /// picture's rows, gathered from a larger one); `None` when it has no
+    /// room for them.
+    pub fn put_parts(&mut self, parts: &[&[u8]]) -> Option<Span> {
+        let span = self.ring.allocate(parts.iter().map(|part| part.len() as u64).sum())?;
+        let (mut offset, len) = self.map.place(span)?;
+        let end = offset + len;
+        for part in parts {
+            // SAFETY: the ring gives out spans inside the mapping's capacity
+            // that overlap no live span, and the parts' lengths sum to the
+            // span's, so each destination is PART's length of mapped,
+            // writable bytes before END; PART is ordinary memory and cannot
+            // overlap a shared mapping this struct owns alone in this
+            // process. No reference into the mapping is formed. No crate
+            // copies into memory another process shares without this: a
+            // safe slice of it would claim an exclusivity the reader's
+            // process can break.
+            unsafe { std::ptr::copy_nonoverlapping(part.as_ptr(), self.map.0.as_mut_ptr().add(offset), part.len()) };
+            offset += part.len();
+        }
+        debug_assert_eq!(offset, end, "the parts fill the span");
         Some(span)
     }
 
@@ -231,20 +243,29 @@ impl RegionReader {
     /// # Errors
     /// [`Error::Span`] for a span outside the region.
     pub fn copy(&self, span: Span) -> Result<Vec<u8>, Error> {
-        let (offset, len) = self.map.place(span).ok_or(Error::Span(span))?;
-        let mut bytes = Vec::<u8>::with_capacity(len);
-        // SAFETY: SPAN was checked to lie inside the mapping, which stays
-        // mapped and backed (the file cannot shrink), and the destination
-        // is a fresh allocation of that capacity. The source is read
-        // through a raw pointer, never a reference, since another process
-        // may write it; whatever bytes arrive are plain u8. No crate reads
-        // memory another process writes without this: a safe slice of it
-        // would promise bytes that cannot change under it.
-        unsafe {
-            std::ptr::copy_nonoverlapping(self.map.0.as_ptr().add(offset), bytes.as_mut_ptr(), len);
-            bytes.set_len(len);
-        }
+        // Checked before the allocation: a peer's span may claim any length.
+        let (_, len) = self.map.place(span).ok_or(Error::Span(span))?;
+        let mut bytes = vec![0; len];
+        self.copy_into(span, &mut bytes)?;
         Ok(bytes)
+    }
+
+    /// Copy the bytes of SPAN into OUT, which is as long, as [`Self::copy`]
+    /// does; a picture's rows go straight where the GPU reads them.
+    ///
+    /// # Errors
+    /// [`Error::Span`] for a span outside the region or not OUT's length.
+    pub fn copy_into(&self, span: Span, out: &mut [u8]) -> Result<(), Error> {
+        let (offset, len) = self.map.place(span).filter(|&(_, len)| len == out.len()).ok_or(Error::Span(span))?;
+        // SAFETY: SPAN was checked to lie inside the mapping, which stays
+        // mapped and backed (the file cannot shrink), and OUT is ordinary
+        // memory of that length. The source is read through a raw pointer,
+        // never a reference, since another process may write it; whatever
+        // bytes arrive are plain u8. No crate reads memory another process
+        // writes without this: a safe slice of it would promise bytes that
+        // cannot change under it.
+        unsafe { std::ptr::copy_nonoverlapping(self.map.0.as_ptr().add(offset), out.as_mut_ptr(), len) };
+        Ok(())
     }
 }
 
@@ -266,6 +287,26 @@ mod tests {
         writer.release(first).unwrap();
         writer.release(second).unwrap();
         assert_eq!(writer.live(), 0);
+    }
+
+    #[test]
+    fn a_span_copies_into_a_slice_its_length() {
+        let mut writer = RegionWriter::create(4096).unwrap();
+        let reader = RegionReader::open(writer.fd()).unwrap();
+        let span = writer.put(b"rows").unwrap();
+        let mut out = [0; 4];
+        reader.copy_into(span, &mut out).unwrap();
+        assert_eq!(&out, b"rows");
+        assert_eq!(reader.copy_into(span, &mut [0; 3]), Err(Error::Span(span)));
+    }
+
+    #[test]
+    fn parts_cross_as_one_span() {
+        let mut writer = RegionWriter::create(4096).unwrap();
+        let reader = RegionReader::open(writer.fd()).unwrap();
+        let span = writer.put_parts(&[b"ab", b"", b"cde"]).unwrap();
+        assert_eq!(reader.copy(span).unwrap(), b"abcde");
+        assert_eq!(writer.put_parts(&[&[0; 4000], &[0; 100]]), None, "no room");
     }
 
     #[test]
