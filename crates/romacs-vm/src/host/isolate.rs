@@ -517,9 +517,28 @@ pub fn exit_at_once(code: i32) -> ! {
 static FORKED: AtomicBool = AtomicBool::new(false);
 
 /// The threads of this process other than its main thread and the
-/// caller (/proc/self/task): those a fork from the caller would lose.
-// HOST(pure): reads /proc/self/task
+/// caller (/proc/self/task): those a fork from the caller would lose. A
+/// thread just joined stays listed while the kernel ends it, about
+/// 100 µs (`pthread_join` returns before Linux drops its
+/// /proc/self/task entry): one listed is asked again, up to 5 ms, before
+/// it is named.
+///
+/// # Errors
+/// Reading the thread list failed.
+// HOST(pure): a process, user or system query
 pub fn other_threads() -> io::Result<Vec<i32>> {
+    let mut found = listed_threads()?;
+    for _ in 0..50 {
+        if found.is_empty() { break; }
+        std::thread::sleep(std::time::Duration::from_micros(100));
+        found = listed_threads()?;
+    }
+    Ok(found)
+}
+
+/// The threads /proc/self/task lists now, but the main thread and the
+/// caller.
+fn listed_threads() -> io::Result<Vec<i32>> {
     if cfg!(target_os = "macos") {
         return Err(io::Error::new(io::ErrorKind::Unsupported, "listing a process's threads is not available on this system"));
     }
