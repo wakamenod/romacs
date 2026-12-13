@@ -21,6 +21,7 @@ pub mod key_repeat_log;
 pub(crate) mod layer;
 pub mod meter;
 pub mod model;
+pub mod modifier_policy;
 pub mod monitor;
 pub mod document;
 pub mod motion_spec;
