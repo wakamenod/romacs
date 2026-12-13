@@ -235,8 +235,12 @@ Romacs asks `xdg-open', and signals as GNU does when it fails."
 
 ;; GNU's NS port says what a Mac keyboard's modifier keys are, binds its
 ;; Command keys and takes the application's Quit (nsterm.m, ns-win.el); on
-;; macOS, Romacs's display does, through romacs-macos.el.
-(when (eq system-type 'darwin) (load "romacs-macos.el" nil t t))
+;; macOS, Romacs's display does, through romacs-macos.el.  emacs-plus's
+;; NS build also reads and selects macOS's input sources from Lisp, as
+;; romacs-macos-ime.el does here.
+(when (eq system-type 'darwin)
+  (load "romacs-macos.el" nil t t)
+  (load "romacs-macos-ime.el" nil t t))
 
 (provide 'romacs-pgtk)
 ;;; romacs-pgtk.el ends here

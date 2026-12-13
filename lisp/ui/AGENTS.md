@@ -8,16 +8,16 @@ the in-buffer UI kit.  Full UI language and `7+1` surface contract: `doc/ui.org`
 
 - Chrome & themes: `lisp/ui/romacs-faces.el`, `lisp/ui/romacs-chrome.el`, `lisp/ui/romacs-theme.el`,
   `lisp/ui/romacs-theme-roles.el`, `lisp/ui/romacs-pane-header.el` (windows' tab lines, no mode lines).
-- Layers & popups: `lisp/ui/romacs-layer.el` (placement, glass, toasts,
-  workspace window), `lisp/ui/romacs-floater.el` (kinds, focus, the hide
-  seam, key-taking), `lisp/ui/romacs-popup.el` (menus, hints, cards,
-  drawers), `lisp/ui/romacs-input.el` (floating inputs).
+- Layers & popups: `lisp/ui/romacs-layer.el` (placement, glass, toasts, workspace window),
+  `lisp/ui/romacs-floater.el` (kinds, focus, the hide seam, key-taking), `lisp/ui/romacs-popup.el`
+  (menus, hints, cards, drawers), `lisp/ui/romacs-input.el` (floating inputs).
 - Buffer UI: `lisp/ui/romacs-key-hint.el`, `lisp/ui/romacs-list.el`,
   `lisp/ui/romacs-sections.el`, `lisp/ui/romacs-grid.el`, `lisp/ui/romacs-truncate.el`,
   `lisp/ui/romacs-working.el`, `lisp/ui/romacs-search-floater.el`.
 - In-buffer kit: `lisp/ui/romacs-ui.el` (rules, pills, chips, callouts),
   `lisp/ui/romacs-ui-faces.el` (its derived faces), `lisp/ui/romacs-ui-motion.el`
   (GPU marks, sweeps, beacons, flashes, badge), `lisp/ui/romacs-ui-showcase.el`.
+- Window-system glue: `lisp/ui/romacs-pgtk.el`, on macOS `lisp/ui/romacs-macos.el` and `lisp/ui/romacs-macos-ime.el`.
 - Reusable UI mechanisms only; never imports domain packages (`lisp/agents/`,
   `lisp/packages/gnosis/`, `lisp/mail/`, `lisp/browser/`).
 

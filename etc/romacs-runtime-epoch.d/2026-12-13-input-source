@@ -1,0 +1,1 @@
+romacs-macos-ime.el asks the display about macOS's input sources through romacs--input-source.
