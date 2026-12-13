@@ -268,18 +268,29 @@ impl PaintSender {
         command: impl FnOnce(std::time::Instant, u64) -> ClipboardCommand,
         answer: fn(crate::thread_comm::Reply) -> Result<T, String>,
     ) -> Result<T, String> {
+        self.request_reply("clipboard", |expires_at, request| RenderCommand::Clipboard(command(expires_at, request)), answer)
+    }
+
+    /// A WHAT request by id, answered within a second: COMMAND made with
+    /// its deadline and id, its reply read by ANSWER.
+    fn request_reply<T: Send + 'static>(
+        &self,
+        what: &str,
+        command: impl FnOnce(std::time::Instant, u64) -> RenderCommand,
+        answer: fn(crate::thread_comm::Reply) -> Result<T, String>,
+    ) -> Result<T, String> {
         let expires_at = std::time::Instant::now() + std::time::Duration::from_secs(1);
         let (reply, response) = crossbeam_channel::bounded(1);
         let request = self.next_request();
         self.facts.expect(request, Box::new(move |done| { let _ = reply.send(answer(done)); }));
-        if let Err(error) = self.commands.try_send(RenderCommand::Clipboard(command(expires_at, request))) {
+        if let Err(error) = self.commands.try_send(command(expires_at, request)) {
             self.facts.forget(request);
-            return Err(format!("clipboard request could not be queued: {error}"));
+            return Err(format!("{what} request could not be queued: {error}"));
         }
         self.proxy.wake_up();
         response.recv_deadline(expires_at).map_err(|error| match error {
-            crossbeam_channel::RecvTimeoutError::Timeout => "clipboard request timed out".to_owned(),
-            crossbeam_channel::RecvTimeoutError::Disconnected => "clipboard reply channel closed".to_owned(),
+            crossbeam_channel::RecvTimeoutError::Timeout => format!("{what} request timed out"),
+            crossbeam_channel::RecvTimeoutError::Disconnected => format!("{what} reply channel closed"),
         })?
     }
 

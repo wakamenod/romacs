@@ -1,6 +1,7 @@
 //! The evaluator's side of the seam: one thread takes the render thread's
 //! two streams.  Facts (what rendered, the adapter, lost images, the
-//! native-model renderer, the pointer, key-repeat timing) and replies to
+//! native-model renderer, the pointer, key-repeat timing, macOS's input
+//! source) and replies to
 //! the evaluator's requests come on their own stream and are taken at once:
 //! facts kept as state the evaluator reads, replies handed to their
 //! waiters.  Input events come in order, with backpressure, and are passed
@@ -57,6 +58,9 @@ pub(crate) struct State {
     browser_display: Option<(u64, Vec<(u32, u64)>)>,
     /// The monitors and the root frames on each, as last reported.
     monitors: Vec<romacs_display_protocol::Monitor>,
+    /// macOS's selected keyboard input source, once the display told it.
+    #[cfg(target_os = "macos")]
+    input_source: Option<romacs_display_protocol::input_source::SelectedSource>,
 }
 
 /// What answers a request when its reply comes: called once, on the bridge.
@@ -117,6 +121,8 @@ fn apply(state: &mut State, fact: Fact) -> Notice {
         }
         Fact::BrowserDisplay(display) => { state.browser_display = display; Notice::Nothing }
         Fact::Monitors(monitors) => { state.monitors = monitors; Notice::Nothing }
+        #[cfg(target_os = "macos")]
+        Fact::InputSource(source) => { state.input_source = Some(source); Notice::Nothing }
         Fact::Reply { .. } => Notice::Nothing,
     }
 }
@@ -177,6 +183,8 @@ impl Facts {
     pub(crate) fn pointer(&self) -> Option<(u64, (i32, i32))> { self.state().pointer }
 
     pub(crate) fn monitors(&self) -> Vec<romacs_display_protocol::Monitor> { self.state().monitors.clone() }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn input_source(&self) -> Option<romacs_display_protocol::input_source::SelectedSource> { self.state().input_source.clone() }
 
     pub(crate) fn window_size(&self, frame: u64) -> Option<(u32, u32)> { self.state().sizes.get(&frame).copied() }
 
@@ -368,6 +376,20 @@ mod tests {
         assert_eq!(wakes.load(std::sync::atomic::Ordering::Relaxed), 4);
         kept.take(Fact::FrameClosed(2));
         assert!(kept.wait_for_render(2, 0, Duration::ZERO).is_err(), "a closed window's sample goes");
+    }
+
+    /// macOS's selected input source is the one told last, none before.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_selected_input_source_is_the_one_told_last() {
+        use romacs_display_protocol::input_source::SelectedSource;
+        let kept = Facts::default();
+        assert_eq!(kept.input_source(), None);
+        let japanese = SelectedSource { id: Some("com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese".into()), ascii_capable: false };
+        let abc = SelectedSource { id: Some("com.apple.keylayout.ABC".into()), ascii_capable: true };
+        kept.take(Fact::InputSource(japanese));
+        kept.take(Fact::InputSource(abc.clone()));
+        assert_eq!(kept.input_source(), Some(abc));
     }
 
     /// The pointer is over one window: leaving a window it already entered

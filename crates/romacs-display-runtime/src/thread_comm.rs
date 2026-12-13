@@ -154,6 +154,8 @@ pub enum Reply {
     Done(Result<(), String>),
     /// Clipboard text, its absence, or why it could not be read.
     Text(Result<Option<String>, String>),
+    /// What macOS's input sources answered (`ConfigCommand::InputSource`).
+    InputSource(romacs_display_protocol::input_source::InputSourceAnswer),
 }
 
 /// What the render thread tells the evaluator's input bridge on its own
@@ -203,6 +205,11 @@ pub enum Fact {
     /// The monitors as the window system last reported them, each with
     /// the native root frames on it (`render_thread::monitors`).
     Monitors(Vec<romacs_display_protocol::Monitor>),
+    /// macOS's selected keyboard input source now: at the display's
+    /// start, after a selection Lisp asked for, and on each change macOS
+    /// reports (`crate::macos_input_source`).
+    #[cfg(target_os = "macos")]
+    InputSource(romacs_display_protocol::input_source::SelectedSource),
 }
 
 /// Frame reference in commands flowing from Emacs to the render thread.
@@ -357,6 +364,10 @@ pub(crate) enum ConfigCommand {
     /// session (`crate::app_quit`).
     #[cfg(target_os = "macos")]
     DeclineQuit,
+    /// Lisp's request about macOS's keyboard input sources, answered on
+    /// the main thread as `Reply::InputSource` to `request`.
+    #[cfg(target_os = "macos")]
+    InputSource { query: romacs_display_protocol::input_source::InputSourceRequest, request: u64 },
 }
 
 /// Clipboard requests routed through the display owner to its serialized worker.

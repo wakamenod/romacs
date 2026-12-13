@@ -56,7 +56,8 @@ romacs-dmabuf = { workspace = true, features = ["testing"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
-objc2-foundation = { workspace = true, features = ["NSData", "NSString"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSData", "NSLocale", "NSString"] }
+objc2-core-foundation = { workspace = true, features = ["CFArray", "CFDictionary", "CFNotificationCenter", "CFNumber", "CFString"] }
 objc2-app-kit = { workspace = true, features = ["NSApplication", "NSImage", "NSMenu", "NSMenuItem", "NSResponder"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

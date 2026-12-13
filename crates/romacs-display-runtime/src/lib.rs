@@ -12,8 +12,8 @@
 // parameters (geometry, handles, callbacks); folding them into structs is a
 // separate refactor, so this bulk category is allowed crate-wide.
 #![allow(clippy::too_many_arguments)]
-// Unsafe code lives in `wayland_guest` and `macos_app` alone, behind safe
-// functions.
+// Unsafe code lives in `wayland_guest`, `macos_app` and
+// `macos_input_source` alone, behind safe functions.
 #![deny(unsafe_code)]
 
 #[cfg(any(target_os = "macos", test))]
@@ -29,6 +29,9 @@ pub mod host_types;
 pub mod input_bridge;
 #[cfg(target_os = "macos")]
 mod macos_app;
+#[cfg(target_os = "macos")]
+#[expect(unsafe_code, reason = "HIToolbox's input sources have no safe binding")]
+mod macos_input_source;
 pub mod paint_host;
 mod presentation;
 mod presentation_feedback;

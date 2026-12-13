@@ -125,6 +125,11 @@ pub(super) struct RenderApp {
     /// request to quit to Lisp (`crate::app_quit`).
     #[cfg(target_os = "macos")]
     pub(super) quit_delegate: Option<objc2::rc::Retained<crate::macos_app::QuitDelegate>>,
+    /// The watch that tells the evaluator macOS's selected keyboard input
+    /// source as it changes (`crate::macos_input_source`), held for its
+    /// drop.
+    #[cfg(target_os = "macos")]
+    pub(super) _input_source_watch: Option<crate::macos_input_source::Watch>,
     /// Whether each key's edges go to the evaluator (`ConfigCommand::KeyEdges`).
     pub(super) key_edges: bool,
     /// The pointer over surfaces, for Lisp, and its capture.
@@ -260,6 +265,9 @@ impl RenderApp {
 
         #[cfg(target_os = "macos")]
         let quit_delegate = crate::macos_app::install_quit_delegate(comms.input_tx.clone());
+        #[cfg(target_os = "macos")]
+        let input_source_watch = objc2::MainThreadMarker::new()
+            .map(|on_main| crate::macos_input_source::watch(on_main, comms.facts_tx.clone()));
 
         let requested_visual_config = VisualConfig::default();
         let backend_profile = RenderBackendProfile::default();
@@ -294,6 +302,8 @@ impl RenderApp {
             menu_keys: None,
             #[cfg(target_os = "macos")]
             quit_delegate,
+            #[cfg(target_os = "macos")]
+            _input_source_watch: input_source_watch,
             key_edges: false,
             surface_pointers: super::surface_pointer::SurfacePointers::default(),
             edge_modifier_keys: 0,
