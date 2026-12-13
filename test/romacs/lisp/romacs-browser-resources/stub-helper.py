@@ -295,11 +295,18 @@ def show_display(sock, frames):
     os.write(frames, f'display {node} {formats}\n'.encode())
 
 
+def runtime_home(here):
+    """Where the staged runtime's files, and so the test's marks, are:
+    beside the helper on Linux, in the bundle's framework on macOS."""
+    framework = os.path.join(here, '..', 'Frameworks', 'Chromium Embedded Framework.framework')
+    return framework if os.path.isdir(framework) else here
+
+
 def main():
     args = sys.argv[1:]
     sock = int(args[args.index('--control-fd') + 1])
     profile = args[args.index('--profile') + 1]
-    here = os.path.dirname(os.path.abspath(sys.argv[0]))
+    here = runtime_home(os.path.dirname(os.path.abspath(sys.argv[0])))
     if os.path.exists(os.path.join(here, 'STUB-ABI')):
         print('cef_api_hash(15100) is NULL: libcef 0.0 does not serve API 15100', file=sys.stderr)
         sys.exit(3)

@@ -681,9 +681,18 @@ mod tests {
     fn scratch(name: &str) -> (PathBuf, PathBuf) {
         let dir = std::env::temp_dir().join(format!("romacs-browser-service-{}-{name}", std::process::id()));
         let cef = dir.join("cef");
-        std::fs::create_dir_all(&cef).expect("the runtime's directory");
-        for file in ["libcef.so", "icudtl.dat"] { std::fs::write(cef.join(file), "").expect("the runtime's file"); }
+        let files: &[&str] = if cfg!(target_os = "macos") { &["Resources/icudtl.dat"] } else { &["libcef.so", "icudtl.dat"] };
+        for file in files.iter().map(|file| marks(&cef).join(file)) {
+            std::fs::create_dir_all(file.parent().expect("a file's directory")).expect("the runtime's directory");
+            std::fs::write(file, "").expect("the runtime's file");
+        }
         (dir, cef)
+    }
+
+    /// Where the runtime CEF keeps its files, which the stub reads its
+    /// marks from once staged: CEF itself, on macOS its framework.
+    fn marks(cef: &Path) -> PathBuf {
+        if cfg!(target_os = "macos") { cef.join(romacs_browser_proto::stage::FRAMEWORK) } else { cef.to_path_buf() }
     }
 
     /// A service whose helpers stage under DIR, painting for FRAMES.
@@ -845,7 +854,7 @@ mod tests {
     #[test]
     fn shutdown_during_start_handoff_tracks_and_ends_the_child() {
         let (dir, cef) = scratch("handoff");
-        std::fs::write(cef.join("STUB-SLOW"), b"").expect("slow marker");
+        std::fs::write(marks(&cef).join("STUB-SLOW"), b"").expect("slow marker");
         let mut svc = service(&dir, None);
         let open = BrowserOpen { url: "about:blank".into(), cef_path: vec![cef], helper: Some(STUB.into()), profile: None, ..open() };
         let _page = svc.open(&open).expect("open");
@@ -866,7 +875,7 @@ mod tests {
     #[test]
     fn explicit_shutdown_during_startup_then_final_exit_cleans_after_exit() {
         let (dir, cef) = scratch("explicit-startup");
-        std::fs::write(cef.join("STUB-SLOW"), b"").expect("slow marker");
+        std::fs::write(marks(&cef).join("STUB-SLOW"), b"").expect("slow marker");
         let mut svc = service(&dir, None);
         let open = BrowserOpen { url: "about:blank".into(), cef_path: vec![cef], helper: Some(STUB.into()), profile: None, ..open() };
         let _page = svc.open(&open).expect("open");

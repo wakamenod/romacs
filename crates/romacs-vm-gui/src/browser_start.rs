@@ -26,7 +26,17 @@ use crate::browser_log::{self, BrowserLog};
 /// How long a helper has to say it is ready.
 const READY_WITHIN: Duration = Duration::from_secs(20);
 /// What the user does when no runtime starts.
+#[cfg(not(target_os = "macos"))]
 const ADVICE: &str = "Install your distribution's cef package (Arch: pacman -S cef), or add its directory to `romacs-browser-cef-path'.";
+/// What the user does when no runtime starts.
+#[cfg(target_os = "macos")]
+const ADVICE: &str = "Unpack a CEF binary distribution for macOS, and add its directory to `romacs-browser-cef-path'.";
+/// What a runtime directory holds.
+#[cfg(not(target_os = "macos"))]
+const RUNTIME: &str = "libcef.so beside icudtl.dat";
+/// What a runtime directory holds.
+#[cfg(target_os = "macos")]
+const RUNTIME: &str = "Chromium Embedded Framework.framework";
 /// How the helper's stderr line begins when the profile is locked.
 const LOCKED: &str = "profile-locked: ";
 /// The most of the helper's stderr kept.
@@ -142,7 +152,7 @@ pub(crate) fn start_error(searched: &[PathBuf], tried: &[(PathBuf, String)]) -> 
     let lines: Vec<String> = if tried.is_empty() {
         let dirs: Vec<String> = searched.iter().map(|dir| dir.display().to_string()).collect();
         let dirs = if dirs.is_empty() { "no directory (romacs-browser-cef-path is empty)".to_owned() } else { dirs.join(", ") };
-        vec![format!("No CEF runtime (libcef.so beside icudtl.dat) in {dirs}.")]
+        vec![format!("No CEF runtime ({RUNTIME}) in {dirs}.")]
     } else {
         tried.iter().map(|(dir, why)| format!("{}: {why}", dir.display())).collect()
     };
@@ -439,6 +449,8 @@ mod tests {
     fn the_start_error_names_each_directory_and_what_to_do() {
         let searched = [PathBuf::from("/usr/lib/cef"), PathBuf::from("/opt/cef")];
         let none = start_error(&searched, &[]);
+        assert_eq!(none, format!("The browser could not start.\nNo CEF runtime ({RUNTIME}) in /usr/lib/cef, /opt/cef.\n{ADVICE}"));
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(none, "The browser could not start.\nNo CEF runtime (libcef.so beside icudtl.dat) in /usr/lib/cef, /opt/cef.\n\
                           Install your distribution's cef package (Arch: pacman -S cef), or add its directory to `romacs-browser-cef-path'.");
         let tried = [(PathBuf::from("/usr/lib/cef"), "this libcef does not serve the API the helper was built for: hash abc".to_owned()),

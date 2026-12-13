@@ -14,6 +14,7 @@
 
 (require 'ert)
 (require 'cl-lib)
+(require 'romacs-test-cef (expand-file-name "romacs-test-cef" (file-name-directory (or load-file-name buffer-file-name))))
 (require 'romacs-browser)
 (require 'romacs-browser-dialogs)
 (require 'romacs-browser-downloads)
@@ -233,9 +234,8 @@ is recorded."
          (romacs-browser-dialogs--queue nil)
          (romacs-browser-dialogs--asking nil)
          (noninteractive t))
-    (make-directory cef)
-    (dolist (file '("libcef.so" "icudtl.dat")) (write-region "" nil (expand-file-name file cef) nil 'silent))
-    (write-region log nil (expand-file-name "STUB-LOG" cef) nil 'silent)
+    (romacs-test-cef-runtime cef)
+    (write-region log nil (expand-file-name "STUB-LOG" (romacs-test-cef-home cef)) nil 'silent)
     (romacs-browser-shutdown)
     (unwind-protect
         (let ((page (romacs-browser-open-page "about:blank")))
