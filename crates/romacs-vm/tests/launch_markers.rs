@@ -11,12 +11,18 @@ mod own_test;
 
 use romacs_vm::host::{self, LAUNCH_MARKERS};
 
+/// PATH, or for a directory every file beneath it.
+fn sources(path: std::path::PathBuf) -> Vec<std::path::PathBuf> {
+    if !path.is_dir() {
+        return vec![path];
+    }
+    std::fs::read_dir(&path).unwrap().flat_map(|entry| sources(entry.unwrap().path())).collect()
+}
+
 #[test]
 fn the_host_never_changes_the_environment() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = vec![root.join("host.rs")];
-    files.extend(std::fs::read_dir(root.join("host")).unwrap().map(|entry| entry.unwrap().path()));
-    for file in files {
+    for file in [root.join("host.rs"), root.join("host")].into_iter().flat_map(sources) {
         let source = std::fs::read_to_string(&file).unwrap();
         for call in ["set_var(", "remove_var(", "setenv(", "unsetenv(", "putenv(", "clearenv("] {
             assert!(!source.contains(call), "{} calls {call}: the environment is never changed", file.display());

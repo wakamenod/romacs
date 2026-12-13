@@ -6,7 +6,11 @@
 //! to another port, and `thread_info` would then read or wait on that one.
 //! A held right keeps the name the thread's own: once the thread is gone it
 //! is a dead name, which `thread_info` refuses.
+//!
+//! For worker VMs besides: a socket's `SIGIO` owner and a poll from a
+//! signal handler.
 use std::io;
+use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 use std::sync::{Mutex, PoisonError};
 
 // UNSAFE(no crate in Cargo.lock wraps Mach ports, the libc crate deprecates its mach_thread_self and lacks addinherit_np)
@@ -124,4 +128,25 @@ pub(super) fn thread_id() -> i32 {
     // SAFETY: pthread_self is the calling thread; the name is only read.
     let port = unsafe { libc::pthread_mach_thread_np(libc::pthread_self()) };
     i32::try_from(port).unwrap_or(i32::MAX)
+}
+
+/// fcntl(`F_SETOWN`): `SIGIO` for SOCKET goes to this process. rustix has
+/// no `F_SETOWN`.
+pub(super) fn own_signals(socket: BorrowedFd<'_>) -> io::Result<()> {
+    // UNSAFE(rustix has no F_SETOWN: fcntl's owner commands are the C library's)
+    // SAFETY: fcntl takes a descriptor the caller borrows and two integers,
+    // and reads no memory.
+    super::sys::status(unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_SETOWN, libc::getpid()) })
+}
+
+/// Whether FD, a socket a signal handler holds as a raw number, has hung
+/// up: its peer closed. A poll for `POLLIN` that does not wait, since macOS
+/// reports `POLLHUP` only beside an asked `POLLIN`. Async-signal-safe.
+pub(super) fn hung_up(fd: RawFd) -> bool {
+    let mut set = [libc::pollfd { fd, events: libc::POLLIN, revents: 0 }];
+    // UNSAFE(rustix's poll takes borrowed descriptors, and borrowing the raw number a signal handler holds is unsafe)
+    // SAFETY: poll reads and writes the one pollfd SET owns; a descriptor
+    // is only a number to it, and one closed meanwhile answers POLLNVAL.
+    let ready = unsafe { libc::poll(set.as_mut_ptr(), 1, 0) };
+    ready == 1 && set[0].revents & libc::POLLHUP != 0
 }

@@ -14,7 +14,8 @@
 //! delivered as an ordinary string.
 //!
 //! Lifecycle, as the design states it: a worker installs `PR_SET_PDEATHSIG`
-//! and checks its parent's pid; SIGTERM ends its loop and drops its VM, whose
+//! (on macOS it watches its control socket's hang-up instead,
+//! `host::end_with_spawner`) and checks its parent's pid; SIGTERM ends its loop and drops its VM, whose
 //! subprocess table sends SIGHUP to each unreaped child's group; after a
 //! SIGKILL the parent signals, through the pidfds the worker reported and had
 //! not retired, the original process group of each such child
@@ -24,7 +25,11 @@
 use super::*;
 use crate::frozen::{Backing, INLINE_LIMIT};
 use std::collections::VecDeque;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
+
+mod start;
+pub(crate) use start::refusal;
+pub use start::{refuse, worker_socket};
 
 mod wait;
 
@@ -33,9 +38,6 @@ const HEADER: usize = 10;
 /// hello.
 const PACKET: usize = INLINE_LIMIT + 1024;
 const FLAG_SEALED: u8 = 1;
-/// How long a worker has to end after SIGTERM, past `isolate-kill-timeout',
-/// the spawner's own escalation while it lives.
-const TERMINATION_SECONDS: u32 = 2;
 
 /// Frame kinds. `fork' (spawner to zygote: make a child, whose socket
 /// rides beside the frame), `forked' (zygote to spawner: its pid and
@@ -656,9 +658,12 @@ impl Vm {
         self.measure_retained_payload();
     }
 
-    /// In a worker: descriptor FD is the socket to the spawner (peer 0).
+    /// In a worker: descriptor FD is the socket to the spawner (peer 0),
+    /// on macOS its life line (`host::end_with_spawner`; Linux's is set once).
     pub(crate) fn isolate_adopt_parent(&mut self, socket: OwnedFd) {
         let _ = crate::host::set_nonblocking(socket.as_fd());
+        #[cfg(target_os = "macos")]
+        let _ = crate::host::end_with_spawner(socket.as_fd());
         let peer = Peer::new(socket);
         *PARENT_SOCKET.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = std::sync::Arc::downgrade(&peer.socket);
         self.isolates.parent = Some(peer);
@@ -817,7 +822,7 @@ impl Vm {
             // a time. A worker reads its wake pipe and its spawner's socket
             // here itself, and keeps its own poll.
             let main = self.isolates.parent.is_none() && self.worker_wake_fd().is_none();
-            let ready = if main { self.poll_quittable(&fds, timeout) } else { crate::subprocess::poll(&fds, timeout) }
+            let ready = if main { self.poll_quittable(&fds, timeout) } else { start::worker_poll(&fds, timeout) }
                 .map_err(|e| e.to_string())?;
             let ready: Vec<RawFd> = fds.iter().zip(ready).filter(|(_, r)| *r != 0).map(|((fd, _), _)| *fd).collect();
             let mut news = false;
@@ -1048,68 +1053,6 @@ impl Vm {
     pub(crate) fn isolate_inbox_len(&self, id: u64) -> usize {
         self.peer(id).map_or(0, |p| p.inbox.len())
     }
-}
-
-/// A worker's start: SIGTERM once its spawner's thread is gone, the
-/// spawner PARENT checked against the pid this process has now (a parent
-/// gone before the prctl leaves another), the isolate signals caught, and
-/// descriptor FD taken as the control socket.
-pub fn worker_socket(fd: i32, parent: Option<i32>) -> std::result::Result<OwnedFd, String> {
-    // Before any VM: a zygote must hold no thread, and an isolate inherits
-    // whatever asks for them.
-    crate::gc_mark::forbid_threads();
-    // HOST(thread): the isolate worker's own startup, before its VM serves
-    crate::host::set_parent_death_signal(libc::SIGTERM).map_err(|e| e.to_string())?;
-    if let Some(parent) = parent && crate::host::parent_pid() != parent {
-        return Err(format!("isolate worker: parent {parent} is gone"));
-    }
-    // HOST(thread): the isolate worker's own startup, before its VM serves
-    crate::host::catch_isolate_signals().map_err(|e| e.to_string())?;
-    crate::host::limit_termination(TERMINATION_SECONDS);
-    // UNSAFE(a descriptor inherited by number has no safe owner: from_raw_fd is unsafe)
-    // SAFETY: the launcher put the socket at FD and nothing else owns it, so
-    // this one owner closes it once.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-}
-
-/// A worker that cannot boot as its spawner asked, for REASON: its hello
-/// over SOCKET says `unavailable` and why, in place of a boot. The spawner
-/// settles the worker's jobs with that (the `world-refused` row in
-/// `lisp/vm/isolate-lifecycle.el`) and ends the worker, rather than starting it
-/// again. Until then the socket stays open, however long the spawner
-/// takes, so a job it writes meanwhile finds a worker, not a closed
-/// socket, and is settled by the refusal; and a zygote's unforked children
-/// die only after it. What arrives meanwhile is read and dropped, but for
-/// the sockets of children a zygote is asked to fork: those stay open with
-/// the worker, so a job posted to such a child finds it until the refusal
-/// is handled. A spawner gone closes the socket, or its death signal ends
-/// the worker.
-///
-/// # Errors
-///
-/// When the hello cannot be sent or the socket read.
-pub fn refuse(socket: OwnedFd, reason: &str) -> std::result::Result<(), String> {
-    // HOST(thread): the isolate worker's own startup, before its VM serves
-    let _ = crate::host::set_nonblocking(socket.as_fd());
-    let text = hello(&format!("{REFUSED}\n{}", reason.replace('\n', " ")));
-    let mut peer = Peer::new(socket);
-    peer.send(Kind::Hello, 0, &Payload::Text(text), true).map_err(|e| e.to_string())?;
-    while !peer.closed {
-        crate::subprocess::poll(&[(peer.socket.as_raw_fd(), libc::POLLIN)], None).map_err(|e| e.to_string())?;
-        peer.receive(&mut |_| {}).map_err(|e| e.to_string())?;
-        peer.inbox.retain(|frame| matches!(frame.payload, Payload::Socket(_)));
-    }
-    Ok(())
-}
-
-/// The boot a refusing worker's hello names (`refuse`).
-const REFUSED: &str = "unavailable";
-
-/// The reason a worker's hello TEXT gives for refusing to boot as asked
-/// (`refuse`), or None for a worker that booted.
-pub(crate) fn refusal(text: &str) -> Option<&str> {
-    let mut lines = text.splitn(4, '\n').skip(2);
-    (lines.next() == Some(REFUSED)).then(|| lines.next().unwrap_or(""))
 }
 
 impl Vm {

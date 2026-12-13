@@ -82,7 +82,7 @@ pub use inspect::{inspect_answer, inspect_enable, inspect_request, inspect_targe
 
 #[cfg(any(test, feature = "test-hooks"))]
 pub use isolate::test_block;
-pub(crate) use isolate::fork_threaded;
+pub(crate) use isolate::{SPAWNER_LOOK, end_if_orphaned, end_with_spawner, fork_threaded};
 pub use isolate::{
     USER_SIGNAL_NAMES, await_gate, catch_isolate_signals, catch_user_signals, clear_user_signal_arrival, drain_isolate_wake, exit_at_once,
     fork_isolate, forked_child, forked_child_reset, interrupt_pending, isolate_wake_fd, limit_termination, open_gate, other_threads, parent_pid,

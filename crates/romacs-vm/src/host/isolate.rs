@@ -135,6 +135,104 @@ pub fn set_parent_death_signal(signal: i32) -> io::Result<()> {
     super::platform::parent_death_signal(signal).map_err(os)
 }
 
+/// SIGTERM to this worker once its spawner, the peer of SOCKET (its
+/// control socket), is gone. On Linux the parent-death signal: the spawner
+/// is the parent. macOS has none, so there SOCKET's hang-up is watched
+/// (`watch_spawner`), and, since another process could hold the
+/// spawner's end open, its parent too (`end_if_orphaned`).
+// HOST(escape): sets the kernel's death signal or a socket's signal owner: a process attribute the host keeps
+pub(crate) fn end_with_spawner(socket: BorrowedFd<'_>) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    { let _ = socket; set_parent_death_signal(libc::SIGTERM) }
+    #[cfg(target_os = "macos")]
+    { watch_spawner(socket) }
+}
+
+/// In a worker on macOS: its control socket, whose hang-up means its
+/// spawner is gone (`watch_spawner`), or -1. A raw number, as a signal
+/// handler reads it: the socket stays open while it is set, held by the
+/// worker's peer until the process ends, and a child forked from a zygote
+/// clears it (`forget_spawner`) before the zygote's socket is dropped.
+#[cfg(target_os = "macos")]
+static SPAWNER_SOCKET: AtomicI32 = AtomicI32::new(-1);
+
+/// SIGIO: a worker's control socket changed. Its hang-up, or its parent
+/// gone, is the spawner's end, met as Linux's death signal meets it:
+/// SIGTERM to this process. A frame arriving is no news here; the
+/// socket's own wait reads it.
+#[cfg(target_os = "macos")]
+extern "C" fn note_socket_change(_: libc::c_int) {
+    // The interrupted code's errno is put back: poll, getppid and kill may set it.
+    let errno = errno::errno();
+    let fd = SPAWNER_SOCKET.load(Ordering::SeqCst);
+    // Async-signal-safe: poll, getppid, getpid and kill.
+    if (fd >= 0 && sys::hung_up(fd)) || orphaned() { end_self(); }
+    errno::set_errno(errno);
+}
+
+/// Whether this process's parent is gone: macOS gives an orphan to
+/// launchd, pid 1. A worker's parent is its spawner, or for a child forked
+/// from a zygote its zygote, which itself ends with its spawner.
+/// Async-signal-safe.
+#[cfg(target_os = "macos")]
+fn orphaned() -> bool {
+    std::os::unix::process::parent_id() == 1
+}
+
+/// SIGTERM to this process, the worker's termination. Async-signal-safe.
+#[cfg(target_os = "macos")]
+fn end_self() {
+    let _ = sys::kill(rustix::process::getpid().as_raw_nonzero().get(), libc::SIGTERM);
+}
+
+/// How long a worker's wait on its sockets may go before it looks again
+/// for its spawner's end (`end_if_orphaned`). A socket's hang-up is the
+/// life line, and on macOS a program another thread of the spawner started
+/// between the socket's creation and its close-on-exec flag holds the
+/// spawner's end open, as a mark twin's child does until its alarm
+/// (twin.rs): there it looks each second. Linux's death signal needs no
+/// look.
+pub(crate) const SPAWNER_LOOK: Option<std::time::Duration> =
+    if cfg!(target_os = "linux") { None } else { Some(std::time::Duration::from_secs(1)) };
+
+/// SIGTERM to this worker if its parent is gone (on macOS; never on
+/// Linux, where the death signal ends it): whether it was sent.
+// HOST(escape): a signal to this process
+pub(crate) fn end_if_orphaned() -> bool {
+    #[cfg(target_os = "macos")]
+    if orphaned() {
+        end_self();
+        return true;
+    }
+    false
+}
+
+/// Watch SOCKET for its spawner's end: SIGIO (`O_ASYNC`, owned by this
+/// process) at each change of it, whose handler sends SIGTERM once it has
+/// hung up. No thread and no descriptor is added, so a worker that becomes
+/// a zygote still forks. A spawner gone before is seen at once, a SIGIO
+/// coming at a change and never for a state.
+#[cfg(target_os = "macos")]
+fn watch_spawner(socket: BorrowedFd<'_>) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    gate(|| "spawner watch".into())?;
+    sys::catch_signal(libc::SIGIO, note_socket_change, libc::SA_RESTART)?;
+    SPAWNER_SOCKET.store(socket.as_raw_fd(), Ordering::SeqCst);
+    sys::own_signals(socket)?;
+    rustix::fs::fcntl_setfl(socket, rustix::fs::fcntl_getfl(socket).map_err(os)? | rustix::fs::OFlags::ASYNC).map_err(os)?;
+    note_socket_change(libc::SIGIO);
+    Ok(())
+}
+
+/// In a child forked from a zygote, which adopts a socket of its own: its
+/// zygote's control socket is not its life line. Its own is watched once
+/// adopted (`end_with_spawner`), and its zygote's end is its spawner's to
+/// act on. On Linux the death signal names the zygote instead.
+#[cfg(target_os = "macos")]
+fn forget_spawner() {
+    SPAWNER_SOCKET.store(-1, Ordering::SeqCst);
+}
+
 // HOST(pure): a process, user or system query
 pub fn parent_pid() -> i32 {
     if building() {
@@ -456,8 +554,9 @@ pub fn forked_child() -> bool {
 
 /// In a child just forked from ZYGOTE: its process name, no signal noted
 /// yet, a wake pipe of its own (the zygote's would wake both), SIGTERM
-/// once the zygote is gone (fork clears it), and its own instruction
-/// counter (the inherited one counts the zygote's thread).
+/// once the zygote is gone (fork clears it; on macOS the spawner sends it,
+/// `forget_spawner`), and its own instruction counter (the inherited one
+/// counts the zygote's thread).
 // HOST(acquisition): in a forked child: its own wake pipe and handlers, then its name and death signal
 pub fn forked_child_reset(zygote: i32) -> io::Result<()> {
     // What was sent the child since the fork is its own: delivered once the
@@ -479,7 +578,10 @@ pub fn forked_child_reset(zygote: i32) -> io::Result<()> {
     }
     catch_isolate_signals()?;
     reset_instruction_counter();
+    #[cfg(target_os = "linux")]
     set_parent_death_signal(libc::SIGTERM)?;
+    #[cfg(target_os = "macos")]
+    forget_spawner();
     if parent_pid() != zygote {
         return Err(io::Error::other(format!("zygote {zygote} is gone")));
     }

@@ -16,7 +16,8 @@
 //!
 //! On macOS: no `ioprio_set` (niceness alone lowers a worker), no
 //! `perf_event_open` (no instruction counter), entropy from
-//! `getentropy`, and no pidfd (`ENOSYS`).
+//! `getentropy`, and no pidfd (`ENOSYS`). Its own calls, Mach's and the
+//! rest no crate wraps, are in host/darwin.rs.
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io;
@@ -24,7 +25,7 @@ use std::os::fd::{BorrowedFd, IntoRawFd, OwnedFd, RawFd};
 use std::time::Duration;
 
 /// A C call's 0-or-error result.
-fn status(result: libc::c_int) -> io::Result<()> {
+pub(super) fn status(result: libc::c_int) -> io::Result<()> {
     if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
@@ -207,7 +208,7 @@ pub(super) fn self_usage() -> io::Result<(Duration, Duration)> {
 pub(super) struct ThreadCpuClock(libc::clockid_t);
 
 #[cfg(target_os = "macos")]
-pub(super) use super::darwin::{ThreadCpuClock, WatchedClock, spawn_keeps, thread_id};
+pub(super) use super::darwin::{ThreadCpuClock, WatchedClock, hung_up, own_signals, spawn_keeps, thread_id};
 
 #[cfg(target_os = "linux")]
 impl ThreadCpuClock {
