@@ -208,7 +208,7 @@ pub(super) fn self_usage() -> io::Result<(Duration, Duration)> {
 pub(super) struct ThreadCpuClock(libc::clockid_t);
 
 #[cfg(target_os = "macos")]
-pub(super) use super::darwin::{ThreadCpuClock, WatchedClock, hung_up, own_signals, spawn_keeps, thread_id};
+pub(super) use super::darwin::{ThreadCpuClock, WatchedClock, hung_up, own_signals, send_low_water, set_send_low_water, spawn_keeps, thread_id};
 
 #[cfg(target_os = "linux")]
 impl ThreadCpuClock {

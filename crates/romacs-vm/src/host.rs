@@ -33,6 +33,8 @@ mod proc_table;
 #[cfg(target_os = "macos")]
 mod darwin;
 mod notify;
+#[cfg(target_os = "macos")]
+mod packet_stream;
 mod platform;
 mod quit_wake;
 mod record;

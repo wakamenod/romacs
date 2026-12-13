@@ -1,4 +1,4 @@
-//! Isolate worker processes (`isolate.rs`): their seqpacket control sockets,
+//! Isolate worker processes (`isolate.rs`): their packet control sockets,
 //! passed descriptors, isolate and user signals, zygote/mark-twin forks, and
 //! thread/process inspection helpers.
 use std::ffi::OsString;
@@ -21,51 +21,42 @@ pub fn set_nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
     set_blocking(fd, false)
 }
 
-/// Whether this system can run worker VMs: their channel is a unix
-/// `SOCK_SEQPACKET` pair, which macOS lacks.
+/// Whether this system can run worker VMs: every one Romacs runs on, a
+/// seqpacket pair on Linux and a stream pair framing the same packets on
+/// macOS (host/packet_stream.rs).
 // HOST(pure): a constant of the system it was built for
 #[must_use]
 pub fn workers_possible() -> bool {
-    cfg!(target_os = "linux")
+    true
 }
 
 /// A connected pair of close-on-exec, nonblocking `SOCK_SEQPACKET` sockets:
 /// one packet per `send_packet`, received whole or not at all; a full
 /// buffer makes a send fail with `WouldBlock` rather than wait. macOS has
-/// no unix `SOCK_SEQPACKET`, so there worker VMs are refused here, before
-/// any process starts.
+/// no unix `SOCK_SEQPACKET`, so there a stream pair carries the same
+/// packets (`packet_stream::pair`).
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
 pub fn socketpair() -> io::Result<(OwnedFd, OwnedFd)> {
     gate(|| "socketpair".into())?;
-    if !workers_possible() {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, "worker VMs are not available on this system yet (no SOCK_SEQPACKET)"));
-    }
-    super::platform::socketpair(rustix::net::SocketType::SEQPACKET, true).map_err(os)
+    #[cfg(target_os = "linux")]
+    { super::platform::socketpair(rustix::net::SocketType::SEQPACKET, true).map_err(os) }
+    #[cfg(target_os = "macos")]
+    { super::packet_stream::pair() }
 }
-
-/// What a send to a worker passes: no SIGPIPE (macOS's sockets carry
-/// `SO_NOSIGPIPE` instead).
-#[cfg(target_os = "linux")]
-const SEND: rustix::net::SendFlags = rustix::net::SendFlags::NOSIGNAL;
-#[cfg(target_os = "macos")]
-const SEND: rustix::net::SendFlags = rustix::net::SendFlags::empty();
-
-/// What a receive from a worker passes: descriptors close-on-exec as they
-/// arrive, which only Linux can ask.
-#[cfg(target_os = "linux")]
-const RECEIVE: rustix::net::RecvFlags = rustix::net::RecvFlags::CMSG_CLOEXEC;
-#[cfg(target_os = "macos")]
-const RECEIVE: rustix::net::RecvFlags = rustix::net::RecvFlags::empty();
 
 /// BYTES as one packet on SOCKET, with FD passed beside it (`SCM_RIGHTS`);
 /// `WouldBlock` when the peer's buffer is full (a bounded queue).
 // HOST(escape): a packet to an isolate worker: a send
 pub fn send_packet(socket: BorrowedFd<'_>, bytes: &[u8], fd: Option<BorrowedFd<'_>>) -> io::Result<()> {
     gate(|| "sendmsg".into())?;
-    sendmsg_packet(socket, bytes, fd)
+    #[cfg(target_os = "linux")]
+    { sendmsg_packet(socket, bytes, fd) }
+    #[cfg(target_os = "macos")]
+    { super::packet_stream::send(socket, bytes, fd) }
 }
 
 /// `send_packet`'s sendmsg.
+#[cfg(target_os = "linux")]
 fn sendmsg_packet(socket: BorrowedFd<'_>, bytes: &[u8], fd: Option<BorrowedFd<'_>>) -> io::Result<()> {
     use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage};
     let fds = fd.as_slice();
@@ -75,7 +66,7 @@ fn sendmsg_packet(socket: BorrowedFd<'_>, bytes: &[u8], fd: Option<BorrowedFd<'_
         control.push(SendAncillaryMessage::ScmRights(fds));
     }
     loop {
-        match rustix::net::sendmsg(socket, &[io::IoSlice::new(bytes)], &mut control, SEND) {
+        match rustix::net::sendmsg(socket, &[io::IoSlice::new(bytes)], &mut control, rustix::net::SendFlags::NOSIGNAL) {
             Ok(_) => return Ok(()),
             Err(rustix::io::Errno::INTR) => {}
             Err(error) => return Err(os(error)),
@@ -89,12 +80,21 @@ fn sendmsg_packet(socket: BorrowedFd<'_>, bytes: &[u8], fd: Option<BorrowedFd<'_
 // HOST(block): one packet, consumed; an inherited socket whose O_NONBLOCK could not be set can wait
 // (rule 2); on socketpair's nonblocking sockets it never does: a take. SCM_RIGHTS fds are part of it
 pub fn recv_packet(socket: BorrowedFd<'_>, capacity: usize) -> io::Result<Option<(Vec<u8>, Vec<OwnedFd>)>> {
+    #[cfg(target_os = "linux")]
+    { recvmsg_packet(socket, capacity) }
+    #[cfg(target_os = "macos")]
+    { super::packet_stream::recv(socket, capacity) }
+}
+
+/// `recv_packet`'s recvmsg.
+#[cfg(target_os = "linux")]
+fn recvmsg_packet(socket: BorrowedFd<'_>, capacity: usize) -> io::Result<Option<(Vec<u8>, Vec<OwnedFd>)>> {
     use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, ReturnFlags};
     let mut bytes = vec![0u8; capacity];
     let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(8))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let received = loop {
-        match rustix::net::recvmsg(socket, &mut [io::IoSliceMut::new(&mut bytes)], &mut control, RECEIVE) {
+        match rustix::net::recvmsg(socket, &mut [io::IoSliceMut::new(&mut bytes)], &mut control, rustix::net::RecvFlags::CMSG_CLOEXEC) {
             Ok(received) => break received,
             Err(rustix::io::Errno::INTR) => {}
             Err(error) => return Err(os(error)),

@@ -300,6 +300,10 @@ pub(crate) struct Worker {
     /// The strongest signal asked of it before its zygote reported it,
     /// sent once the report comes (`Vm::isolate_signal`).
     held: Option<i32>,
+    /// On macOS, the `fork` frame that asked for it, until its zygote's
+    /// report: XNU may hand a unix socket over `SCM_RIGHTS` at its end of
+    /// file when the sender closes its copy just after the send.
+    asked: Option<Payload>,
 }
 
 impl Worker {
@@ -487,7 +491,7 @@ impl Vm {
         let pidfd = crate::host::pidfd_open(pid);
         self.isolates.next += 1;
         let id = self.isolates.next;
-        self.isolates.workers.insert(id, Worker { peer: Peer::new(ours), pid, pidfd, children: HashMap::default(), status: None, zygote: None, reported: None, held: None });
+        self.isolates.workers.insert(id, Worker { peer: Peer::new(ours), pid, pidfd, children: HashMap::default(), status: None, zygote: None, reported: None, held: None, asked: None });
         Ok(id)
     }
 
@@ -498,9 +502,11 @@ impl Vm {
         let (ours, theirs) = crate::host::socketpair().map_err(|e| e.to_string())?;
         let id = self.isolates.next + 1;
         let peer = &self.isolates.workers.get(&zygote).ok_or_else(|| format!("no isolate {zygote}"))?.peer;
-        peer.send(Kind::Fork, id, &Payload::Socket(theirs), false).map_err(|e| format!("Cannot ask zygote {zygote} to fork: {e}"))?;
+        let asked = Payload::Socket(theirs);
+        peer.send(Kind::Fork, id, &asked, false).map_err(|e| format!("Cannot ask zygote {zygote} to fork: {e}"))?;
         self.isolates.next = id;
-        let worker = Worker { peer: Peer::new(ours), pid: 0, pidfd: None, children: HashMap::default(), status: None, zygote: Some(zygote), reported: None, held: None };
+        let asked = cfg!(target_os = "macos").then_some(asked);
+        let worker = Worker { peer: Peer::new(ours), pid: 0, pidfd: None, children: HashMap::default(), status: None, zygote: Some(zygote), reported: None, held: None, asked };
         self.isolates.workers.insert(id, worker);
         Ok(id)
     }
@@ -886,7 +892,7 @@ impl Vm {
         let workers = &mut self.isolates.workers;
         for (id, pid, pidfd) in forked {
             if let Some(worker) = workers.get_mut(&id) && worker.pid == 0 {
-                (worker.pid, worker.pidfd) = (pid, pidfd);
+                (worker.pid, worker.pidfd, worker.asked) = (pid, pidfd, None);
                 if let Some(signal) = worker.held.take() { let _ = worker.signal(signal); }
             }
         }
@@ -1079,7 +1085,7 @@ impl Vm {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))] // Linux's: worker VMs need a unix SOCK_SEQPACKET pair.
+#[cfg(test)]
 mod tests {
     use super::*;
 

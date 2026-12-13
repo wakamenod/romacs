@@ -7,8 +7,8 @@
 //! A held right keeps the name the thread's own: once the thread is gone it
 //! is a dead name, which `thread_info` refuses.
 //!
-//! For worker VMs besides: a socket's `SIGIO` owner and a poll from a
-//! signal handler.
+//! For worker VMs besides: a socket's `SIGIO` owner, a poll from a signal
+//! handler and a socket's send low-water mark.
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 use std::sync::{Mutex, PoisonError};
@@ -130,6 +130,10 @@ pub(super) fn thread_id() -> i32 {
     i32::try_from(port).unwrap_or(i32::MAX)
 }
 
+/// The length of a `c_int` socket option.
+#[expect(clippy::cast_possible_truncation, reason = "a c_int's size, 4, fits any socklen_t")]
+const INT_LEN: libc::socklen_t = size_of::<libc::c_int>() as libc::socklen_t;
+
 /// fcntl(`F_SETOWN`): `SIGIO` for SOCKET goes to this process. rustix has
 /// no `F_SETOWN`.
 pub(super) fn own_signals(socket: BorrowedFd<'_>) -> io::Result<()> {
@@ -149,4 +153,27 @@ pub(super) fn hung_up(fd: RawFd) -> bool {
     // is only a number to it, and one closed meanwhile answers POLLNVAL.
     let ready = unsafe { libc::poll(set.as_mut_ptr(), 1, 0) };
     ready == 1 && set[0].revents & libc::POLLHUP != 0
+}
+
+/// setsockopt(`SO_SNDLOWAT`): a send on SOCKET writes nothing until room
+/// for the smaller of BYTES and the whole request is free. rustix has no
+/// low-water options.
+pub(super) fn set_send_low_water(socket: BorrowedFd<'_>, bytes: usize) -> io::Result<()> {
+    let value = libc::c_int::try_from(bytes).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    // UNSAFE(rustix has no SO_SNDLOWAT: low-water options are the C library's)
+    // SAFETY: setsockopt reads the one c_int VALUE, of the size given.
+    super::sys::status(unsafe {
+        libc::setsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDLOWAT, (&raw const value).cast(), INT_LEN)
+    })
+}
+
+/// getsockopt(`SO_SNDLOWAT`): SOCKET's send low-water mark, as the kernel
+/// clamped it.
+pub(super) fn send_low_water(socket: BorrowedFd<'_>) -> io::Result<usize> {
+    let mut value: libc::c_int = 0;
+    let mut len = INT_LEN;
+    // UNSAFE(rustix has no SO_SNDLOWAT: low-water options are the C library's)
+    // SAFETY: getsockopt writes at most LEN bytes into the one c_int VALUE.
+    super::sys::status(unsafe { libc::getsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDLOWAT, (&raw mut value).cast(), &raw mut len) })?;
+    usize::try_from(value).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
 }

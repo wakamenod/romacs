@@ -335,10 +335,12 @@ fn an_interrupt_ends_a_workers_wait_for_process_output() {
 /// A worker whose tree-sitter query waits for a long early parse takes an
 /// interrupt as a quit within the bound, not when the parse ends: the
 /// query's wait asks about the worker's quit between its slices. The list's
-/// last element is the interrupt's milliseconds to quit.
+/// last element is the interrupt's milliseconds to quit. The job parses
+/// with the system C grammar, as tests/treesit.rs does.
 #[test]
 fn an_interrupt_ends_a_workers_wait_for_a_tree_sitter_parse() {
     let mut vm = vm();
+    assert_eq!(eval(&mut vm, "(treesit-language-available-p 'c)"), "t", "the system C grammar (libtree-sitter-c) the job parses with");
     let hs = Handshake::new("treesit");
     // About 8.6 MB of C: a parse of a second or more.
     let job = format!("'(lambda () \
