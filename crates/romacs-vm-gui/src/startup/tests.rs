@@ -176,6 +176,9 @@ fn a_file_argument_shows_only_that_file_in_one_window() {
     let dir = std::env::temp_dir().join(format!("romacs-startup-file-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    // A file argument is visited by its canonical name, which a
+    // symlinked temporary directory changes (macOS's /tmp).
+    let dir = dir.canonicalize().unwrap();
     let file = dir.join("notes.org");
     std::fs::write(&file, "* Heading\nλ body\n").unwrap();
     let mut vm = Vm::new();
