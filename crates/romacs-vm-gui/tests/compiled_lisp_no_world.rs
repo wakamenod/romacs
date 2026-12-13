@@ -5,7 +5,9 @@
 //! file it loaded, until the chain held every file of the boot. A compiled-
 //! Lisp store named through a symlink is one: the compile world's store
 //! opens no symlink (src/world/store.rs `World::new`). The session says why
-//! once.
+//! once. Where the process's heap is no world arena (macOS; Linux under an
+//! address-space limit below 4 GiB), compiled Lisp is off from the start
+//! (src/batch.rs `worlds_unavailable`).
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -45,14 +47,20 @@ fn fresh(name: &str) -> PathBuf {
 }
 
 /// A batch session in ROOT/home with compiled Lisp on over STORE, its
-/// compiles traced: what it wrote, and its standard error.
-fn session(root: &Path, store: &Path) -> (String, String) {
+/// compiles traced, under an address-space limit of LIMIT KiB if any: what
+/// it wrote, and its standard error.
+fn session(root: &Path, store: &Path, limit: Option<u64>) -> (String, String) {
     let home = root.join("home");
     for dir in ["config", "cache", "tmp"] {
         std::fs::create_dir_all(home.join(dir)).unwrap();
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_romacs-vm-gui"))
-        .args(["-Q", "--batch", "-L"]).arg(root.join("lib")).args(["--eval", FORM])
+    let binary = env!("CARGO_BIN_EXE_romacs-vm-gui");
+    let mut command = Command::new(binary);
+    if let Some(kib) = limit {
+        command = Command::new("/bin/sh");
+        command.args(["-c", "ulimit -v \"$1\" && shift && exec \"$@\"", "sh", &kib.to_string(), binary]);
+    }
+    let output = command.args(["-Q", "--batch", "-L"]).arg(root.join("lib")).args(["--eval", FORM])
         .env_clear().env("PATH", "/usr/bin:/bin").env("HOME", &home).env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_CACHE_HOME", home.join("cache")).env("TMPDIR", home.join("tmp")).env("LANG", "C.UTF-8")
         .env("ROMACS_COMPILED_LISP", "on").env("ROMACS_COMPILED_LISP_STORE", store).env("ROMACS_COMPILED_LISP_TRACE", "1")
@@ -75,15 +83,39 @@ fn compile_logs(dir: &Path) -> Vec<PathBuf> {
 #[test]
 fn a_store_through_a_symlink_starts_no_compile() {
     let root = fresh("symlink");
-    let (written, stderr) = session(&root, &root.join("link/store"));
+    let (written, stderr) = session(&root, &root.join("link/store"), None);
     let compiles: Vec<&str> = stderr.lines().filter(|line| line.starts_with("romacs-compiled-lisp: {\"compile\"")).collect();
     assert!(compiles.is_empty(), "the session started compile processes: {compiles:?}");
     assert_eq!(compile_logs(&root.join("real")), Vec::<PathBuf>::new(), "a compile process ran: {stderr}");
-    // Compiled Lisp on, every load read source for want of an identity,
-    // and the session said why once.
-    assert_eq!(written, "(6 0 nil t (no-identity))", "{stderr}");
     let notices: Vec<&str> = stderr.lines().filter(|line| line.starts_with("romacs-compiled-lisp: {\"off\"")).collect();
-    assert_eq!(notices.len(), 1, "{stderr}");
-    assert!(notices[0].contains("symlink"), "{}", notices[0]);
+    if cfg!(target_os = "linux") {
+        // Compiled Lisp on, every load read source for want of an identity,
+        // and the session said why once.
+        assert_eq!(written, "(6 0 nil t (no-identity))", "{stderr}");
+        assert_eq!(notices.len(), 1, "{stderr}");
+        assert!(notices[0].contains("symlink"), "{}", notices[0]);
+    } else {
+        // No world arena: compiled Lisp is off from the start, as with
+        // worlds off, and says nothing.
+        assert_eq!(written, "(6 0 nil nil nil)", "{stderr}");
+        assert_eq!(notices, Vec::<&str>::new());
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Without a world arena (the system allocator serves the heap) compiled
+/// Lisp is off from the start, whatever the store, as no compile world can
+/// key it: silently, as with worlds off, and no compile process starts.
+/// macOS has no arena; Linux has none under an address-space limit below
+/// 4 GiB, as a quarter of the limit must hold the arena's 1 GiB alignment
+/// (crates/romacs-vm/src/world/arena.rs `reserve`).
+#[test]
+fn without_a_world_arena_compiled_lisp_is_off() {
+    let root = fresh("no-arena");
+    let limit = cfg!(target_os = "linux").then_some(3584 << 10);
+    let (written, stderr) = session(&root, &root.join("real/store"), limit);
+    assert_eq!(written, "(6 0 nil nil nil)", "{stderr}");
+    assert_eq!(compile_logs(&root.join("real")), Vec::<PathBuf>::new(), "a compile process ran: {stderr}");
+    assert!(!stderr.lines().any(|line| line.starts_with("romacs-compiled-lisp: ")), "{stderr}");
     let _ = std::fs::remove_dir_all(&root);
 }
