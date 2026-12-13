@@ -52,9 +52,9 @@ jobs:
           ROMACS_DISPLAY_TOOLS: /usr/bin
 
   macos:
-    name: macOS base crates
+    name: macOS base crates and host layer
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
         with:
@@ -64,6 +64,29 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check all targets and test the headless crates
         run: |
-          crates=(-p romacs-allocator -p romacs-record -p romacs-infra -p romacs-browser-proto -p romacs-mail)
-          cargo check --locked --all-targets "${crates[@]}" -p romacs-display-runtime
+          crates=(-p romacs-allocator -p romacs-record -p romacs-infra -p romacs-browser-proto -p romacs-mail
+                  -p romacs-keeper -p romacs-remote)
+          cargo check --locked --all-targets "${crates[@]}" -p romacs-display-runtime -p romacs-vm
           cargo test --locked "${crates[@]}"
+      # A runner has no pinned GNU (ROMACS_GNU_ORACLE, ROMACS_GNU_SOURCE) and
+      # no system tree-sitter C grammar: the library's tests that need them
+      # are skipped, and of the integration tests only the modules over the
+      # host layer run, as most of the others compare with the pinned GNU.
+      # Two tests that assume a thread is scheduled within a few milliseconds
+      # are skipped too: a runner's few cores miss that window.
+      - name: Test the VM's library and its host-layer integration tests
+        run: |
+          cargo test --locked -p romacs-vm --lib -- \
+            --skip forwarded::forwarded_tests::c_specials_cite_their_defvar_and_are_localizable \
+            --skip gc_mark::tests::a_workers_panic_reaches_the_coordinator \
+            --skip map_keymap_tests::map_keymap_real_autoload_top_and_embedded \
+            --skip prim::prims::invisible::tests::invisible_gnu_oracle \
+            --skip prim::prims::key_description::tests::key_description_gnu_oracle \
+            --skip prim::quit_reach_tests::tree_sitter_parse_and_query_quit \
+            --skip prim::quit_reach_tests::tree_sitter_visible_retry_keeps_the_callers_stop \
+            --skip treesit::query_memo::tests::a_text_is_joined_from_parts_of_its_own_grammar_and_kept \
+            --skip treesit::query_memo::tests::one_grammar_shares_and_a_second_load_does_not
+          cargo test --locked -p romacs-vm --test all -- buffer_order:: directory_files_and_attributes:: \
+            external_surfaces:: fileio:: filesave:: gc_payload:: line_events:: o7m_frozen_code:: \
+            process_attributes_darwin:: scaling_fixes:: scanner:: sysname:: world_trace:: \
+            --skip line_events::a_quit_stops_between_runs_after_batching_starts
