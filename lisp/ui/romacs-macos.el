@@ -27,6 +27,11 @@
 ;; While Command is super or `none' the application menu keeps Command+Q
 ;; and Command+H, and GNU NS's other Command bindings (ns-win.el) are
 ;; global here: Command+C copies, Command+V yanks, and so on.
+;;
+;; macOS asks Romacs to quit from the menu's Quit, the Dock's and a
+;; logout's as the event `ns-power-off', as in GNU's NS port:
+;; `romacs-macos-power-off' offers to save and ends the session, or tells
+;; the display it stays, so a logout stops.
 
 ;;; Code:
 
@@ -155,6 +160,20 @@ keyboard's, and is ignored."
                    ([?\s-|] . shell-command-on-region)
                    ([s-right] . move-end-of-line) ([s-left] . move-beginning-of-line)))
   (define-key global-map (car binding) (cdr binding)))
+
+(defun romacs-macos-power-off ()
+  "Answer macOS's request to quit: offer to save, and end the session.
+Run `save-buffers-kill-emacs'; when it returns, or a quit or an error
+leaves it, without ending the session, tell the display the request is
+declined (`romacs--decline-quit'), so a logout waiting on Romacs stops."
+  (interactive)
+  (unwind-protect (save-buffers-kill-emacs)
+    (romacs--decline-quit)))
+
+;; The application's Quit (its menu's, the Dock's, a logout's) arrives as
+;; this event, as in GNU's NS port (ns-win.el binds it to
+;; `save-buffers-kill-emacs', which this command runs).
+(define-key global-map [ns-power-off] #'romacs-macos-power-off)
 
 (romacs-macos-send-modifier-policy)
 

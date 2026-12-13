@@ -1,13 +1,15 @@
-;;; romacs-macos-tests.el --- GNU NS's modifier variables  -*- lexical-binding: t -*-
+;;; romacs-macos-tests.el --- GNU NS's modifier variables and quit event  -*- lexical-binding: t -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
-;; What romacs-macos.el makes of GNU NS's modifier variables.  The
-;; policy is pure Lisp; the display, which only macOS has, is not needed.
+;; What romacs-macos.el makes of GNU NS's modifier variables, and how its
+;; quit command answers the display.  The policy is pure Lisp; the
+;; display, which only macOS has, is not needed.
 
 ;;; Code:
 
 (require 'ert)
+(require 'cl-lib)
 (require 'romacs-macos)
 
 (defmacro romacs-macos-tests--with-defaults (&rest body)
@@ -60,6 +62,23 @@ whichever name was set."
   (romacs-macos-tests--with-defaults
     (should-not (romacs-macos-send-modifier-policy))
     (should-not (romacs--set-modifier-policy 'M 'S 'no-such 7 '(:mouse s) nil))))
+
+(ert-deftest romacs-macos-quit-event-runs-the-power-off-command ()
+  (should (eq (lookup-key global-map [ns-power-off]) #'romacs-macos-power-off))
+  (should (eq (lookup-key global-map [?\s-q]) #'save-buffers-kill-emacs)))
+
+(ert-deftest romacs-macos-power-off-declines-when-the-session-stays ()
+  "Whether the user says no or quits the prompt, the display hears the
+request was declined."
+  (let ((declined 0))
+    (cl-letf (((symbol-function 'romacs--decline-quit) (lambda () (setq declined (1+ declined)) nil)))
+      (cl-letf (((symbol-function 'save-buffers-kill-emacs) #'ignore))
+        (romacs-macos-power-off))
+      (should (= declined 1))
+      (cl-letf (((symbol-function 'save-buffers-kill-emacs) (lambda (&rest _) (signal 'quit nil))))
+        (should (eq (condition-case nil (progn (romacs-macos-power-off) 'returned) (quit 'quit))
+                    'quit)))
+      (should (= declined 2)))))
 
 (provide 'romacs-macos-tests)
 ;;; romacs-macos-tests.el ends here

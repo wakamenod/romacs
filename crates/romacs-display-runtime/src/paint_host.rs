@@ -135,12 +135,17 @@ impl PaintHost {
         self.render.maximize_primary = true;
     }
 
-    pub fn run(self) -> Result<render_thread::RenderLoopExit, render_thread::RenderLoopError> {
+    /// Run the event loop until the session ends, then END the session
+    /// with how the loop ended. On macOS END may run inside `AppKit`'s wait
+    /// on a request to quit, which the loop cannot return through
+    /// (`crate::app_quit`).
+    pub fn run(self, end: render_thread::SessionEnd) -> ! {
         render_thread::run_render_loop_current_thread(
             self.event_loop,
             self.render,
             self.size,
             self.title,
+            end,
         )
     }
 }

@@ -16,6 +16,8 @@
 // functions.
 #![deny(unsafe_code)]
 
+#[cfg(any(target_os = "macos", test))]
+mod app_quit;
 pub mod backend;
 #[cfg(target_os = "linux")]
 mod external_frames;
