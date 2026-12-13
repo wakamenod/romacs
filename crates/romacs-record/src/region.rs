@@ -274,10 +274,18 @@ mod tests {
         let reader = RegionReader::open(writer.fd()).unwrap();
         // The capacity, or on macOS the capacity in whole pages.
         let end = reader.len() as u64;
+        #[cfg(target_os = "linux")]
+        assert_eq!(end, 4096, "a memfd is the capacity exactly");
         for span in [Span { offset: end, len: 1 }, Span { offset: 0, len: end + 1 }, Span { offset: u64::MAX, len: 2 }] {
             assert_eq!(reader.copy(span), Err(Error::Span(span)));
         }
         assert_eq!(reader.copy(Span { offset: end, len: 0 }), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_region_descriptor_is_close_on_exec() {
+        let writer = RegionWriter::create(4096).unwrap();
+        assert!(rustix::io::fcntl_getfd(writer.fd()).unwrap().contains(rustix::io::FdFlags::CLOEXEC));
     }
 
     #[test]
@@ -317,6 +325,8 @@ mod tests {
         assert_eq!(reader.len(), 1024);
         assert_eq!(reader.copy(Span { offset: 1000, len: 25 }), Err(Error::Span(Span { offset: 1000, len: 25 })));
         let whole = RegionReader::open(writer.fd()).unwrap().len();
+        #[cfg(target_os = "linux")]
+        assert_eq!(whole, 4096, "a memfd is the capacity exactly");
         for len in [0, whole + 1] {
             assert_eq!(RegionReader::open_len(writer.fd(), len).err().map(|e| e.kind()), Some(io::ErrorKind::InvalidData), "{len}");
         }

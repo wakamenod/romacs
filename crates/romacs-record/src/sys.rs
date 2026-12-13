@@ -41,9 +41,9 @@ pub(crate) fn fixed_file(len: u64) -> io::Result<OwnedFd> {
     Ok(fd)
 }
 
-/// A new, unnamed POSIX shared memory object, closed on exec. Its name
-/// exists only between the open and the unlink; one a crashed process left
-/// is skipped.
+/// A new, unnamed POSIX shared memory object, closed on exec (`shm_open`
+/// sets `FD_CLOEXEC` itself). Its name exists only between the open and the
+/// unlink; one a crashed process left is skipped.
 #[cfg(not(target_os = "linux"))]
 fn shared_memory() -> io::Result<OwnedFd> {
     use rustix::fs::Mode;
@@ -56,7 +56,6 @@ fn shared_memory() -> io::Result<OwnedFd> {
         match rustix::shm::open(name.as_str(), OFlags::CREATE | OFlags::EXCL | OFlags::RDWR, Mode::RUSR | Mode::WUSR) {
             Ok(fd) => {
                 rustix::shm::unlink(name.as_str())?;
-                rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)?;
                 return Ok(fd);
             }
             Err(rustix::io::Errno::EXIST) => {}
@@ -89,6 +88,41 @@ pub(crate) fn send(socket: &UnixStream, bytes: &[IoSlice<'_>], control: &mut Sen
 pub(crate) fn send(socket: &UnixStream, bytes: &[IoSlice<'_>], control: &mut SendAncillaryBuffer<'_, '_, '_>) -> rustix::io::Result<usize> {
     rustix::net::sockopt::set_socket_nosigpipe(socket, true)?;
     rustix::net::sendmsg(socket, bytes, control, SendFlags::empty())
+}
+
+/// Bytes of room for one receive's control messages. Linux discards the
+/// descriptors that do not fit (`MSG_CTRUNC`), so room for `MAX_FDS` is
+/// enough.
+#[cfg(target_os = "linux")]
+pub(crate) const CONTROL_LEN: usize = 64;
+
+/// XNU installs every descriptor a message carries and names only those that
+/// fit, leaving the rest open and unnamed, so the room holds the most one
+/// message carries. `sockargs` takes a sender's control data into one mbuf
+/// cluster (`MCLBYTES`, 2048 bytes) after doubling all but its header for
+/// 64-bit descriptors, so the data is at most 1030 bytes: 254 descriptors.
+/// One receive on a stream socket takes one message's control data, never
+/// two.
+#[cfg(not(target_os = "linux"))]
+pub(crate) const CONTROL_LEN: usize = 1032;
+
+/// The most descriptors one message carries on macOS.
+#[cfg(not(target_os = "linux"))]
+pub(crate) const MOST_FDS: usize = 254;
+
+/// Whether a receive brought descriptors no record may carry: TRUNCATED, as
+/// the kernel says, with ARRIVED descriptors in hand. Linux's room holds no
+/// more than the kernel truncates to.
+#[cfg(target_os = "linux")]
+pub(crate) fn overflowed(truncated: bool, _: usize) -> bool {
+    truncated
+}
+
+/// macOS's room holds every descriptor a message carries, so too many is
+/// counted, not truncated.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn overflowed(truncated: bool, arrived: usize) -> bool {
+    truncated || arrived > crate::channel::MAX_FDS
 }
 
 /// The flags of a receive.

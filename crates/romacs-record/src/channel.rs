@@ -16,17 +16,20 @@ use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, ReturnFlags, SendAn
 /// The most descriptors one send or receive carries.
 pub const MAX_FDS: usize = 8;
 
-/// Room for control messages, aligned as cmsghdr so all 64 bytes are
-/// usable: room for `MAX_FDS` descriptors, and no more than this
-/// carries before a receive reports truncation.
+/// Room for control messages, aligned as cmsghdr so all of it is usable:
+/// room for `MAX_FDS` descriptors, and no more than this carries before a
+/// receive reports truncation. On macOS, room for the most one message
+/// carries (`sys::CONTROL_LEN`).
 #[repr(C, align(8))]
-struct Control([MaybeUninit<u8>; 64]);
+struct Control([MaybeUninit<u8>; crate::sys::CONTROL_LEN]);
 
 // The macro's room allows for an unaligned buffer; this one is aligned.
 const _: () = assert!(rustix::cmsg_space!(ScmRights(MAX_FDS)) <= std::mem::size_of::<Control>() + std::mem::align_of::<Control>());
+#[cfg(not(target_os = "linux"))]
+const _: () = assert!(rustix::cmsg_space!(ScmRights(crate::sys::MOST_FDS)) <= std::mem::size_of::<Control>() + std::mem::align_of::<Control>());
 
 impl Control {
-    fn new() -> Self { Self([MaybeUninit::uninit(); 64]) }
+    fn new() -> Self { Self([MaybeUninit::uninit(); crate::sys::CONTROL_LEN]) }
 }
 
 /// Retry CALL while a signal interrupts it.
@@ -92,8 +95,9 @@ pub fn receive(socket: &UnixStream, buffer: &mut [u8], fds: &mut Vec<OwnedFd>) -
         _ => None,
     }).flatten().collect();
     crate::sys::close_on_exec(&arrived);
-    // Some descriptors were discarded: which ones the records meant is lost.
-    if received.flags.contains(ReturnFlags::CTRUNC) {
+    // Some descriptors were discarded, or more came than records carry:
+    // which ones the records meant is lost. Dropping ARRIVED closes them.
+    if crate::sys::overflowed(received.flags.contains(ReturnFlags::CTRUNC), arrived.len()) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "the peer sent more descriptors than one receive carries"));
     }
     fds.extend(arrived);
@@ -172,21 +176,40 @@ mod tests {
         assert!(fds.is_empty());
     }
 
-    /// A peer that sends more descriptors than one receive carries, past
-    /// `send`'s own limit. (No system but Linux sends credentials to
-    /// overflow the buffer with.)
+    /// A peer that sends more descriptors than records carry, up to the
+    /// most one message holds. (No system but Linux sends credentials to
+    /// overflow the buffer with.) Every one that arrived is closed again.
     #[cfg(not(target_os = "linux"))]
     #[test]
     fn truncated_descriptors_are_an_error_and_none_is_kept() {
-        let (ours, theirs) = UnixStream::pair().unwrap();
-        let fds = [ours.as_fd(); 2 * MAX_FDS];
-        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2 * MAX_FDS))];
-        let mut control = SendAncillaryBuffer::new(&mut space);
-        assert!(control.push(SendAncillaryMessage::ScmRights(&fds)));
-        rustix::net::sendmsg(&ours, &[IoSlice::new(b"x")], &mut control, rustix::net::SendFlags::empty()).unwrap();
-        let mut fds = Vec::new();
-        assert_eq!(receive(&theirs, &mut [0; 8], &mut fds).unwrap_err().kind(), io::ErrorKind::InvalidData);
-        assert!(fds.is_empty());
+        for count in [MAX_FDS + 1, 2 * MAX_FDS, 32, crate::sys::MOST_FDS] {
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            let before = open_copies(&ours);
+            let sent = vec![ours.as_fd(); count];
+            let mut space = vec![MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(count))];
+            let mut control = SendAncillaryBuffer::new(&mut space);
+            assert!(control.push(SendAncillaryMessage::ScmRights(&sent)));
+            rustix::net::sendmsg(&ours, &[IoSlice::new(b"x")], &mut control, rustix::net::SendFlags::empty()).unwrap();
+            let mut fds = Vec::new();
+            assert_eq!(receive(&theirs, &mut [0; 8], &mut fds).unwrap_err().kind(), io::ErrorKind::InvalidData, "{count} sent");
+            assert!(fds.is_empty());
+            assert_eq!(open_copies(&ours), before, "{count} sent: none of them stays open");
+        }
+    }
+
+    /// How many of this process's open descriptors are SOCKET, read from
+    /// /dev/fd by inode, so that other tests' descriptors do not count.
+    #[cfg(not(target_os = "linux"))]
+    fn open_copies(socket: &UnixStream) -> usize {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
+        let inode = |fd: i32| std::fs::metadata(format!("/dev/fd/{fd}")).map(|meta| meta.ino()).ok();
+        let own = inode(socket.as_raw_fd());
+        assert!(own.is_some());
+        std::fs::read_dir("/dev/fd").unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok())
+            .filter(|&fd| inode(fd) == own)
+            .count()
     }
 
     #[test]
