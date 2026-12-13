@@ -2,15 +2,11 @@
 //! `FrameGlyphBuffer` owns both font tables; no evaluator or font handle crosses
 //! the native-thread boundary. Construct and run on the process main thread.
 
-use crate::render_thread::{self, InitialWindowSize};
-#[cfg(target_os = "linux")]
-use crate::render_thread::DisplaySelection;
+use crate::render_thread::{self, DisplaySelection, InitialWindowSize};
 use crate::thread_comm::{
-    ClipboardCommand, ClipboardSelection, FrameRef, LifecycleCommand, RenderCommand, RenderComms,
-    WindowCommand,
+    ClipboardCommand, ClipboardSelection, EmacsComms, FrameRef, LifecycleCommand, RenderCommand,
+    RenderComms, ThreadComms, WindowCommand,
 };
-#[cfg(target_os = "linux")]
-use crate::thread_comm::{EmacsComms, ThreadComms};
 use romacs_display_protocol::FrameGlyphBuffer;
 
 /// The id of the evaluator's initial frame, `F1`: the frame a session's
@@ -47,6 +43,8 @@ pub struct PaintSender {
 
 #[cfg(target_os = "linux")]
 mod external_surfaces;
+#[cfg(not(target_os = "linux"))]
+mod no_external_surfaces;
 
 impl PaintHost {
     /// Connect to this exact compositor, never the user's ambient X11 display.
@@ -63,8 +61,8 @@ impl PaintHost {
 
     /// A server's host: no window until [`PaintSender::realize`] asks
     /// for one, and the session outlives each window it shows. The GPU
-    /// starts with the first window and stays for the next.
-    #[cfg(target_os = "linux")]
+    /// starts with the first window and stays for the next. Off Linux no
+    /// other process's frames are imported (`crate::external_frames`).
     pub fn new(
         display: &DisplaySelection,
         width: u32,
@@ -96,8 +94,10 @@ impl PaintHost {
                 }))
                 .map_err(|error| error.to_string())?;
         }
-        let (busy_completion_watch, external_bindings) =
-            (render.busy_completion_watch.clone(), render.external_bindings.clone());
+        let busy_completion_watch = render.busy_completion_watch.clone();
+        #[cfg(target_os = "linux")]
+        let external_bindings = render.external_bindings.clone();
+        #[cfg(target_os = "linux")]
         let browser_stream = external_bindings.new_stream();
         Ok((
             Self {
@@ -114,7 +114,9 @@ impl PaintHost {
                 requests: std::sync::atomic::AtomicU64::new(0),
                 busy_completion_watch,
                 input_cutoff,
+                #[cfg(target_os = "linux")]
                 external_bindings,
+                #[cfg(target_os = "linux")]
                 browser_stream,
             },
         ))

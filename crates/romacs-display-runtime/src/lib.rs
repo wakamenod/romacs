@@ -12,14 +12,9 @@
 // parameters (geometry, handles, callbacks); folding them into structs is a
 // separate refactor, so this bulk category is allowed crate-wide.
 #![allow(clippy::too_many_arguments)]
-// Unsafe code lives in `wayland_guest` alone, behind safe functions.
+// Unsafe code lives in `wayland_guest` and `macos_app` alone, behind safe
+// functions.
 #![deny(unsafe_code)]
-// Off Linux nothing makes a paint host yet (`paint_host::PaintHost::new`
-// needs a Wayland or X11 display), so what only it reaches is unused.
-#![cfg_attr(
-    not(target_os = "linux"),
-    expect(dead_code, reason = "no paint host off Linux until a macOS event loop lands")
-)]
 
 pub mod backend;
 #[cfg(target_os = "linux")]
@@ -30,6 +25,8 @@ pub use external_frames::testing as browser_testing;
 pub(crate) mod clipboard;
 pub mod host_types;
 pub mod input_bridge;
+#[cfg(target_os = "macos")]
+mod macos_app;
 pub mod paint_host;
 mod presentation;
 mod presentation_feedback;
