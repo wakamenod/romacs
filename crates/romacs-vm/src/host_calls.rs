@@ -55,6 +55,7 @@ const SIDES: &[(&str, Side)] = &[
     ("display.detach_surface_stream", Through), ("display.surface_stream_attached", Through),
     ("display.bind_external_surface", Through), ("display.unbind_external_surface", Through),
     ("display.set_key_edges", Through), ("display.set_surface_pointers", Through),
+    ("display.set_modifier_policy", Through),
     ("display.capture_pointer", Through), ("display.release_pointer", Through),
     // fonts.rs: noted in the evaluator's own residency list; the command
     // goes later, as `sender.free_surface`.
@@ -102,6 +103,7 @@ const SIDES: &[(&str, Side)] = &[
     ("sender.debug_lose_device", Cross), ("sender.set_frame_alpha", Cross), ("sender.set_fullscreen", Cross), ("sender.set_title", Cross),
     ("sender.hide", Cross), ("sender.set_visual_config", Cross), ("sender.set_key_edges", Cross), ("sender.raise", Cross),
     ("sender.set_surface_pointers", Cross), ("sender.capture_pointer", Cross), ("sender.release_pointer", Cross),
+    ("sender.set_modifier_policy", Cross),
     ("sender.shutdown", Cross), ("sender.on_render", Cross), ("sender.create_model", Cross), ("sender.update_model", Cross),
     ("sender.create_document", Cross), ("sender.update_document", Cross), ("sender.free_surface", Cross),
     ("sender.set_minimized", Cross), ("sender.monitors", Cross),
@@ -231,6 +233,7 @@ impl DisplayHost for Counted<Box<dyn DisplayHost>> {
         fn bind_external_surface(&mut self, stream: u64, producer: u64, id: u32) -> Result<(), String>;
         fn unbind_external_surface(&mut self, stream: u64, producer: u64);
         fn set_key_edges(&mut self, on: bool);
+        fn set_modifier_policy(&mut self, policies: romacs_display_protocol::modifier_policy::ModifierPolicies) -> bool;
         fn set_surface_pointers(&mut self, on: bool);
         fn capture_pointer(&mut self, surface: u32, generation: u64) -> Result<Option<u64>, String>;
         fn release_pointer(&mut self, reason: romacs_display_protocol::surface_pointer::PointerResetReason);
