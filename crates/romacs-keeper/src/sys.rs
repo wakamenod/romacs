@@ -10,8 +10,10 @@
 //!   check and the signal, which only a pidfd rules out.
 //! - SIGCHLD as a descriptor ([`child_signals`]): Linux's signalfd; a
 //!   kqueue's `EVFILT_SIGNAL` on macOS. Both keep the signal blocked.
-//! - The peer of a unix socket ([`peer_pid`]): `SO_PEERCRED`, or
-//!   `LOCAL_PEERTOKEN`'s audit token on macOS.
+//! - The peer of a unix socket ([`peer_pid`], [`peer_uid`]): `SO_PEERCRED`,
+//!   or `LOCAL_PEERTOKEN`'s audit token and `getpeereid` on macOS.
+//! - When a process started ([`process_start`]): `/proc`'s clock ticks
+//!   since boot, or `proc_pidinfo`'s microseconds since the epoch.
 //! - Orphans ([`become_subreaper`]): macOS has no subreaper, so a child's
 //!   orphaned descendants go to launchd there, not to the keeper.
 //! - The pty's slave ([`pty_slave`]), pipes and socketpairs made
@@ -264,6 +266,14 @@ pub(crate) fn peer_pid(socket: BorrowedFd<'_>) -> io::Result<(i32, Option<OwnedF
 }
 
 /// The effective uid of the process at the other end of SOCKET
+/// (`SO_PEERCRED`).
+///
+/// # Errors
+/// The system's refusal: SOCKET is no connected unix socket.
+#[cfg(target_os = "linux")]
+pub fn peer_uid(socket: BorrowedFd<'_>) -> io::Result<u32> { Ok(rustix::net::sockopt::socket_peercred(socket)?.uid.as_raw()) }
+
+/// The effective uid of the process at the other end of SOCKET
 /// (`getpeereid`, which rustix does not make on macOS).
 ///
 /// # Errors
@@ -277,6 +287,34 @@ pub fn peer_uid(socket: BorrowedFd<'_>) -> io::Result<u32> {
     // UNSAFE(rustix reads peer credentials only on Linux)
     os(unsafe { libc::getpeereid(socket.as_raw_fd(), &raw mut uid, &raw mut gid) })?;
     Ok(uid)
+}
+
+/// When process PID started, as a number that tells it from a later
+/// process given the same pid: clock ticks since boot, field 22 of
+/// `/proc/PID/stat`.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn process_start(pid: u32) -> Option<u64> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after = text.rsplit_once(')')?.1;
+    after.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// When process PID started, as a number that tells it from a later
+/// process given the same pid: microseconds since the epoch, as
+/// `proc_pidinfo`'s `pbi_start_tvsec` and `pbi_start_tvusec` give it.
+#[cfg(target_os = "macos")]
+#[must_use]
+#[expect(unsafe_code, reason = "proc_pidinfo: see the SAFETY comment")]
+pub fn process_start(pid: u32) -> Option<u64> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = libc::c_int::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
+    let pid = libc::c_int::try_from(pid).ok()?;
+    // SAFETY: proc_pidinfo is one system call, which fills INFO, a zeroed
+    // record of SIZE bytes, when it returns SIZE.
+    // UNSAFE(no crate reads another process's start time on macOS)
+    let info = unsafe { (libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size) == size).then(|| info.assume_init())? };
+    Some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
 }
 
 /// Have orphaned descendants reparented to this process.

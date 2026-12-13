@@ -12,7 +12,7 @@
 //! keeper's life, and a second keeper for the same path exits at once.
 
 use std::io::{Read, Write};
-use std::os::fd::{AsFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 
@@ -26,6 +26,58 @@ use crate::table::Table;
 #[must_use]
 pub fn runtime_base(runtime: Option<PathBuf>, temporary: Option<PathBuf>, uid: u32) -> PathBuf {
     runtime.unwrap_or_else(|| temporary.unwrap_or_else(|| PathBuf::from("/tmp")).join(format!("romacs{uid}")))
+}
+
+/// [`runtime_base`] from this process's own environment and effective
+/// uid, as `user-uid` gives it to `romacs-server-directory`: what a
+/// program outside the session finds the session's sockets under.
+#[must_use]
+pub fn runtime_dir() -> PathBuf {
+    let var = |name| std::env::var_os(name).map(PathBuf::from);
+    runtime_base(var("XDG_RUNTIME_DIR"), var("TMPDIR"), rustix::process::geteuid().as_raw())
+}
+
+/// The native socket of the Romacs server NAME, under [`runtime_dir`]
+/// (`romacs-server-directory`, lisp/session/romacs-server.el).
+#[must_use]
+pub fn server_socket(name: &str) -> PathBuf { runtime_dir().join("romacs").join(name).join("server.sock") }
+
+/// Refuse a server socket under a directory another user could have made
+/// or changed: without `$XDG_RUNTIME_DIR`, each directory from the
+/// runtime directory down to SOCKET's must be a real directory, the
+/// effective uid's, mode 700, as romacs-server.el makes them. One not
+/// there yet passes: nothing listens under it.
+///
+/// # Errors
+/// Which directory is not private, or why it could not be looked at.
+pub fn verify_private_dirs(socket: &Path) -> Result<(), String> {
+    if std::env::var_os("XDG_RUNTIME_DIR").is_some() { return Ok(()) }
+    let base = runtime_dir();
+    let uid = rustix::process::geteuid().as_raw();
+    for dir in [base.clone(), base.join("romacs"), socket.parent().map(Path::to_path_buf).unwrap_or_default()] {
+        let st = match rustix::fs::lstat(&dir) {
+            Ok(st) => st,
+            Err(rustix::io::Errno::NOENT) => return Ok(()),
+            Err(error) => return Err(format!("{}: {error}", dir.display())),
+        };
+        let directory = rustix::fs::FileType::from_raw_mode(st.st_mode) == rustix::fs::FileType::Directory;
+        if !directory || st.st_uid != uid || st.st_mode & 0o077 != 0 {
+            return Err(format!("{} is not a private directory of this user", dir.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse a server that runs as another user, where its socket is not
+/// under `$XDG_RUNTIME_DIR`, the system's own private directory. STREAM
+/// is the connection to it.
+///
+/// # Errors
+/// The server's uid, or why it could not be read.
+pub fn verify_peer(stream: BorrowedFd<'_>) -> Result<(), String> {
+    if std::env::var_os("XDG_RUNTIME_DIR").is_some() { return Ok(()) }
+    let uid = crate::sys::peer_uid(stream).map_err(|e| format!("server credentials: {e}"))?;
+    if uid == rustix::process::geteuid().as_raw() { Ok(()) } else { Err(format!("the server runs as uid {uid}")) }
 }
 
 /// Where the keeper of session NAME listens, under the runtime directory.

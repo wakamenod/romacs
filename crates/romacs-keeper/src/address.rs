@@ -55,8 +55,10 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> { through_directory(path, U
 pub fn connect(path: &Path) -> io::Result<UnixStream> { through_directory(path, UnixStream::connect) }
 
 /// Connect to the socket at PATH without waiting: the stream is
-/// nonblocking, and a listener whose backlog is full is `WouldBlock`, for
-/// the caller to try again (a local connect never completes later).
+/// nonblocking, and on Linux a listener whose backlog is full is
+/// `WouldBlock`, for the caller to try again (a local connect never
+/// completes later). macOS refuses that connect instead: a full backlog
+/// is `ConnectionRefused` there, as no listener at all is.
 ///
 /// # Errors
 /// As [`connect`], or `WouldBlock`.

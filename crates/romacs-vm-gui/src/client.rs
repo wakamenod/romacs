@@ -9,8 +9,10 @@
 //! file is done (`C-x #`), as emacsclient does. Options it does not know
 //! are the server's launch options, used only when it starts one.
 use romacs_display_runtime::render_thread::DisplaySelection;
+use romacs_keeper::run::{verify_peer, verify_private_dirs};
 use serde_json::{Value as Json, json};
 use std::io::{BufRead, BufReader, Write};
+use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -93,59 +95,7 @@ fn parse(argv: &[String], cwd: &Path) -> Result<Request, String> {
     Ok(request)
 }
 
-/// `$XDG_RUNTIME_DIR', else the private directory GNU's server.el would
-/// use (`romacs_keeper::run::runtime_base`), the effective uid's, as
-/// `user-uid` gives it to `romacs-server-directory`.
-fn runtime_dir() -> PathBuf {
-    let var = |name| std::env::var_os(name).map(PathBuf::from);
-    romacs_keeper::run::runtime_base(var("XDG_RUNTIME_DIR"), var("TMPDIR"), rustix::process::geteuid().as_raw())
-}
-
-pub fn socket_path(name: &str) -> PathBuf {
-    runtime_dir().join("romacs").join(name).join("server.sock")
-}
-
-/// Refuse a server socket under a directory another user could have made
-/// or changed: without `$XDG_RUNTIME_DIR', each directory from the
-/// runtime directory down to SOCKET's must be a real directory, the
-/// effective uid's, mode 700, as romacs-server.el makes them.
-fn verify_private_dirs(socket: &Path) -> Result<(), String> {
-    if std::env::var_os("XDG_RUNTIME_DIR").is_some() { return Ok(()) }
-    let base = runtime_dir();
-    let uid = rustix::process::geteuid().as_raw();
-    for dir in [base.clone(), base.join("romacs"), socket.parent().map(Path::to_path_buf).unwrap_or_default()] {
-        let st = match rustix::fs::lstat(&dir) {
-            Ok(st) => st,
-            Err(rustix::io::Errno::NOENT) => return Ok(()),
-            Err(error) => return Err(format!("{}: {error}", dir.display())),
-        };
-        let directory = rustix::fs::FileType::from_raw_mode(st.st_mode) == rustix::fs::FileType::Directory;
-        if !directory || st.st_uid != uid || st.st_mode & 0o077 != 0 {
-            return Err(format!("{} is not a private directory of this user", dir.display()));
-        }
-    }
-    Ok(())
-}
-
-/// Refuse a server that runs as another user, where its socket is not
-/// under `$XDG_RUNTIME_DIR', the system's own private directory.
-fn verify_peer(stream: &UnixStream) -> Result<(), String> {
-    if std::env::var_os("XDG_RUNTIME_DIR").is_some() { return Ok(()) }
-    let uid = peer_uid(stream).map_err(|e| format!("server credentials: {e}"))?;
-    if uid == rustix::process::geteuid().as_raw() { Ok(()) } else { Err(format!("the server runs as uid {uid}")) }
-}
-
-/// The uid of the process at the other end of STREAM.
-#[cfg(target_os = "linux")]
-fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
-    Ok(rustix::net::sockopt::socket_peercred(stream)?.uid.as_raw())
-}
-
-/// The uid of the process at the other end of STREAM (`getpeereid`).
-#[cfg(target_os = "macos")]
-fn peer_uid(stream: &UnixStream) -> std::io::Result<u32> {
-    romacs_keeper::peer_uid(std::os::fd::AsFd::as_fd(stream))
-}
+pub fn socket_path(name: &str) -> PathBuf { romacs_keeper::run::server_socket(name) }
 
 fn unit(name: &str) -> String { format!("romacs-server-{name}") }
 
@@ -379,7 +329,7 @@ fn connect(request: &Request) -> Result<(UnixStream, bool), String> {
     let socket = socket_path(&request.name);
     verify_private_dirs(&socket)?;
     match UnixStream::connect(&socket) {
-        Ok(stream) => return verify_peer(&stream).map(|()| (stream, false)),
+        Ok(stream) => return verify_peer(stream.as_fd()).map(|()| (stream, false)),
         Err(error) if !request.start || !matches!(error.kind(),
             std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused) =>
             return Err(format!("{}: {error}", socket.display())),
@@ -390,7 +340,7 @@ fn connect(request: &Request) -> Result<(UnixStream, bool), String> {
     while Instant::now() < deadline {
         if let Ok(stream) = UnixStream::connect(&socket) {
             verify_private_dirs(&socket)?;
-            return verify_peer(&stream).map(|()| (stream, true));
+            return verify_peer(stream.as_fd()).map(|()| (stream, true));
         }
         if let Some(Started { pid, log }) = &started && let Some(end) = ended(*pid) {
             return Err(format!("server {} ended as it started ({end})\nLog: {}", request.name, log.display()));

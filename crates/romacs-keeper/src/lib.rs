@@ -85,5 +85,5 @@ pub mod table;
 
 pub use client::{Client, Event};
 pub use server::Build;
-#[cfg(target_os = "macos")]
 pub use sys::peer_uid;
+pub use sys::process_start;

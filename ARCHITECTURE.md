@@ -28,7 +28,7 @@ over `AF_UNIX` sockets (`CONTRACT.md`).
 | Looking for | Look in |
 |---|---|
 | The binary: GUI, `--batch`, the paint loop | `crates/romacs-vm-gui/src/main.rs` |
-| The process that holds a session's descriptors and parents its children | `crates/romacs-keeper` |
+| The process that holds a session's descriptors and parents its children; how a program outside the session finds and checks a server's socket | `crates/romacs-keeper` |
 | Records between Romacs's processes | `crates/romacs-record` |
 | The allocator (jemalloc) | `crates/romacs-allocator` |
 | Startup, loadup and the world image | `crates/romacs-vm-gui/src/startup.rs`, `loadup.rs`, `world.rs` |
