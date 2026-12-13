@@ -97,7 +97,7 @@ pub(crate) use bootstrap::build_render_event_loop;
 pub use display_selection::DisplaySelection;
 pub(crate) use display_selection::PixelPolicy;
 pub(crate) use startup::InitialWindowSize;
-pub use startup::{RenderLoopError, RenderLoopExit};
+pub use startup::{RenderLoopError, RenderLoopExit, SessionEnd};
 pub use state::RenderShutdownReason;
 pub(crate) use surface_pointer::PointerCommand;
 use state::{ImeCursorArea, RenderApp};

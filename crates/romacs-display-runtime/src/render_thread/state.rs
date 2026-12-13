@@ -121,6 +121,10 @@ pub(super) struct RenderApp {
     /// are (`crate::macos_app::MenuKeys`).
     #[cfg(target_os = "macos")]
     pub(super) menu_keys: Option<crate::macos_app::MenuKeys>,
+    /// The application's delegate, which AppKit holds weakly: it puts each
+    /// request to quit to Lisp (`crate::app_quit`).
+    #[cfg(target_os = "macos")]
+    pub(super) quit_delegate: Option<objc2::rc::Retained<crate::macos_app::QuitDelegate>>,
     /// Whether each key's edges go to the evaluator (`ConfigCommand::KeyEdges`).
     pub(super) key_edges: bool,
     /// The pointer over surfaces, for Lisp, and its capture.
@@ -254,6 +258,9 @@ impl RenderApp {
         #[cfg(target_os = "linux")]
         let external_frames = super::external_frames::ExternalFrames::new(std::sync::Arc::clone(&comms.external_bindings));
 
+        #[cfg(target_os = "macos")]
+        let quit_delegate = crate::macos_app::install_quit_delegate(comms.input_tx.clone());
+
         let requested_visual_config = VisualConfig::default();
         let backend_profile = RenderBackendProfile::default();
         let render_policy =
@@ -285,6 +292,8 @@ impl RenderApp {
             held_modifiers: winit::event::Modifiers::default(),
             #[cfg(target_os = "macos")]
             menu_keys: None,
+            #[cfg(target_os = "macos")]
+            quit_delegate,
             key_edges: false,
             surface_pointers: super::surface_pointer::SurfacePointers::default(),
             edge_modifier_keys: 0,
