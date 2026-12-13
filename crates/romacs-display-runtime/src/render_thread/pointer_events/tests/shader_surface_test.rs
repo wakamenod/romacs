@@ -144,7 +144,9 @@ fn a_contained_surface_hits_only_its_picture() {
 
 /// A surface the renderer holds no texture for draws nothing, so the
 /// pointer over its glyph is over no surface; one with a texture is hit as
-/// the renderer places it.
+/// the renderer places it. (Its device is the DMA-BUF importer's, Linux's
+/// alone.)
+#[cfg(target_os = "linux")]
 #[test]
 fn a_surface_with_no_texture_is_no_hit() {
     let Some((device, queue)) = crate::external_frames::helper_tests::importing_device() else {

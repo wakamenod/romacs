@@ -2,11 +2,15 @@
 //! `FrameGlyphBuffer` owns both font tables; no evaluator or font handle crosses
 //! the native-thread boundary. Construct and run on the process main thread.
 
-use crate::render_thread::{self, DisplaySelection, InitialWindowSize};
+use crate::render_thread::{self, InitialWindowSize};
+#[cfg(target_os = "linux")]
+use crate::render_thread::DisplaySelection;
 use crate::thread_comm::{
-    ClipboardCommand, ClipboardSelection, EmacsComms, FrameRef, LifecycleCommand, RenderCommand,
-    RenderComms, ThreadComms, WindowCommand,
+    ClipboardCommand, ClipboardSelection, FrameRef, LifecycleCommand, RenderCommand, RenderComms,
+    WindowCommand,
 };
+#[cfg(target_os = "linux")]
+use crate::thread_comm::{EmacsComms, ThreadComms};
 use romacs_display_protocol::FrameGlyphBuffer;
 
 /// The id of the evaluator's initial frame, `F1`: the frame a session's

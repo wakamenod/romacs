@@ -91,6 +91,8 @@ fn main() {
         tracing::info!("probe: built x11 event loop (any_thread={})", any_thread);
         event_loop
     };
+    #[cfg(not(target_os = "linux"))]
+    let event_loop = EventLoop::builder().build().expect("failed to build event loop");
 
     tracing::info!("probe: entering run_app");
     let app = ProbeApp {

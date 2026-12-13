@@ -81,6 +81,16 @@ pub(crate) fn apply_platform_window_identity(
     linux_window_identity(attrs, event_loop.is_wayland())
 }
 
+/// Elsewhere the window keeps the attributes it was given: macOS names an
+/// application by its bundle, not by a window attribute.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn apply_platform_window_identity(
+    attrs: WindowAttributes,
+    _: &dyn winit::event_loop::ActiveEventLoop,
+) -> WindowAttributes {
+    attrs
+}
+
 #[cfg(target_os = "linux")]
 fn linux_window_identity(attrs: WindowAttributes, wayland: bool) -> WindowAttributes {
     let name = ROMACS_APPLICATION.app_id().as_str();

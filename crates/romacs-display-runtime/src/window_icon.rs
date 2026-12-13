@@ -110,6 +110,7 @@ impl WindowIconService {
     }
 
     /// Apply the Romacs window icon to a winit window on DISPLAY.
+    #[cfg_attr(not(target_os = "linux"), expect(unused_variables, reason = "DISPLAY carries the Wayland toplevel icon alone"))]
     pub(crate) fn apply(&mut self, window: &dyn Window, display: &winit::event_loop::OwnedDisplayHandle) {
         let Some(icon) = self.icon.as_ref() else {
             return;

@@ -14,6 +14,12 @@
 #![allow(clippy::too_many_arguments)]
 // Unsafe code lives in `wayland_guest` alone, behind safe functions.
 #![deny(unsafe_code)]
+// Off Linux nothing makes a paint host yet (`paint_host::PaintHost::new`
+// needs a Wayland or X11 display), so what only it reaches is unused.
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "no paint host off Linux until a macOS event loop lands")
+)]
 
 pub mod backend;
 #[cfg(target_os = "linux")]
@@ -65,9 +71,18 @@ pub fn frame_metrics_snapshot() -> FrameSchedSnapshot {
 /// The paints other processes (the browser among them) made that were
 /// imported into their surfaces' textures and dropped since the process
 /// started, (IMPORTED, DROPPED), from any thread.
+#[cfg(target_os = "linux")]
 #[must_use]
 pub fn browser_paint_counts() -> (u64, u64) {
     external_frames::paint_counts()
+}
+
+/// No other process paints a surface off Linux (`external_frames` imports
+/// DMA-BUFs), so none was imported or dropped.
+#[cfg(not(target_os = "linux"))]
+#[must_use]
+pub fn browser_paint_counts() -> (u64, u64) {
+    (0, 0)
 }
 
 pub(crate) fn wgpu_instance_descriptor_with_display(

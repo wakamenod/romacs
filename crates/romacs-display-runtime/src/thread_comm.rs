@@ -530,6 +530,7 @@ pub(crate) struct RenderComms {
 impl RenderComms {
     /// Record a pressed key's or a scroll's platform receive time in the
     /// presentation trace, when one is open.
+    #[cfg_attr(not(target_os = "linux"), expect(unused_variables, reason = "the presentation trace is Linux's alone"))]
     fn trace_input_received(event: &InputEvent) {
         #[cfg(target_os = "linux")]
         if romacs_display_protocol::present_trace::enabled() {
