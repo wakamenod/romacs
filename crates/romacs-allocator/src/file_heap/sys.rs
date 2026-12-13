@@ -5,6 +5,12 @@
 //! starts: the memory file is refused (`ENOSYS`), `start` says so, and every
 //! path stays the off one. The other calls there only refuse, should one be
 //! reached.
+//!
+//! The unsafe calls go through libc, as no crate makes them safe: rustix's
+//! userfaultfd, ioctl and madvise are unsafe functions too, its userfaultfd
+//! flags name no `UFFD_USER_MODE_ONLY`, and its sigprocmask is in its
+//! runtime module, which is for C runtimes that replace the C library
+//! rather than run beside it.
 use super::Refused;
 use std::fs::File;
 use std::os::fd::OwnedFd;
@@ -37,6 +43,7 @@ const UFFD_FEATURE_WP_ASYNC: u64 = 1 << 15;
 pub(super) fn watch() -> Result<OwnedFd, Refused> {
     use std::os::fd::FromRawFd;
     let mut api = [UFFD_API, UFFD_FEATURE_WP_ASYNC | UFFD_FEATURE_WP_HUGETLBFS_SHMEM, 0];
+    // UNSAFE(rustix's userfaultfd and ioctl are unsafe fns too, and its flags name no UFFD_USER_MODE_ONLY)
     // SAFETY: the system call takes flags and returns a new descriptor,
     // which the `OwnedFd` then alone owns; `api` is the kernel's `struct
     // uffdio_api`, three u64, live for the call.
@@ -74,6 +81,7 @@ pub(super) fn punch(_: &File, _: u64, _: u64) -> bool {
 /// when the kernel refused. The memory must be the caller's own mapping.
 #[cfg(target_os = "linux")]
 pub(super) fn leave_out_of_forks(start: usize, len: usize, out: bool) -> bool {
+    // UNSAFE(rustix's madvise is an unsafe fn too: advice on memory by address is unsafe in every crate)
     // SAFETY: the range's mapped part, which this module owns; the advice changes only what a fork copies.
     let advised = unsafe { libc::madvise(start as *mut std::ffi::c_void, len, if out { libc::MADV_DONTFORK } else { libc::MADV_DOFORK }) };
     advised == 0
@@ -88,6 +96,7 @@ pub(super) fn leave_out_of_forks(_: usize, _: usize, _: bool) -> bool {
 #[cfg(target_os = "linux")]
 pub(super) fn block(mask: u64) -> Option<u64> {
     let mut old = 0u64;
+    // UNSAFE(rustix's sigprocmask is in its runtime module, left off: a raw system call)
     // SAFETY: both sets are live u64, the size of the kernel's signal set, which the last argument says.
     let done = unsafe { libc::syscall(libc::SYS_rt_sigprocmask, libc::SIG_SETMASK, &raw const mask, &raw mut old, size_of::<u64>()) };
     (done == 0).then_some(old)
@@ -103,8 +112,8 @@ mod tests {
     /// Without Linux's calls the heap never starts, and says which step refused.
     #[test]
     fn the_heap_refuses_to_start_and_stays_off() {
-        let page = super::super::page_size();
-        assert_eq!(super::super::start(page), Err(super::Refused::System("memory file", libc::ENOSYS)));
-        assert!(!super::super::active() && super::super::fold().is_none());
+        use crate::file_heap::{active, fold, page_size, start, Refused};
+        assert_eq!(start(page_size()), Err(Refused::System("memory file", libc::ENOSYS)));
+        assert!(!active() && fold().is_none());
     }
 }
