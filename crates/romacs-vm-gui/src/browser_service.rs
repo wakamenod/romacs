@@ -356,8 +356,17 @@ fn connect(enqueue: &Weak<Sender<Job>>, shared: &Arc<Shared>, owned: &Arc<Mutex<
 }
 
 /// `romacs-browser` beside the running executable.
-fn default_helper() -> PathBuf {
-    std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)).unwrap_or_default().join(proto::stage::HELPER)
+fn default_helper() -> PathBuf { std::env::current_exe().map_or_else(|_| PathBuf::from(proto::stage::HELPER), |exe| helper_beside(&exe)) }
+
+/// `romacs-browser` beside the executable EXE. On macOS EXE is taken by its
+/// true name, as the runtime tree is (`romacs_vm::host::runtime_root`):
+/// macOS names a process by the link it was started through, where Linux's
+/// `/proc/self/exe` names the file, and the links to the app's executable
+/// (its `Resources/bin`, `~/.local/bin`) have no helper beside them; the
+/// helper is in the app's `Contents/MacOS` (`tools/make-macos-app`).
+fn helper_beside(exe: &Path) -> PathBuf {
+    let canonical = if cfg!(target_os = "macos") { std::fs::canonicalize(exe).ok() } else { None };
+    canonical.as_deref().unwrap_or(exe).parent().unwrap_or(Path::new("")).join(proto::stage::HELPER)
 }
 
 /// The session's browser files that live as long as it: under the user's
@@ -633,6 +642,25 @@ mod tests {
     mod turns;
     fn open() -> BrowserOpen {
         BrowserOpen { url: "about:blank".into(), width: 8, height: 8, scale: 1.0, hidden: false, cef_path: vec![], profile: None, helper: None, switches: vec![] }
+    }
+
+    /// The helper is beside the executable a link names on macOS, where
+    /// a process is named by the link; beside the link elsewhere, where the
+    /// kernel names the file.
+    #[test]
+    fn the_helper_is_beside_the_executable_a_link_names() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let root = std::fs::canonicalize(dir.path()).expect("its true name");
+        let (code, bin) = (root.join("Romacs.app/Contents/MacOS"), root.join("Romacs.app/Contents/Resources/bin"));
+        std::fs::create_dir_all(&code).and_then(|()| std::fs::create_dir_all(&bin)).expect("the bundle's directories");
+        std::fs::write(code.join("romacs-vm-gui"), b"").expect("the executable");
+        std::os::unix::fs::symlink("../../MacOS/romacs-vm-gui", bin.join("romacs-vm-gui")).expect("the bundle's link");
+        std::os::unix::fs::symlink(bin.join("romacs-vm-gui"), root.join("romacs-vm-gui")).expect("a link on PATH");
+        assert_eq!(super::helper_beside(&code.join("romacs-vm-gui")), code.join("romacs-browser"));
+        for link in [bin.join("romacs-vm-gui"), root.join("romacs-vm-gui")] {
+            let expected = if cfg!(target_os = "macos") { code.join("romacs-browser") } else { link.with_file_name("romacs-browser") };
+            assert_eq!(super::helper_beside(&link), expected, "started through {}", link.display());
+        }
     }
 
     /// A start the service thread cannot take fails as a start does: the
