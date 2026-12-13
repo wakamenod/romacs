@@ -797,7 +797,7 @@ fn main() {
 /// The session's end, when this process ran one.
 fn run() -> Result<Option<exit::Exit>, String> {
     // `--server NAME': a client of that server (client.rs), not a session.
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let argv: Vec<String> = std::env::args().skip(1).filter(|arg| !romacs_vm::host::launch_services_argument(arg)).collect();
     if client::selected(&argv) { std::process::exit(client::main(&argv)); }
     if argv.first().map(String::as_str) == Some("--server-exited") { std::process::exit(client::exited(&argv)); }
     if argv.first().map(String::as_str) == Some("--restart-supervise") { std::process::exit(restart::supervise(&argv)); }
@@ -821,10 +821,10 @@ fn run() -> Result<Option<exit::Exit>, String> {
     let mut trace_scene = false;
     let mut load_user_init = true;
     let mut quick = false;
-    // Default: VM2's workspace. Running loadup.el by default was measured and
-    // reverted: launch-to-ready 0.13s -> 0.95s (median of 5) with zero journey steps gained
-    // and zero journey keys taken over by GNU (evidence/loadup/LOADUP.md).
-    let mut launch = startup::Launch::Workspace;
+    // Default: VM2's workspace, but Romacs.app's, started with no arguments, runs GNU's Lisp as bin/romacs does.
+    // Running loadup.el by default was measured and reverted: launch-to-ready 0.13s -> 0.95s (median of 5)
+    // with zero journey steps gained and zero journey keys taken over by GNU (evidence/loadup/LOADUP.md).
+    let mut launch = if romacs_vm::host::in_app_bundle() { startup::Launch::Loadup } else { startup::Launch::Workspace };
     let mut world_store = None;
     let mut world_reset = None;
     let mut world_build = false;
