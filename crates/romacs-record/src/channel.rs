@@ -11,7 +11,7 @@ use std::os::fd::{BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 
 use rustix::io::Errno;
-use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, ReturnFlags, SendAncillaryBuffer, SendAncillaryMessage};
 
 /// The most descriptors one send or receive carries.
 pub const MAX_FDS: usize = 8;
@@ -55,7 +55,7 @@ pub fn send(socket: &UnixStream, bytes: &[u8], fds: &[BorrowedFd<'_>]) -> io::Re
     if !fds.is_empty() && !control.push(SendAncillaryMessage::ScmRights(fds)) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "descriptors do not fit one control message"));
     }
-    restarting(|| rustix::net::sendmsg(socket, &[IoSlice::new(bytes)], &mut control, SendFlags::NOSIGNAL))
+    restarting(|| crate::sys::send(socket, &[IoSlice::new(bytes)], &mut control))
 }
 
 /// Send all of BYTES on a blocking socket, FDS with the first of them.
@@ -84,13 +84,14 @@ pub fn send_all(socket: &UnixStream, mut bytes: &[u8], mut fds: &[BorrowedFd<'_>
 pub fn receive(socket: &UnixStream, buffer: &mut [u8], fds: &mut Vec<OwnedFd>) -> io::Result<usize> {
     let mut space = Control::new();
     let mut control = RecvAncillaryBuffer::new(&mut space.0);
-    let received = restarting(|| rustix::net::recvmsg(socket, &mut [IoSliceMut::new(buffer)], &mut control, RecvFlags::CMSG_CLOEXEC))?;
+    let received = restarting(|| rustix::net::recvmsg(socket, &mut [IoSliceMut::new(buffer)], &mut control, crate::sys::RECEIVE_FLAGS))?;
     // Each SCM_RIGHTS payload is descriptors the kernel just installed in
     // this process, owned here; credentials and anything else are let go.
     let arrived: Vec<OwnedFd> = control.drain().filter_map(|message| match message {
         RecvAncillaryMessage::ScmRights(rights) => Some(rights),
         _ => None,
     }).flatten().collect();
+    crate::sys::close_on_exec(&arrived);
     // Some descriptors were discarded: which ones the records meant is lost.
     if received.flags.contains(ReturnFlags::CTRUNC) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "the peer sent more descriptors than one receive carries"));
@@ -160,11 +161,29 @@ mod tests {
 
     /// Credentials beside the descriptors overflow the control buffer, as
     /// a peer sending too many descriptors would.
+    #[cfg(target_os = "linux")]
     #[test]
     fn truncated_descriptors_are_an_error_and_none_is_kept() {
         let (ours, theirs) = UnixStream::pair().unwrap();
         rustix::net::sockopt::set_socket_passcred(&theirs, true).unwrap();
         send_all(&ours, b"x", &[ours.as_fd(); MAX_FDS]).unwrap();
+        let mut fds = Vec::new();
+        assert_eq!(receive(&theirs, &mut [0; 8], &mut fds).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert!(fds.is_empty());
+    }
+
+    /// A peer that sends more descriptors than one receive carries, past
+    /// `send`'s own limit. (No system but Linux sends credentials to
+    /// overflow the buffer with.)
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn truncated_descriptors_are_an_error_and_none_is_kept() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let fds = [ours.as_fd(); 2 * MAX_FDS];
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2 * MAX_FDS))];
+        let mut control = SendAncillaryBuffer::new(&mut space);
+        assert!(control.push(SendAncillaryMessage::ScmRights(&fds)));
+        rustix::net::sendmsg(&ours, &[IoSlice::new(b"x")], &mut control, rustix::net::SendFlags::empty()).unwrap();
         let mut fds = Vec::new();
         assert_eq!(receive(&theirs, &mut [0; 8], &mut fds).unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert!(fds.is_empty());

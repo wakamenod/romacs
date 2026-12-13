@@ -11,5 +11,9 @@ description = "Flat, versioned records between Romacs's processes: header, hello
 memmap2.workspace = true
 rustix = { workspace = true, features = ["fs", "net"] }
 
+# A region elsewhere is a POSIX shared memory object (src/sys.rs).
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+rustix = { workspace = true, features = ["shm"] }
+
 [lints]
 workspace = true
