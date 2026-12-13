@@ -45,6 +45,7 @@ use super::*;
 use crate::prim::Fault;
 use crate::world::Access;
 use crate::local_vars::LocalVars;
+mod build_system;
 pub(crate) type FileVisit = (Value, Vec<u8>, Option<(u64, u64)>, Option<Vec<u8>>);
 
 /// GNU `Lisp_Fwd` kinds (lisp.h). The payload indexes the matching vector
@@ -79,15 +80,6 @@ pub(crate) enum Predicate {
     /// `choice' list syms_of_buffer puts on the predicate symbol.
     Choice(&'static [&'static str]),
 }
-
-/// EMACS_CONFIGURATION: this host's triple in config.guess's spelling.
-const HOST_CONFIGURATION: &str = if cfg!(target_arch = "x86_64") {
-    "x86_64-pc-linux-gnu"
-} else if cfg!(target_arch = "aarch64") {
-    "aarch64-unknown-linux-gnu"
-} else {
-    "unknown-unknown-linux-gnu"
-};
 
 /// C variables that no Rust code reads: GNU's DEFVAR site and initial value,
 /// installed as ordinary special variables on first intern. Being plain
@@ -370,7 +362,7 @@ pub(crate) static C_SPECIALS: &[CVariable] = &[
     CVariable { name: "standard-translation-table-for-decode", gnu: "coding.c:12116", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "standard-translation-table-for-encode", gnu: "coding.c:12121", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "syntax-propertize--done", gnu: "syntax.c:3778", kind: Kind::Int(-1) },
-    CVariable { name: "system-configuration", gnu: "emacs.c:3517", kind: Kind::Lisp(Init::Str(HOST_CONFIGURATION)) },
+    CVariable { name: "system-configuration", gnu: "emacs.c:3517", kind: Kind::Lisp(Init::Str(build_system::CONFIGURATION)) },
     CVariable { name: "system-configuration-options", gnu: "emacs.c:3521", kind: Kind::Lisp(Init::Str("")) },
     CVariable { name: "system-key-alist", gnu: "keyboard.c:14170", kind: Kind::Lisp(Init::Nil) },
     CVariable { name: "system-messages-locale", gnu: "emacs.c:3573", kind: Kind::Lisp(Init::Nil) },
@@ -599,7 +591,7 @@ pub(crate) static C_VARIABLES: &[CVariable] = &[
     CVariable { name: "minibuffer-local-map", gnu: "keymap.c:3362", kind: Kind::Lisp(Init::List(&[Init::Symbol("keymap")])) },
     // Census (first failure of a file at 6eb76ddc, WARM and COLD counts):
     // 19/19 files.
-    CVariable { name: "system-type", gnu: "emacs.c:3500", kind: Kind::Lisp(Init::Symbol("gnu/linux")) },
+    CVariable { name: "system-type", gnu: "emacs.c:3500", kind: Kind::Lisp(Init::Symbol(build_system::SYSTEM_TYPE)) },
     CVariable { name: "system-name", gnu: "editfns.c:4858", kind: Kind::Lisp(Init::SystemName) },
     // GNU expands "../" against the build-time PATH_DUMPLOADSEARCH's first
     // entry (the source lisp directory). Preserve that build source root,
