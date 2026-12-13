@@ -78,11 +78,13 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::fs::File;
 use std::io::{PipeReader, PipeWriter};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
-use rustix::fs::{FallocateFlags, MemfdFlags};
 use tikv_jemalloc_sys as jemalloc;
+
+mod sys;
+use sys::block;
 
 fn page_size() -> usize {
     static PAGE: AtomicUsize = AtomicUsize::new(0);
@@ -241,12 +243,7 @@ const PAGE_IS_PRESENT: u64 = 1 << 3;
 const PAGE_IS_SWAPPED: u64 = 1 << 4;
 const PM_SCAN_WP_MATCHING: u64 = 1 << 0;
 const PM_SCAN_CHECK_WPASYNC: u64 = 1 << 1;
-const UFFDIO_API: libc::c_ulong = 0xc018_aa3f;
 const UFFDIO_REGISTER: libc::c_ulong = 0xc020_aa00;
-const UFFD_API: u64 = 0xaa;
-const UFFD_USER_MODE_ONLY: libc::c_int = 1;
-const UFFD_FEATURE_WP_HUGETLBFS_SHMEM: u64 = 1 << 12;
-const UFFD_FEATURE_WP_ASYNC: u64 = 1 << 15;
 const UFFDIO_REGISTER_MODE_WP: u64 = 1 << 1;
 
 fn heap() -> Option<&'static Heap> {
@@ -290,7 +287,8 @@ pub fn owns(at: usize) -> bool {
 /// # Errors
 /// `Refused`, with the process as it was: the length is not whole pages, the
 /// heap has started already, or the kernel or jemalloc refused a step
-/// (a kernel before 6.7 has no asynchronous write-protect).
+/// (a kernel before 6.7 has no asynchronous write-protect, and a kernel
+/// other than Linux no memory file: `sys`).
 pub fn start(len: usize) -> Result<(), Refused> {
     if len == 0 || !len.is_multiple_of(page_size()) {
         return Err(Refused::Range);
@@ -328,11 +326,10 @@ fn handlers() -> Result<(), Refused> {
 fn open(len: usize) -> Result<Heap, Refused> {
     let page = page_size();
     let guarded = len.checked_add(2 * page).ok_or(Refused::Range)?;
-    let file = rustix::fs::memfd_create(c"romacs-heap", MemfdFlags::CLOEXEC).map_err(|e| Refused::System("memory file", e.raw_os_error()))?;
-    let file = File::from(file);
+    let file = sys::memory_file()?;
     file.set_len(len as u64).map_err(|e| Refused::System("memory file", e.raw_os_error().unwrap_or(0)))?;
     let pagemap = File::open("/proc/self/pagemap").map_err(|e| Refused::System("page map", e.raw_os_error().unwrap_or(0)))?;
-    let watch = watch()?;
+    let watch = sys::watch()?;
     // SAFETY: a new mapping wherever the kernel puts it, replacing nothing:
     // the range and a guard page each side, inaccessible until a span is
     // mapped over the range.
@@ -349,25 +346,6 @@ fn open(len: usize) -> Result<Heap, Refused> {
     }
     WRITES.set(true);
     Ok(Heap { base, limit: base + len, file, watch, pagemap })
-}
-
-/// A userfaultfd for asynchronous write-protect.
-fn watch() -> Result<OwnedFd, Refused> {
-    let mut api = [UFFD_API, UFFD_FEATURE_WP_ASYNC | UFFD_FEATURE_WP_HUGETLBFS_SHMEM, 0];
-    // SAFETY: the system call takes flags and returns a new descriptor,
-    // which the `OwnedFd` then alone owns; `api` is the kernel's `struct
-    // uffdio_api`, three u64, live for the call.
-    let (watch, agreed) = unsafe {
-        let Ok(fd) = i32::try_from(libc::syscall(libc::SYS_userfaultfd, libc::O_CLOEXEC | UFFD_USER_MODE_ONLY)) else { return Err(Refused::System("write watch", 0)) };
-        if fd < 0 {
-            return Err(Refused::System("write watch", errno()));
-        }
-        (OwnedFd::from_raw_fd(fd), libc::ioctl(fd, UFFDIO_API, api.as_mut_ptr()) == 0)
-    };
-    if !agreed {
-        return Err(Refused::System("write watch", errno()));
-    }
-    Ok(watch)
 }
 
 /// The arena, its growth limited to `GROW_LIMIT`, with the calling thread
@@ -533,7 +511,7 @@ extern "C" fn extent_purge(_: *mut jemalloc::extent_hooks_t, at: *mut c_void, _:
     }
     let punched = dropped && !CHILD.load(Ordering::Acquire) && try_lock() && {
         let punched = readers() == 0
-            && rustix::fs::fallocate(&heap.file, FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE, (start - heap.base) as u64, (end - start) as u64).is_ok();
+            && sys::punch(&heap.file, (start - heap.base) as u64, (end - start) as u64);
         unlock();
         punched
     };
@@ -697,16 +675,7 @@ pub fn stats() -> Stats {
 /// Leave the range out of forks (OUT), or put it back. False when the kernel refused.
 fn exclude(heap: &Heap, out: bool) -> bool {
     let top = TOP.load(Ordering::Acquire);
-    // SAFETY: the range's mapped part, which this module owns; the advice changes only what a fork copies.
-    top == heap.base || unsafe { libc::madvise(heap.base as *mut c_void, top - heap.base, if out { libc::MADV_DONTFORK } else { libc::MADV_DOFORK }) } == 0
-}
-
-/// Make MASK the calling thread's blocked signals; the set it had, when the kernel says.
-fn block(mask: u64) -> Option<u64> {
-    let mut old = 0u64;
-    // SAFETY: both sets are live u64, the size of the kernel's signal set, which the last argument says.
-    let done = unsafe { libc::syscall(libc::SYS_rt_sigprocmask, libc::SIG_SETMASK, &raw const mask, &raw mut old, size_of::<u64>()) };
-    (done == 0).then_some(old)
+    top == heap.base || sys::leave_out_of_forks(heap.base, top - heap.base, out)
 }
 
 /// The heap of a process that is not a forked child of the writer's process.
