@@ -14,6 +14,7 @@
 //! with its buffer. Accessors copy each Value out before any allocation.
 //! UNBOUND marks an initial value that has yet to be made.
 
+mod build_system;
 mod builtins;
 mod initialize;
 mod per_buffer;
