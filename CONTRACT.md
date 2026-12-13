@@ -60,9 +60,11 @@ Python interpreter) is never loaded in process.
 - **Framing, one rule:**
   - `romacs-record` records (`crates/romacs-record`) whenever descriptors
     or bulk payloads cross: pixels as DMA-BUF planes, large data as a sealed
-    memfd region named by offset and length. Its `hello` is the handshake;
-    its classes carry version ranges, and a class whose range does not
-    overlap is refused by name while the others keep working.
+    memfd region (on macOS an unlinked POSIX shared memory object, whose
+    size the kernel fixes once) named by offset and length. Its `hello` is
+    the handshake; its classes carry version ranges, and a class whose
+    range does not overlap is refused by name while the others keep
+    working.
   - NDJSON (one JSON object per line) otherwise, as the agent host speaks.
     A new service's first line is a `hello` object: protocol name, version
     range, the capabilities the side offers and its longest line. (The

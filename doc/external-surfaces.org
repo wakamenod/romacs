@@ -323,6 +323,17 @@ ftruncate(fd, size);
 fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW);
 #+end_src
 
+macOS has no memfd: there the descriptor must be a POSIX shared memory
+object, unlinked once open.  The kernel fixes its size the first time it
+is set, in whole pages, and refuses every later resize, which is the
+seal.  Romacs refuses any other kind of file, and one never sized.
+
+#+begin_src c
+int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
+shm_unlink(name);
+ftruncate(fd, size);
+#+end_src
+
 *** =REGION_UNMAP= (2)
 
 | offset | size | field       |
