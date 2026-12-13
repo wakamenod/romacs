@@ -172,7 +172,8 @@ mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
 
-    fn my_uid() -> u32 { std::fs::metadata("/proc/self").expect("/proc/self").uid() }
+    /// The uid this process makes files with: the owner of DIR, which it made.
+    fn my_uid(dir: &Path) -> u32 { std::fs::metadata(dir).expect("scratch").uid() }
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("romacs-ep-proto-{name}-{}", std::process::id()));
@@ -192,8 +193,8 @@ mod tests {
 
     #[test]
     fn remove_stale_keeps_foreign_and_locked_dirs_and_removes_unlocked_ones() {
-        let uid = my_uid();
         let base = scratch("stale");
+        let uid = my_uid(&base);
         let ep_root = base.join(format!("romacs-browser-ep-{uid}"));
         let foreign_outside = base.join("romacs-browser-999999");
         std::fs::create_dir_all(&foreign_outside).expect("foreign outside");
@@ -216,8 +217,8 @@ mod tests {
 
     #[test]
     fn root_sweep_lock_serializes_create_and_remove_stale() {
-        let uid = my_uid();
         let base = scratch("serialize");
+        let uid = my_uid(&base);
         let ep_root = base.join(format!("romacs-browser-ep-{uid}"));
         ensure_root(&ep_root, uid).expect("root");
         let held = lock_root(&ep_root, uid).expect("hold sweep lock");

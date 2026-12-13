@@ -129,6 +129,7 @@ fn key(runtime: &Runtime, helper: &Path) -> io::Result<String> {
 }
 
 /// Copy the helper: a reflink where the file system has them, else bytes.
+#[cfg(target_os = "linux")]
 fn copy_helper(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let source = std::fs::File::open(from)?;
@@ -137,4 +138,14 @@ fn copy_helper(from: &Path, to: &Path) -> io::Result<()> {
         std::io::copy(&mut &source, &mut &target)?;
     }
     target.set_permissions(std::fs::Permissions::from_mode(0o755))
+}
+
+/// Copy the helper: the standard library's copy clones on APFS
+/// (`fclonefileat`) and copies bytes elsewhere. TO is in a partial
+/// directory made for this call, so nothing is there to overwrite.
+#[cfg(not(target_os = "linux"))]
+fn copy_helper(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::copy(from, to)?;
+    std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o755))
 }
