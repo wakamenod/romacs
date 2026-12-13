@@ -233,5 +233,10 @@ Romacs asks `xdg-open', and signals as GNU does when it fails."
              (if (stringp status) status (format "xdg-open exited with %s" status)))))
   nil)
 
+;; GNU's NS port says what a Mac keyboard's modifier keys are and binds
+;; its Command keys (nsterm.m, ns-win.el); on macOS, Romacs's display
+;; does, through romacs-macos.el.
+(when (eq system-type 'darwin) (load "romacs-macos.el" nil t t))
+
 (provide 'romacs-pgtk)
 ;;; romacs-pgtk.el ends here
