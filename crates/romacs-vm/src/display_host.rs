@@ -242,6 +242,11 @@ pub trait DisplayHost {
     /// Send each key's press and release as a key edge (ON) or not: the
     /// selected buffer's `romacs-key-edge-events`.
     fn set_key_edges(&mut self, _on: bool) {}
+    /// Cook a Mac keyboard's modifier keys by POLICIES from now on, one for
+    /// each kind of event: GNU's NS modifier variables, as
+    /// `romacs--set-modifier-policy` was given them. True: the display
+    /// honours them.
+    fn set_modifier_policy(&mut self, _policies: romacs_display_protocol::modifier_policy::ModifierPolicies) -> bool { false }
     /// Send the pointer over surfaces (ON) or not: the selected buffer's
     /// `romacs-surface-pointer-function`.
     fn set_surface_pointers(&mut self, _on: bool) {}

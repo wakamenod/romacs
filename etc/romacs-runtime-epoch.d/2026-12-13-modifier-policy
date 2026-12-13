@@ -1,0 +1,1 @@
+romacs-macos.el sends the NS modifier policy through romacs--set-modifier-policy.
