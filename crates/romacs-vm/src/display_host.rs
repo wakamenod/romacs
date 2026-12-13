@@ -242,6 +242,9 @@ pub trait DisplayHost {
     /// (`romacs--decline-quit`). True: the display, which asks Lisp
     /// whether to quit, took it.
     fn decline_quit(&mut self) -> bool { false }
+    /// REQUEST's answer about macOS's keyboard input sources
+    /// (`romacs--input-source`): None without a display that answers.
+    fn input_source(&mut self, _request: romacs_display_protocol::input_source::InputSourceRequest) -> Option<romacs_display_protocol::input_source::InputSourceAnswer> { None }
     /// Send the pointer over surfaces (ON) or not: the selected buffer's
     /// `romacs-surface-pointer-function`.
     fn set_surface_pointers(&mut self, _on: bool) {}

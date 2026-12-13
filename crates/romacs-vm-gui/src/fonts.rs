@@ -542,6 +542,7 @@ impl romacs_vm::DisplayHost for Display {
     fn set_key_edges(&mut self, on: bool) { if let Some(sender) = self.models.as_ref() { let _ = sender.set_key_edges(on); } }
     fn set_modifier_policy(&mut self, policies: romacs_display_protocol::modifier_policy::ModifierPolicies) -> bool { self.models.as_ref().is_some_and(|sender| sender.set_modifier_policy(policies).unwrap_or(false)) }
     fn decline_quit(&mut self) -> bool { self.models.as_ref().is_some_and(|sender| sender.decline_quit().unwrap_or(false)) }
+    fn input_source(&mut self, request: romacs_display_protocol::input_source::InputSourceRequest) -> Option<romacs_display_protocol::input_source::InputSourceAnswer> { self.models.as_ref()?.input_source(request).inspect_err(|error| tracing::warn!("input source: {error}")).ok().flatten() }
     fn set_frame_fullscreen(&mut self, frame: u64, state: romacs_display_protocol::FrameFullscreen) { if let Some(sender) = self.models.as_ref() { let _ = sender.set_fullscreen(frame, state); } }
     fn set_surface_pointers(&mut self, on: bool) { if let Some(sender) = self.models.as_ref() { let _ = sender.set_surface_pointers(on); } }
     fn capture_pointer(&mut self, surface: u32, generation: u64) -> Result<Option<u64>, String> { self.models.as_ref().ok_or(romacs_vm::NO_MODELS)?.capture_pointer(surface, generation) }
