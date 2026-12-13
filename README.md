@@ -152,7 +152,12 @@ The installer links `romacs`, `romacs-mcp` (editor tools over stdio) and
 The same command installs Romacs on an Apple silicon Mac: Romacs.app in
 `~/Applications`, and the same programs linked into `~/.local/bin`.
 It asks before running `brew install fontconfig freetype` when they are
-missing. The built-in browser is not on macOS yet.
+missing.
+
+The built-in browser runs on CEF, which Romacs does not bundle. Where the
+system has none, the installer offers a pinned CEF build, on Linux and on
+a Mac alike, and puts it in `~/.local/share/romacs/cef`: `--with-cef` or
+`--yes` installs it without asking, and `--no-cef` skips it.
 
 Options go after `bash -s --`.  `--uninstall` removes Romacs and leaves
 your init and data:

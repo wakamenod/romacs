@@ -38,10 +38,10 @@
 # On a Mac it installs ~/Applications/Romacs.app and links `romacs' and the
 # companions in the app's Contents/Resources/bin into ~/.local/bin; it asks
 # before running `brew install' for the fontconfig and freetype the app
-# links, and has no browser runtime to set up yet. curl marks nothing it
-# downloads with com.apple.quarantine, so Gatekeeper does not stop the
-# ad-hoc-signed app, and this touches no extended attribute. It runs in
-# macOS's bash 3.2.
+# links. The browser runtime is CEF's macOS framework, placed where Linux's
+# goes. curl marks nothing it downloads with com.apple.quarantine, so
+# Gatekeeper does not stop the ad-hoc-signed app, and this touches no
+# extended attribute. It runs in macOS's bash 3.2.
 set -euo pipefail
 
 releases=${ROMACS_RELEASES:-https://github.com/romacs-org/romacs/releases}
@@ -74,6 +74,8 @@ placing=0
 release_committed=0
 cef_staging=''
 cef_old=''
+# What a CEF runtime holds, for messages (`init_macos_cef').
+cef_runtime_files='libcef.so and icudtl.dat'
 work=''
 min_glibc=2.39
 # The release's bin/, which ~/.local/bin links into (`init_platform').
@@ -81,6 +83,7 @@ release_bin=''
 # macOS: 1 on a Mac (`init_platform'), and where its app goes.
 macos=0
 apps=$HOME/Applications
+cef_framework='Chromium Embedded Framework.framework'
 
 # Pinned stable CEF minimal Linux builds (API >= 15100; matches Arch's CEF 158).
 default_cef_version='158.0.7+g8900448+chromium-158.0.8127.108'
@@ -90,6 +93,9 @@ default_cef_url_x86_64='https://cef-builds.spotifycdn.com/cef_binary_158.0.7%2Bg
 default_cef_sha256_x86_64='c3000d1c405d083ecc8607908a1c211a1ea069c208a129de32d1fdf462381085'
 default_cef_url_aarch64='https://cef-builds.spotifycdn.com/cef_binary_158.0.7%2Bg8900448%2Bchromium-158.0.8127.108_linuxarm64_minimal.tar.bz2'
 default_cef_sha256_aarch64='db98ffce22dc76d5cadc4a5ca3df0b861a17515d597d05112c7966511352e405'
+# The same version's macOS framework, for Apple silicon (`init_macos_cef').
+default_cef_url_macos='https://cef-builds.spotifycdn.com/cef_binary_158.0.7%2Bg8900448%2Bchromium-158.0.8127.108_macosarm64_minimal.tar.bz2'
+default_cef_sha256_macos='45a375d112040bd5b1aa38df1dedb6152b5bc44fd5cf5ee5fca85a3050aa7647'
 
 libraries=(libfontconfig.so.1 libfreetype.so.6 libz.so.1 libwayland-client.so.0
            libxkbcommon.so.0 libvulkan.so.1 libX11.so.6 libX11-xcb.so.1
@@ -799,16 +805,8 @@ place_cef() {
             fi
         done
     fi
-    [ -n "$root" ] || { warn "the CEF archive holds no valid runtime (libcef.so and icudtl.dat)"; return 1; }
-    if [ -f "$root/Release/libcef.so" ] && [ -f "$root/Resources/icudtl.dat" ]; then
-        mkdir -- "$cef_staging/ready" &&
-            mv -- "$root/Release" "$root/Resources" "$cef_staging/ready/" || return 1
-        if [ -f "$root/LICENSE.txt" ]; then
-            mv -- "$root/LICENSE.txt" "$cef_staging/ready/" || return 1
-        fi
-    else
-        mv -T -- "$root" "$cef_staging/ready" || return 1
-    fi
+    [ -n "$root" ] || { warn "the CEF archive holds no valid runtime ($cef_runtime_files)"; return 1; }
+    take_cef "$root" "$cef_staging/ready" || return 1
     printf '%s\n' "$sha256" >"$cef_staging/ready/$cef_marker" || return 1
     if [ -e "$cef_dir" ] || [ -L "$cef_dir" ]; then
         cef_old=$parent/.cef-old.${cef_staging##*.}
@@ -820,6 +818,21 @@ place_cef() {
         cef_old=''
     fi
     exec 8<&-
+}
+
+# Move the runtime in the unpacked tree ROOT to READY, which is not there:
+# a distribution's Release/ and Resources/ and its license, else ROOT.
+take_cef() {
+    local root=$1 ready=$2
+    if [ -f "$root/Release/libcef.so" ] && [ -f "$root/Resources/icudtl.dat" ]; then
+        mkdir -- "$ready" &&
+            mv -- "$root/Release" "$root/Resources" "$ready/" || return 1
+        if [ -f "$root/LICENSE.txt" ]; then
+            mv -- "$root/LICENSE.txt" "$ready/" || return 1
+        fi
+    else
+        mv -T -- "$root" "$ready" || return 1
+    fi
 }
 
 # Put the CEF runtime moved aside by `place_cef' back, if none replaced it.
@@ -981,7 +994,6 @@ gpu_vulkan_advice() {
 }
 
 print_summary() {
-    local cef_found=''
     say "System summary"
     printf '    %sPlatform:%s %s Linux (glibc %s)\n' "$c_bold" "$c_reset" "$arch" "$detected_glibc"
     printf '    %sDistro:%s   %s\n' "$c_bold" "$c_reset" "$distro_name"
@@ -990,6 +1002,13 @@ print_summary() {
     else
         printf '    %sGPU:%s      %s!%s no hardware Vulkan ICD found\n' "$c_bold" "$c_reset" "$c_yellow" "$c_reset"
     fi
+    print_cef_summary
+    printf '\n'
+}
+
+# The summary's line on the CEF runtime: found, out of date, or missing.
+print_cef_summary() {
+    local cef_found=''
     if cef_found=$(find_cef_runtime); then
         if cef_needs_update "$cef_found"; then
             printf '    %sBrowser:%s  %s•%s CEF runtime at %s (update available)\n' \
@@ -1001,7 +1020,6 @@ print_summary() {
     else
         printf '    %sBrowser:%s  %s•%s CEF runtime not installed yet\n' "$c_bold" "$c_reset" "$c_cyan" "$c_reset"
     fi
-    printf '\n'
 }
 
 bin_on_path() {
@@ -1148,6 +1166,35 @@ init_macos() {
     if ! command -v sha256sum >/dev/null 2>&1; then
         sha256sum() { shasum -a 256 "$@"; }
     fi
+    init_macos_cef
+}
+
+# The CEF runtime on a Mac: Spotify's macOS build of the pinned version, in
+# the same directory and with the same marker as on Linux, and looked for
+# where `romacs-browser-cef-path' looks. A runtime is CEF's framework, in
+# the directory or in a distribution's Release/ (romacs-browser-proto's
+# stage.rs); the installer keeps the framework and the license. The
+# framework needs no library of the system's to be installed.
+init_macos_cef() {
+    default_cef_url=$default_cef_url_macos
+    default_cef_sha256=$default_cef_sha256_macos
+    cef_runtime_files="$cef_framework"
+    cef_dir_valid() {
+        [ -f "$1/$cef_framework/Resources/icudtl.dat" ] ||
+            [ -f "$1/Release/$cef_framework/Resources/icudtl.dat" ]
+    }
+    take_cef() {
+        local root=$1 ready=$2
+        if [ -d "$root/Release/$cef_framework" ]; then
+            mkdir -- "$ready" && mv -- "$root/Release/$cef_framework" "$ready/" || return 1
+            if [ -f "$root/LICENSE.txt" ]; then
+                mv -- "$root/LICENSE.txt" "$ready/" || return 1
+            fi
+        else
+            mv -T -- "$root" "$ready" || return 1
+        fi
+    }
+    check_cef_libraries() { :; }
 }
 
 # Refuse anything but Apple silicon (a Rosetta shell's uname says x86_64).
@@ -1236,7 +1283,7 @@ print_summary_macos() {
     say "System summary"
     printf '    %sPlatform:%s Apple silicon macOS %s\n' "$c_bold" "$c_reset" "$(sw_vers -productVersion 2>/dev/null || echo '?')"
     printf '    %sGPU:%s      %s✓%s Metal\n' "$c_bold" "$c_reset" "$c_green" "$c_reset"
-    printf '    %sBrowser:%s  %s•%s not on macOS yet\n' "$c_bold" "$c_reset" "$c_cyan" "$c_reset"
+    print_cef_summary
     printf '\n'
 }
 
@@ -1247,15 +1294,17 @@ print_cheatsheet_macos() {
     ok "Romacs is ready. Open it from Launchpad, Spotlight or $(tilde "$apps"), or run:"
     printf '\n    %s%s%s\n\n' "$c_bold" "$run" "$c_reset"
     printf '  %sStarted from Finder, it has the system PATH; set exec-path in your init.%s\n' "$c_dim" "$c_reset"
+    printf '  %sC-x w o%s   open a URL in the built-in browser\n' "$c_bold" "$c_reset"
     printf '  %sC-x C-a%s   open the Romacs agent\n' "$c_bold" "$c_reset"
 }
 
 # Remove the app and the links to it, when ~/.local/bin/romacs says the
-# app is this installer's; anything else stays.
+# app is this installer's, and the CEF runtime its marker says it placed;
+# anything else stays.
 uninstall_macos() {
     local helper
     lock_install
-    if ! link_is_ours romacs; then
+    if ! link_is_ours romacs && [ ! -f "$cef_dir/$cef_marker" ]; then
         if [ -e "$prefix" ] || [ -L "$prefix" ]; then
             ok "$(tilde "$prefix") isn't this installer's; nothing removed."
         else
@@ -1263,10 +1312,16 @@ uninstall_macos() {
         fi
         return 0
     fi
-    for helper in romacs "${companions[@]}"; do
-        if link_is_ours "$helper"; then rm -f -- "${bin:?}/${helper:?}"; fi
-    done
-    rm -rf -- "${prefix:?}"
+    # Only a CEF runtime this installer placed; never a hand-installed one.
+    if [ -f "$cef_dir/$cef_marker" ]; then
+        rm -rf -- "${cef_dir:?}"
+    fi
+    if link_is_ours romacs; then
+        for helper in romacs "${companions[@]}"; do
+            if link_is_ours "$helper"; then rm -f -- "${bin:?}/${helper:?}"; fi
+        done
+        rm -rf -- "${prefix:?}"
+    fi
     ok 'Removed Romacs; your init and data stay where they were.'
 }
 
@@ -1288,9 +1343,7 @@ main_macos() {
     work=$(mktemp -d)
     fetch_release "$work"
     place_release_macos "$work/$name.tar.gz"
-    if [ "$cef_mode" = install ]; then
-        say "The built-in browser comes to macOS in a later release; there is nothing to install for --with-cef yet."
-    fi
+    setup_cef "$work" "$cef_mode"
     bin_on_path || warn "$(tilde "$bin") isn't on your PATH; add it with: $(path_advice)"
     print_cheatsheet_macos
 }

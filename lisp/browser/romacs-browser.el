@@ -57,7 +57,8 @@ Each holds `libcef.so' beside `icudtl.dat', or CEF's own `Release/' and
 `Resources/' directories; on macOS, `Chromium Embedded Framework.framework',
 in the directory or in a distribution's `Release/'.  Includes
 `$XDG_DATA_HOME/romacs/cef' (falling back to `~/.local/share/romacs/cef'
-when unset or relative) for user-local installs.  The first whose helper
+when unset or relative) for user-local installs: where the installer's
+`--with-cef' puts CEF, on GNU/Linux and macOS.  The first whose helper
 starts is used."
   :type '(repeat directory))
 

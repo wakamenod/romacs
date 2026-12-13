@@ -1550,6 +1550,28 @@ def mac_release(root, damaged=False):
     return root
 
 
+MAC_FRAMEWORK = 'Chromium Embedded Framework.framework'
+
+
+def mac_cef_archive(root, name, layout='distribution', payload=b'fake-framework'):
+    """A stand-in for CEF's macOS minimal build, the framework in a
+    distribution's Release/ beside its headers and license, or alone at
+    the top: return (path, sha256)."""
+    top = root / f'cef-src-{name}' / 'cef_binary_158.0.7_macosarm64_minimal'
+    framework = top / 'Release' / MAC_FRAMEWORK if layout == 'distribution' else top / MAC_FRAMEWORK
+    (framework / 'Resources').mkdir(parents=True)
+    (framework / 'Chromium Embedded Framework').write_bytes(payload)
+    (framework / 'Resources/icudtl.dat').write_bytes(b'icu')
+    if layout == 'distribution':
+        (top / 'include').mkdir()
+        (top / 'include/cef_version.h').write_text('/* headers */\n')
+        (top / 'LICENSE.txt').write_text('license\n')
+    archive = root / name
+    with tarfile.open(archive, 'w:gz') as tar:
+        tar.add(top, arcname=top.name)
+    return archive, hashlib.sha256(archive.read_bytes()).hexdigest()
+
+
 @unittest.skipUnless(platform.system() == 'Darwin' and platform.machine() == 'arm64',
                      'the macOS installer runs on Apple silicon')
 class MacInstallTests(unittest.TestCase):
@@ -1563,6 +1585,9 @@ class MacInstallTests(unittest.TestCase):
         self.home.mkdir()
         self.app = self.home / 'Applications/Romacs.app'
         self.bin = self.home / '.local/bin'
+        # Where the installer puts CEF, and the session looks for it
+        # (romacs-browser-cef-path).
+        self.cef = self.home / '.local/share/romacs/cef'
         self.good = mac_release(self.root / 'good')
         # Homebrew's libraries, as the app links them.
         self.brew = self.root / 'brew-opt'
@@ -1585,10 +1610,11 @@ class MacInstallTests(unittest.TestCase):
     def test_installs_the_app_and_links_its_programs(self):
         for attempt in ('install', 'again'):
             with self.subTest(attempt=attempt):
-                run = self.run_script('--with-cef')
+                run = self.run_script()
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertIn(b'Installed to ~/Applications/Romacs.app', run.stdout)
-                self.assertIn(b'comes to macOS in a later release', run.stdout)
+                self.assertIn(b'Skipping CEF browser runtime (non-interactive; pass --with-cef to install)', run.stdout)
+                self.assertFalse(self.cef.exists())
                 for program in MAC_LINKED:
                     link = self.bin / program
                     self.assertEqual(os.readlink(link), f'{self.app}/Contents/Resources/bin/{program}')
@@ -1633,6 +1659,82 @@ class MacInstallTests(unittest.TestCase):
         self.assertEqual(config.read_text(), ';; mine\n')
         again = self.run_script('--uninstall')
         self.assertIn(b"isn't installed in ~/Applications", again.stdout)
+
+    def cef_env(self, archive, sha256):
+        return {'ROMACS_CEF_URL': f'file://{archive}', 'ROMACS_CEF_SHA256': sha256}
+
+    def test_with_cef_installs_the_framework_and_updates_it(self):
+        archive, sha = mac_cef_archive(self.root, 'cef.tar.gz')
+        run = self.run_script('--with-cef', env_extra=self.cef_env(archive, sha))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(b'CEF runtime installed at ~/.local/share/romacs/cef', run.stdout)
+        self.assertEqual(sorted(p.name for p in self.cef.iterdir()),
+                         ['.romacs-installer-managed', MAC_FRAMEWORK, 'LICENSE.txt'])
+        self.assertEqual((self.cef / MAC_FRAMEWORK / 'Chromium Embedded Framework').read_bytes(), b'fake-framework')
+        self.assertEqual((self.cef / '.romacs-installer-managed').read_text().strip(), sha)
+        self.assertEqual(sorted(p.name for p in self.cef.parent.iterdir()), ['cef'])
+        # Found where the session looks: not fetched again.
+        again = self.run_script('--with-cef', env_extra=self.cef_env(self.root / 'absent.tar.gz', sha))
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn(f'CEF runtime found at {self.cef}'.encode(), again.stdout)
+        # Another pinned archive replaces the one this installer placed.
+        newer, newer_sha = mac_cef_archive(self.root, 'newer.tar.gz', layout='flat', payload=b'newer')
+        update = self.run_script('--with-cef', env_extra=self.cef_env(newer, newer_sha))
+        self.assertEqual(update.returncode, 0, update.stderr)
+        self.assertIn(b'update available', update.stdout)
+        self.assertEqual((self.cef / MAC_FRAMEWORK / 'Chromium Embedded Framework').read_bytes(), b'newer')
+        self.assertEqual((self.cef / '.romacs-installer-managed').read_text().strip(), newer_sha)
+        self.assertEqual(sorted(p.name for p in self.cef.parent.iterdir()), ['cef'])
+
+    def test_yes_installs_cef_unless_no_cef(self):
+        archive, sha = mac_cef_archive(self.root, 'cef.tar.gz')
+        skipped = self.run_script('--yes', '--no-cef', env_extra=self.cef_env(archive, sha))
+        self.assertEqual(skipped.returncode, 0, skipped.stderr)
+        self.assertIn(b'Skipping CEF browser runtime (--no-cef)', skipped.stdout)
+        self.assertFalse(self.cef.exists())
+        run = self.run_script('--yes', env_extra=self.cef_env(archive, sha))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertTrue((self.cef / MAC_FRAMEWORK / 'Resources/icudtl.dat').is_file())
+
+    def test_a_cef_download_that_does_not_match_is_not_placed(self):
+        archive, _ = mac_cef_archive(self.root, 'cef.tar.gz')
+        run = self.run_script('--with-cef', env_extra=self.cef_env(archive, '0' * 64))
+        # CEF is optional: Romacs stays installed, and no runtime is placed.
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(b"the CEF download doesn't match its SHA-256", run.stderr)
+        self.assertIn(b'CEF was not installed', run.stderr)
+        self.assertTrue(self.app.is_dir())
+        self.assertFalse(self.cef.exists())
+
+    def test_an_archive_without_the_framework_is_refused(self):
+        top = self.root / 'not-cef/cef_binary_linux64_minimal'
+        (top / 'Release').mkdir(parents=True)
+        (top / 'Release/libcef.so').write_bytes(b'lib')
+        archive = self.root / 'linux.tar.gz'
+        with tarfile.open(archive, 'w:gz') as tar:
+            tar.add(top, arcname=top.name)
+        sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+        run = self.run_script('--with-cef', env_extra=self.cef_env(archive, sha))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(f'holds no valid runtime ({MAC_FRAMEWORK})'.encode(), run.stderr)
+        self.assertFalse(self.cef.exists())
+        self.assertEqual(list(self.cef.parent.iterdir()), [])
+
+    def test_uninstall_removes_only_the_cef_it_placed(self):
+        archive, sha = mac_cef_archive(self.root, 'cef.tar.gz')
+        self.assertEqual(self.run_script('--with-cef', env_extra=self.cef_env(archive, sha)).returncode, 0)
+        run = self.run_script('--uninstall')
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertFalse(self.cef.exists())
+        self.assertFalse(self.app.exists())
+        # A runtime the person put there has no marker, and stays.
+        (self.cef / MAC_FRAMEWORK / 'Resources').mkdir(parents=True)
+        (self.cef / MAC_FRAMEWORK / 'Resources/icudtl.dat').write_bytes(b'mine')
+        self.assertEqual(self.run_script().returncode, 0)
+        again = self.run_script('--uninstall')
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertFalse(self.app.exists())
+        self.assertEqual((self.cef / MAC_FRAMEWORK / 'Resources/icudtl.dat').read_bytes(), b'mine')
 
     def test_missing_homebrew_libraries_are_asked_for(self):
         shutil.rmtree(self.brew / 'freetype')
