@@ -60,14 +60,14 @@ impl RenderApp {
     /// other processes' frames it imports use it from now on.
     fn note_renderer_ready(&mut self) {
         self.note_models_renderer_ready();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.note_external_frames_device_ready();
     }
 
     /// The renderer and its device are gone (a loss, or the loop's end).
     pub(super) fn note_renderer_lost(&mut self) {
         self.note_models_renderer_lost();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.note_external_frames_device_lost();
     }
 

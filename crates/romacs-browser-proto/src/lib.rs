@@ -32,7 +32,9 @@
 
 pub mod endpoint;
 pub mod prompt;
+pub mod shm;
 pub mod stage;
+pub mod trace;
 
 pub use prompt::{Ask, Dialog, Download, DownloadAction, DownloadStatus, FileMode};
 
@@ -54,8 +56,8 @@ pub const POPUP_BASE: u64 = 1 << 32;
 pub const POPUP_LIMIT: u64 = 1 << 60;
 const _: () = assert!(POPUP_BASE < POPUP_LIMIT, "a popup's id is a Lisp fixnum");
 /// The frame socket's version, apart from the control socket's: 5 added
-/// the popup widget's records.
-pub const FRAME_VERSION: u16 = 5;
+/// the popup widget's records, 6 the shared-memory ones ([`shm`]).
+pub const FRAME_VERSION: u16 = 6;
 
 #[must_use]
 pub fn class() -> ClassRange { ClassRange::new(CLASS, NAME, VERSION..=VERSION) }
@@ -556,6 +558,15 @@ pub mod frame {
     pub const POPUP_PAINT: u16 = 3;
     /// Helper: a page's popup widget closed, [`hide`]; nothing answers it.
     pub const POPUP_HIDE: u16 = 4;
+    /// Helper: a rectangle of a page's view in shared memory, a
+    /// [`crate::shm::ShmView`], acked as a paint.
+    pub const SHM_VIEW: u16 = 5;
+    /// Helper: a page's popup widget in shared memory, a
+    /// [`crate::shm::ShmPopup`], acked as a paint.
+    pub const SHM_POPUP: u16 = 6;
+    /// Display runtime: send the page's whole view next, [`crate::shm::whole`];
+    /// it comes before the ack of the rectangle it could not place.
+    pub const WHOLE: u16 = 7;
 
     /// One plane of a DMA-BUF, as `cef_accelerated_paint_info_t` gives it.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

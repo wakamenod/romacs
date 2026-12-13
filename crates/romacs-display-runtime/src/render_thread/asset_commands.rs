@@ -30,18 +30,18 @@ impl RenderApp {
                 self.handle_model_free(id);
                 // Another process's pictures may show as it: unbound, and
                 // freed in the renderer (a second free is nothing).
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 self.free_external_surface(id);
             }
             AssetCommand::DocumentCreate { id, path, password, width, height } => {
                 self.handle_document_create(id, path, password, (width, height));
             }
             AssetCommand::DocumentUpdate { id, change } => self.handle_document_update(id, change),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             AssetCommand::ExternalFramesAttach { stream_id, stream } => {
                 self.handle_external_frames_attach(crate::external_frames::StreamId(stream_id), stream);
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             AssetCommand::ExternalFramesDetach { stream_id } => {
                 self.handle_external_frames_detach(crate::external_frames::StreamId(stream_id));
             }

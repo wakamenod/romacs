@@ -39,6 +39,8 @@ romacs-display-protocol.workspace = true
 romacs-logo.workspace = true
 romacs-renderer-wgpu.workspace = true
 romacs-documents = { path = "../romacs-documents" }
+romacs-browser-proto = { path = "../romacs-browser-proto" }
+romacs-record = { path = "../romacs-record" }
 romacs-scene.workspace = true
 kurbo.workspace = true
 
@@ -66,9 +68,7 @@ rustix = { workspace = true, features = ["fs", "time"] }
 wayland-backend.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
-romacs-browser-proto = { path = "../romacs-browser-proto" }
 romacs-dmabuf.workspace = true
-romacs-record = { path = "../romacs-record" }
 x11rb = { version = "0.13.2", features = ["xinput"] }
 
 [lints]

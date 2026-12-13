@@ -77,7 +77,7 @@ impl RenderApp {
     ) -> bool {
         if let Some(waker) = &waker {
             // A frame socket attached in this drain is read at once.
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             self.note_external_frames_waker(waker);
             // So is the answer to which pointer a grab holds.
             if self.surface_pointers.client_pointers.wants_wake() {

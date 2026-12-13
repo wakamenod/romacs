@@ -334,10 +334,10 @@ pub(crate) enum AssetCommand {
     DebugSimulateDeviceLoss,
     /// Stream `stream_id`'s socket (`crate::external_frames`); it replaces
     /// the stream's last.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     ExternalFramesAttach { stream_id: u64, stream: std::os::unix::net::UnixStream },
     /// Stream `stream_id` is detached: its import thread ends.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     ExternalFramesDetach { stream_id: u64 },
 }
 
@@ -488,7 +488,7 @@ impl ThreadComms {
             input_interrupt: None,
             busy_completion_watch: Arc::default(),
             monitors_wanted: true,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             external_bindings: Arc::default(),
             keep_alive_without_frames: false,
             pixel_policy: crate::render_thread::PixelPolicy::Physical,
@@ -544,7 +544,7 @@ pub(crate) struct RenderComms {
     pub(crate) monitors_wanted: bool,
     /// The (stream, producer)→surface bindings, which the session's
     /// sender sets as it binds (`PaintSender::bind_external_surface`).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) external_bindings: Arc<crate::external_frames::Shared>,
     /// Daemon root, rather than the primary native frame, owns display lifetime.
     pub keep_alive_without_frames: bool,

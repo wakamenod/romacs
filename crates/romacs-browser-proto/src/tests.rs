@@ -224,3 +224,30 @@ fn a_prompts_text_is_bounded_at_a_character() {
     assert!(cut.len() <= prompt::MAX_TEXT && cut.chars().all(|c| c == 'é'));
     assert_eq!(prompt::bounded("short"), "short");
 }
+
+#[test]
+fn a_shared_memory_view_and_popup_read_back() {
+    use romacs_record::surface::{PixelFormat, ShmPaint};
+    let paint = ShmPaint { producer: 3, seq: 9, region: 1, offset: 64, width: 10, height: 4, stride: 40, format: PixelFormat::Bgra8Srgb };
+    let view = shm::ShmView { x: 5, y: 6, view: (15, 10), starts: false, paint };
+    assert_eq!(shm::ShmView::decode(&view.encode()), Ok(view));
+    assert_eq!(shm::ShmView::decode(&shm::ShmView { starts: true, ..view }.encode()), Ok(shm::ShmView { starts: true, ..view }));
+    assert!(view.inside() && !view.whole());
+    assert!(!shm::ShmView { x: 6, ..view }.inside(), "a rectangle past the view's edge");
+    assert!(shm::ShmView { x: 0, y: 0, view: (10, 4), starts: false, paint }.whole());
+    assert!(shm::ShmView { x: 0, y: 0, view: (10, 9), starts: true, paint }.begins(), "the first band of a whole view");
+    assert!(!shm::ShmView { x: 0, y: 0, view: (10, 9), starts: false, paint }.begins(), "a rectangle at the top");
+    assert!(!shm::ShmView { x: 0, y: 4, view: (10, 9), starts: true, paint }.begins(), "a later band");
+    let popup = shm::ShmPopup { x: -2, y: 7, paint };
+    assert_eq!(shm::ShmPopup::decode(&popup.encode()), Ok(popup));
+    assert_eq!(shm::read_whole(&shm::whole(3)), Ok(3));
+}
+
+#[test]
+fn damage_is_the_bounding_box_clipped_to_the_view() {
+    assert_eq!(shm::damage(&[], (100, 50)), Some((0, 0, 100, 50)), "no rect: the whole view");
+    assert_eq!(shm::damage(&[(10, 5, 4, 4), (30, 20, 10, 2)], (100, 50)), Some((10, 5, 30, 17)));
+    assert_eq!(shm::damage(&[(-5, -5, 10, 10), (95, 45, 10, 10)], (100, 50)), Some((0, 0, 100, 50)));
+    assert_eq!(shm::damage(&[(10, 10, 2, 2), (500, 10, 5, 5)], (100, 50)), Some((10, 10, 2, 2)), "a rect outside adds nothing");
+    assert_eq!(shm::damage(&[(500, 500, 5, 5)], (100, 50)), None);
+}

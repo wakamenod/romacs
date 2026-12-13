@@ -34,16 +34,16 @@ pub struct PaintSender {
     busy_completion_watch: std::sync::Arc<std::sync::atomic::AtomicBool>,
     input_cutoff: std::sync::Arc<crate::thread_comm::InputCutoff>,
     /// The (stream, producer)→surface bindings, the render thread's.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     external_bindings: std::sync::Arc<crate::external_frames::Shared>,
     /// The browser helper's stream, the same for every helper it starts.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     browser_stream: crate::external_frames::StreamId,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod external_surfaces;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod no_external_surfaces;
 mod mac_app;
 
@@ -96,9 +96,9 @@ impl PaintHost {
                 .map_err(|error| error.to_string())?;
         }
         let busy_completion_watch = render.busy_completion_watch.clone();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let external_bindings = render.external_bindings.clone();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let browser_stream = external_bindings.new_stream();
         Ok((
             Self {
@@ -115,9 +115,9 @@ impl PaintHost {
                 requests: std::sync::atomic::AtomicU64::new(0),
                 busy_completion_watch,
                 input_cutoff,
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 external_bindings,
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 browser_stream,
             },
         ))

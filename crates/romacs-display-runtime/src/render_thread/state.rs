@@ -154,7 +154,7 @@ pub(super) struct RenderApp {
     pub(super) documents: romacs_renderer_wgpu::document::DocumentStore,
     /// Other processes' frame sockets and the surfaces their producers
     /// are bound to (`external_frames.rs`).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) external_frames: super::external_frames::ExternalFrames,
     /// The document view a left press landed on, until its release.
     pub(super) document_press: Option<u32>,
@@ -260,7 +260,7 @@ impl RenderApp {
     ) -> Self {
         let frame_windows =
             Self::initial_frame_windows(comms.keep_alive_without_frames, width, height, title);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let external_frames = super::external_frames::ExternalFrames::new(std::sync::Arc::clone(&comms.external_bindings));
 
         #[cfg(target_os = "macos")]
@@ -316,7 +316,7 @@ impl RenderApp {
             frame_coordinator: super::frame_sched::FrameCoordinator::new(),
             models: romacs_renderer_wgpu::model::ModelStore::new(),
             documents: romacs_renderer_wgpu::document::DocumentStore::default(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             external_frames,
             document_press: None,
             model_wheel: Default::default(),
