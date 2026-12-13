@@ -176,6 +176,8 @@ impl RenderApp {
         .and_then(|window| native_window_on(gpu, self.comms.pixel_policy, window));
         match made {
             Ok(native) => {
+                #[cfg(target_os = "macos")]
+                self.apply_option_key_policy(native.window.as_ref());
                 self.window_icon.apply(native.window.as_ref(), &event_loop.owned_display_handle());
                 tracing::info!("Created window for frame 0x{frame:x} on the running GPU");
                 self.activate_window(frame, native);

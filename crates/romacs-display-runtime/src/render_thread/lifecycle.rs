@@ -99,6 +99,8 @@ impl RenderApp {
         if let Some(primary) = self.frame_windows.primary_window() {
             primary.replay_pending_native_state(self.comms.pixel_policy, window.as_ref());
         }
+        #[cfg(target_os = "macos")]
+        self.apply_option_key_policy(window.as_ref());
         self.window_icon.apply(window.as_ref(), &event_loop.owned_display_handle());
     }
 

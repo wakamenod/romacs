@@ -3,6 +3,7 @@
 use crate::host_types::FrontendKey;
 use crate::thread_comm::InputEvent;
 use romacs_display_protocol::TransportModifierBit;
+use romacs_display_protocol::modifier_policy::EventKind;
 use romacs_display_protocol::key_edge::KeyEdge;
 use winit::keyboard::{Key, KeyCode, NamedKey, NativeKey, PhysicalKey};
 
@@ -363,26 +364,49 @@ const KEY_CODES: &[(KeyCode, &str)] = &[
 ];
 
 /// The modifier keys a key edge names, each a bit of the set of those
-/// held, beside the modifier its family is. Alt is meta, as GNU's default
-/// makes it.
-const MODIFIER_KEYS: [(KeyCode, TransportModifierBit); 8] = [
-    (KeyCode::ShiftLeft, TransportModifierBit::Shift), (KeyCode::ShiftRight, TransportModifierBit::Shift),
-    (KeyCode::ControlLeft, TransportModifierBit::Ctrl), (KeyCode::ControlRight, TransportModifierBit::Ctrl),
-    (KeyCode::AltLeft, TransportModifierBit::Meta), (KeyCode::AltRight, TransportModifierBit::Meta),
-    (KeyCode::MetaLeft, TransportModifierBit::Super), (KeyCode::MetaRight, TransportModifierBit::Super),
+/// held, beside the modifier it stands for: none for a key that is no
+/// modifier.
+pub(super) type EdgeFamilies = [(KeyCode, Option<TransportModifierBit>); 8];
+
+/// The modifier keys on Linux: Alt is meta, as GNU's default makes it.
+/// On macOS the keyboard's modifier policy says (`modifier_sides`).
+#[cfg(any(target_os = "linux", test))]
+pub(super) const MODIFIER_KEYS: EdgeFamilies = [
+    (KeyCode::ShiftLeft, Some(TransportModifierBit::Shift)), (KeyCode::ShiftRight, Some(TransportModifierBit::Shift)),
+    (KeyCode::ControlLeft, Some(TransportModifierBit::Ctrl)), (KeyCode::ControlRight, Some(TransportModifierBit::Ctrl)),
+    (KeyCode::AltLeft, Some(TransportModifierBit::Meta)), (KeyCode::AltRight, Some(TransportModifierBit::Meta)),
+    (KeyCode::MetaLeft, Some(TransportModifierBit::Super)), (KeyCode::MetaRight, Some(TransportModifierBit::Super)),
 ];
 
 /// The modifiers a key edge of CODE says held, from MASK, the platform's,
 /// and HELD, the modifier keys the edges saw down; and HELD after it. A
-/// modifier key's edge sets its family's bit while either of its keys is
-/// down, and clears it once neither is, whenever the platform's
-/// `ModifiersChanged` comes (on Wayland, after the key).
-fn edge_modifiers(mask: u32, held: u8, code: KeyCode, pressed: bool) -> (u32, u8) {
-    let Some(index) = MODIFIER_KEYS.iter().position(|(key, _)| *key == code) else { return (mask, held) };
+/// modifier key's edge sets the bit it stands for (FAMILIES) while any key
+/// standing for it is down, and clears it once none is, whenever the
+/// platform's `ModifiersChanged` comes (on Wayland, after the key).
+fn edge_modifiers(families: &EdgeFamilies, mask: u32, held: u8, code: KeyCode, pressed: bool) -> (u32, u8) {
+    let Some(index) = families.iter().position(|(key, _)| *key == code) else { return (mask, held) };
     let held = if pressed { held | 1 << index } else { held & !(1 << index) };
-    let family = MODIFIER_KEYS[index].1;
-    let down = MODIFIER_KEYS.iter().enumerate().any(|(other, (_, bit))| *bit == family && held & 1 << other != 0);
+    let Some(family) = families[index].1 else { return (mask, held) };
+    let down = families.iter().enumerate().any(|(other, (_, bit))| *bit == Some(family) && held & 1 << other != 0);
     (if down { mask | family.mask() } else { mask & !family.mask() }, held)
+}
+
+/// The kind of event KEY is to a policy that tells them apart: a key that
+/// names no character (arrows, F-keys, Return, Tab and the like) is a
+/// function key.
+pub(super) fn key_kind(key: FrontendKey) -> EventKind {
+    match key {
+        FrontendKey::Keysym(0..=0xff | 0x0100_0000..=0x0110_ffff) | FrontendKey::Character(_) => EventKind::Ordinary,
+        FrontendKey::Keysym(_) => EventKind::Function,
+    }
+}
+
+/// The modifiers a key whose committed text is one control character
+/// carries, from MASK, the modifiers held: with Ctrl where `ADDS_CTRL`, as a
+/// backend may report the text before the modifier. On macOS the policy
+/// says what the Control key is, and MASK, already cooked, stands.
+pub(super) fn control_text_modifiers(mask: u32, adds_ctrl: bool) -> u32 {
+    if adds_ctrl { mask | TransportModifierBit::Ctrl.mask() } else { mask }
 }
 
 /// KEY's W3C `KeyboardEvent.code`, for a key edge: `None` for a key the
@@ -399,7 +423,7 @@ impl RenderApp {
     pub(super) fn send_key_edge(&mut self, key: PhysicalKey, pressed: bool, repeat: bool) {
         // A modifier can go down or up in a buffer that wants no edges.
         let PhysicalKey::Code(code) = key else { return };
-        let (modifiers, held) = edge_modifiers(self.modifiers, self.edge_modifier_keys, code, pressed);
+        let (modifiers, held) = edge_modifiers(&self.edge_families(), self.modifiers, self.edge_modifier_keys, code, pressed);
         self.edge_modifier_keys = held;
         if !self.key_edges {
             return;
@@ -423,6 +447,40 @@ impl RenderApp {
     pub(super) fn forget_held_keys(&mut self) {
         self.edge_modifier_keys = 0;
         self.reset_key_edges();
+    }
+
+    /// The modifiers an event of KIND carries: those held, cooked for its
+    /// kind where the keyboard's policy gives it its own (macOS).
+    pub(super) fn modifiers_for(&self, kind: EventKind) -> u32 {
+        self.kind_modifiers(kind).unwrap_or(self.modifiers)
+    }
+}
+
+/// The keyboard on Linux: its modifiers are the platform's, alike for
+/// every kind of event, and every chord is a key for Emacs.
+#[cfg(target_os = "linux")]
+impl RenderApp {
+    /// MODS are held now.
+    pub(super) fn note_held_modifiers(&mut self, mods: winit::event::Modifiers) {
+        self.modifiers = super::window_events::transport_modifiers(mods.state());
+    }
+
+    /// No kind of event has modifiers of its own.
+    #[expect(clippy::unused_self, reason = "macOS's twin reads the keyboard state the app holds")]
+    pub(super) fn kind_modifiers(&self, _kind: EventKind) -> Option<u32> {
+        None
+    }
+
+    /// The modifier each modifier key's edge stands for.
+    #[expect(clippy::unused_self, reason = "macOS's twin reads the keyboard state the app holds")]
+    pub(super) fn edge_families(&self) -> EdgeFamilies {
+        MODIFIER_KEYS
+    }
+
+    /// No chord is the system's.
+    #[expect(clippy::unused_self, reason = "macOS's twin reads the keyboard state the app holds")]
+    pub(super) fn key_is_the_systems(&self, _logical: &Key) -> bool {
+        false
     }
 }
 

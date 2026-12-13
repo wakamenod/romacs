@@ -349,6 +349,10 @@ pub(crate) enum ConfigCommand {
     KeyEdges(bool),
     /// Surface pointer subscription and capture (`render_thread::surface_pointer`).
     Pointer(crate::render_thread::PointerCommand),
+    /// What each modifier key of a Mac keyboard is to Emacs, for each kind
+    /// of event, from GNU's NS modifier variables.
+    #[cfg(target_os = "macos")]
+    ModifierPolicy(romacs_display_protocol::modifier_policy::ModifierPolicies),
 }
 
 /// Clipboard requests routed through the display owner to its serialized worker.

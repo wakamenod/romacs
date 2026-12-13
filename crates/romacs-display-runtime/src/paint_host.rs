@@ -45,6 +45,7 @@ pub struct PaintSender {
 mod external_surfaces;
 #[cfg(not(target_os = "linux"))]
 mod no_external_surfaces;
+mod mac_app;
 
 impl PaintHost {
     /// Connect to this exact compositor, never the user's ambient X11 display.
