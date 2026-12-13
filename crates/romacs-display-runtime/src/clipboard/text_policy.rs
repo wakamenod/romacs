@@ -40,7 +40,8 @@ use crate::thread_comm::ClipboardSelection;
 /// name matches the side of the `Option` it appears on.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum TextAbsence {
-    /// No selection owner.
+    /// No selection owner. Only the Wayland backend can tell.
+    #[cfg(target_os = "linux")]
     NoSelection,
     /// An owner exists, but it offers none of the text MIMEs this backend reads.
     ///
@@ -58,6 +59,7 @@ pub(super) enum TextAbsence {
 impl From<TextAbsence> for TextRead {
     fn from(absence: TextAbsence) -> Self {
         match absence {
+            #[cfg(target_os = "linux")]
             TextAbsence::NoSelection => Self::NoSelection,
             #[cfg(target_os = "linux")]
             TextAbsence::TargetUnavailable => Self::TargetUnavailable,
@@ -71,7 +73,8 @@ impl From<TextAbsence> for TextRead {
 pub(super) enum TextRead {
     /// An owner published text (possibly the empty string).
     Text(String),
-    /// No selection owner.
+    /// No selection owner: only the Wayland backend can tell.
+    #[cfg(any(target_os = "linux", test))]
     NoSelection,
     /// An owner exists, but it offers none of the text MIMEs we read; see
     /// `TextAbsence::TargetUnavailable` for why this is Linux-only.
@@ -90,7 +93,9 @@ impl TextRead {
     pub(super) fn into_option(self) -> Option<String> {
         match self {
             Self::Text(text) => Some(text),
-            Self::NoSelection | Self::Indeterminate => None,
+            #[cfg(any(target_os = "linux", test))]
+            Self::NoSelection => None,
+            Self::Indeterminate => None,
             #[cfg(target_os = "linux")]
             Self::TargetUnavailable => None,
         }

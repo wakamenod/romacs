@@ -41,6 +41,13 @@ impl RasterizedWindowIcon {
             .map(Into::into)
     }
 
+    /// The icon as a PNG file's bytes, as AppKit reads an image.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn png(&self) -> Option<Vec<u8>> {
+        let size = resvg::tiny_skia::IntSize::from_wh(self.width(), self.height())?;
+        resvg::tiny_skia::Pixmap::from_vec(self.premultiplied_rgba.clone(), size)?.encode_png().ok()
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn to_wayland_argb8888(&self) -> Vec<u8> {
         self.premultiplied_rgba
@@ -109,7 +116,8 @@ impl WindowIconService {
         }
     }
 
-    /// Apply the Romacs window icon to a winit window on DISPLAY.
+    /// Apply the Romacs window icon to a winit window on DISPLAY; on macOS,
+    /// where a window has no icon, show it in the Dock.
     pub(crate) fn apply(&mut self, window: &dyn Window, display: &winit::event_loop::OwnedDisplayHandle) {
         let Some(icon) = self.icon.as_ref() else {
             return;
@@ -125,6 +133,8 @@ impl WindowIconService {
         }
         #[cfg(not(target_os = "linux"))]
         let _ = display;
+        #[cfg(target_os = "macos")]
+        crate::macos_app::set_dock_icon(icon);
     }
 
     pub(crate) fn shutdown(&mut self) {
