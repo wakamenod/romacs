@@ -127,7 +127,7 @@ of this user's that nothing answers at."
 (defun romacs-agent-service--listen (socket accept)
   "Listen on SOCKET, its connections made by ACCEPT, in a directory of this
 user's alone, replacing only a stale socket of this user's."
-  (server-ensure-safe-dir (file-name-directory socket))
+  (server-ensure-safe-dir (romacs-agent--private-directory (file-name-directory socket)))
   (when (or (file-exists-p socket) (file-symlink-p socket))
     (let ((stale (romacs-mcp--stale-socket-id socket)))
       (unless stale (user-error "%s is there and is no stale socket of yours" socket))

@@ -14,6 +14,7 @@
 (require 'cl-lib)
 (require 'json)
 (require 'romacs-mcp)
+(require 'romacs-server)
 
 (defgroup romacs-agent nil
   "Agent sessions in Romacs."
@@ -509,8 +510,9 @@ ends wait to go to its parent till they are all there, in order."
     (expand-file-name "romacs/agents/" (or (getenv "XDG_STATE_HOME") "~/.local/state")))
 
   (defun romacs-agent--runtime-root ()
-    "Return the runtime directory for live agent sockets."
-    (expand-file-name "romacs/agents/" (or (getenv "XDG_RUNTIME_DIR") (format "/tmp/romacs%d" (user-uid)))))
+    "Return the runtime directory for live agent sockets: romacs/agents/
+under the servers' (`romacs-server-runtime-directory')."
+    (expand-file-name "romacs/agents/" (romacs-server-runtime-directory)))
 
   (defun romacs-agent--marks-dir ()
     "Return the directory holding agent obligation marks."
@@ -618,9 +620,9 @@ editor a write and a rename, which a loaded disk makes long."
       (ignore-errors (json-parse-buffer :object-type 'hash-table :null-object nil :false-object nil)))))
 
 (defun romacs-agent--private-directory (directory)
-  (make-directory directory t)
-  (set-file-modes directory #o700)
-  directory)
+  "Make DIRECTORY, under `romacs-agent--runtime-root', this user's alone, and
+return it, each level above checked (`romacs-server-make-private-directory')."
+  (romacs-server-make-private-directory directory))
 
 (defcustom romacs-agent-pick-accounts nil
   "Non-nil: pickers list each account (instance) of a harness, to pin

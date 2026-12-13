@@ -408,8 +408,7 @@ to it."
   (let* ((command (romacs-agent--host-command session argv input images))
          (unit (format "romacs-agent-%s" (romacs-agent--key (romacs-agent-id session))))
          (default-directory (file-name-as-directory (romacs-agent-cwd session))))
-    (make-directory (file-name-directory (romacs-agent-host-socket session)) t)
-    (set-file-modes (file-name-directory (romacs-agent-host-socket session)) #o700)
+    (romacs-agent--private-directory (file-name-directory (romacs-agent-host-socket session)))
     ;; Arguments (paths, a directory) go out as UTF-8, whatever the locale:
     ;; the supervisor reads UTF-8.  The harness gets the editor's
     ;; environment but for the editor's own launch variables.
