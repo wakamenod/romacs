@@ -82,9 +82,12 @@ pub(crate) fn send(socket: &UnixStream, bytes: &[IoSlice<'_>], control: &mut Sen
     rustix::net::sendmsg(socket, bytes, control, SendFlags::NOSIGNAL)
 }
 
+/// XNU refuses any option on a socket shut both ways (`sosetoptlock`'s
+/// EINVAL), which is how a stream socket stands once its peer hung up:
+/// that refusal is the broken pipe a send would have met.
 #[cfg(target_os = "macos")]
 pub(crate) fn send(socket: &UnixStream, bytes: &[IoSlice<'_>], control: &mut SendAncillaryBuffer<'_, '_, '_>) -> rustix::io::Result<usize> {
-    rustix::net::sockopt::set_socket_nosigpipe(socket, true)?;
+    rustix::net::sockopt::set_socket_nosigpipe(socket, true).map_err(|error| if error == rustix::io::Errno::INVAL { rustix::io::Errno::PIPE } else { error })?;
     rustix::net::sendmsg(socket, bytes, control, SendFlags::empty())
 }
 
