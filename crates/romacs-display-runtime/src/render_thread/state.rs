@@ -107,6 +107,20 @@ pub(super) struct RenderApp {
     pub(super) device_lost: super::device_loss::DeviceLossDetector,
 
     pub(super) modifiers: u32,
+    /// What each Mac modifier key is to Emacs, for each kind of event
+    /// (`ConfigCommand::ModifierPolicy`).
+    #[cfg(target_os = "macos")]
+    pub(super) modifier_policies: romacs_display_protocol::modifier_policy::ModifierPolicies,
+    /// The modifiers held, cooked for a function key and a click.
+    #[cfg(target_os = "macos")]
+    pub(super) kind_masks: super::modifier_sides::KindMasks,
+    /// The modifier keys held, as the last `ModifiersChanged` said.
+    #[cfg(target_os = "macos")]
+    pub(super) held_modifiers: winit::event::Modifiers,
+    /// The application menu's Command keys, once a policy said whose they
+    /// are (`crate::macos_app::MenuKeys`).
+    #[cfg(target_os = "macos")]
+    pub(super) menu_keys: Option<crate::macos_app::MenuKeys>,
     /// Whether each key's edges go to the evaluator (`ConfigCommand::KeyEdges`).
     pub(super) key_edges: bool,
     /// The pointer over surfaces, for Lisp, and its capture.
@@ -263,6 +277,14 @@ impl RenderApp {
             render_policy,
             device_lost: super::device_loss::DeviceLossDetector::new(),
             modifiers: 0,
+            #[cfg(target_os = "macos")]
+            modifier_policies: romacs_display_protocol::modifier_policy::ModifierPolicies::default(),
+            #[cfg(target_os = "macos")]
+            kind_masks: super::modifier_sides::KindMasks::default(),
+            #[cfg(target_os = "macos")]
+            held_modifiers: winit::event::Modifiers::default(),
+            #[cfg(target_os = "macos")]
+            menu_keys: None,
             key_edges: false,
             surface_pointers: super::surface_pointer::SurfacePointers::default(),
             edge_modifier_keys: 0,
