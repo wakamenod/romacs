@@ -92,7 +92,9 @@ fn main() {
         event_loop
     };
     #[cfg(not(target_os = "linux"))]
-    let event_loop = EventLoop::builder().build().expect("failed to build event loop");
+    let event_loop = EventLoop::builder()
+        .build()
+        .expect("failed to build event loop");
 
     tracing::info!("probe: entering run_app");
     let app = ProbeApp {

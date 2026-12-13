@@ -25,17 +25,17 @@ mod none {
 use none::PresentationObserver as Native;
 
 pub(crate) struct PresentationObserver {
-    wayland: Native,
+    native: Native,
 }
 impl PresentationObserver {
     pub(crate) fn new() -> Self {
         Self {
-            wayland: Native::new(),
+            native: Native::new(),
         }
     }
     /// Winit's display, where receipts are requested.
     pub(crate) fn attach(&mut self, display: winit::event_loop::OwnedDisplayHandle) {
-        self.wayland.attach(display);
+        self.native.attach(display);
     }
     pub(crate) fn before_present(
         &mut self,
@@ -47,19 +47,19 @@ impl PresentationObserver {
     ) {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         if let Ok(RawWindowHandle::Wayland(_)) = window.window_handle().map(|handle| handle.as_raw()) {
-            self.wayland.before_present(window, frame, layout, size, scale);
+            self.native.before_present(window, frame, layout, size, scale);
         }
     }
     pub(crate) fn dispatch_deadline(
         &mut self,
         now: romacs_display_protocol::frame_time::EventTime,
     ) -> Option<romacs_display_protocol::frame_time::EventTime> {
-        self.wayland.dispatch_deadline(now)
+        self.native.dispatch_deadline(now)
     }
     pub(crate) fn dispatch_pending(&mut self) {
-        self.wayland.dispatch_pending();
+        self.native.dispatch_pending();
     }
     pub(crate) fn shutdown(&mut self) {
-        self.wayland.shutdown();
+        self.native.shutdown();
     }
 }
