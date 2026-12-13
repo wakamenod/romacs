@@ -8,8 +8,9 @@
 //! socket there also gets `SO_NOSIGPIPE`, as Linux's sends pass
 //! `MSG_NOSIGNAL`. Its wakeup descriptor, in place of an eventfd, is an
 //! unlinked FIFO opened for reading and writing. Its umask is read by
-//! setting it and putting it back, and it has no parent-death signal and
-//! no CPU affinity.
+//! setting it and putting it back, and it has no CPU affinity and no
+//! parent-death signal: a thread watching the parent's exit stands in for
+//! it where a process may run one (`end_with_parent`).
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 
@@ -185,6 +186,36 @@ pub(super) fn parent_death_signal(signal: rustix::process::Signal) -> rustix::io
 /// that ends without ending it.
 #[cfg(target_os = "macos")]
 pub(super) fn parent_death_signal(_signal: rustix::process::Signal) -> rustix::io::Result<()> { Err(rustix::io::Errno::NOSYS) }
+
+/// SIGTERM to this process once the thread that started it ends: the
+/// death signal.
+#[cfg(target_os = "linux")]
+pub(super) fn end_with_parent(_parent: u32) -> io::Result<()> {
+    Ok(parent_death_signal(rustix::process::Signal::TERM)?)
+}
+
+/// SIGTERM to this process once PARENT exits, as Linux's death signal
+/// would send it: a thread waits on a kqueue watching PARENT's exit
+/// (`romacs_keeper::spawn::Pidfd`), which fires at once for a parent gone
+/// already. A process, not a thread, is watched, so a parent's other
+/// threads ending does not end this one.
+#[cfg(target_os = "macos")]
+pub(super) fn end_with_parent(parent: u32) -> io::Result<()> {
+    let pid = i32::try_from(parent).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let exit = romacs_keeper::spawn::Pidfd::open(pid)?;
+    std::thread::Builder::new().name("romacs-parent".into()).stack_size(64 * 1024).spawn(move || {
+        use rustix::event::{PollFd, PollFlags};
+        loop {
+            match rustix::event::poll(&mut [PollFd::new(&exit, PollFlags::IN)], None) {
+                Ok(0) | Err(rustix::io::Errno::INTR) => {}
+                Ok(_) => break,
+                Err(_) => return,
+            }
+        }
+        let _ = rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::TERM);
+    })?;
+    Ok(())
+}
 
 /// The processors the calling thread may run on, if the system says.
 #[cfg(target_os = "linux")]

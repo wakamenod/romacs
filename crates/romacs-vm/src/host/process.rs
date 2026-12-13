@@ -72,10 +72,12 @@ pub fn uid() -> u32 {
 /// Die with PARENT: SIGTERM when the thread that started this process
 /// ends, and exit now if PARENT is gone already. A child of a session
 /// thread then never outlives the session. macOS has no death signal, so
-/// there only a parent gone already is noticed.
+/// there a thread of this process waits for PARENT's exit and sends the
+/// SIGTERM itself (`platform::end_with_parent`): not for a process that
+/// must stay free of threads, such as a worker VM.
 // HOST(escape): sets the kernel's death signal and may exit: a process attribute the host keeps
 pub fn die_with_parent(parent: u32) {
-    let _ = super::platform::parent_death_signal(rustix::process::Signal::TERM);
+    let _ = super::platform::end_with_parent(parent);
     if std::os::unix::process::parent_id() != parent {
         std::process::exit(1);
     }
