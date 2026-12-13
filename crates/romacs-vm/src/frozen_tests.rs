@@ -172,8 +172,9 @@ fn inline_and_sealed_transports_behave_the_same() {
         assert_eq!(eval(&mut vm, &src), format!("(t t {size} \"Attempt to modify read-only object\" t t)"));
     }
     let regions = vm.regions.iter().flatten().map(|r| matches!(r.backing, Backing::Sealed(_))).collect::<Vec<_>>();
-    // macOS has no sealed memfd, and keeps every backing inline.
-    assert_eq!(regions, [false, cfg!(target_os = "linux")]);
+    // The large value leaves the heap: a sealed memfd, or on macOS a
+    // read-only unlinked file (`host::sealed_memfd`).
+    assert_eq!(regions, [false, true]);
 }
 
 #[test]

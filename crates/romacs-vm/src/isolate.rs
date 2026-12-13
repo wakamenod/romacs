@@ -6,7 +6,8 @@
 //! parent can reach their process groups after a kill.
 //!
 //! A packet is a frame: KIND, GENERATION, then either the frozen encoding
-//! inline (below a page) or a sealed memfd passed beside the packet. The
+//! inline (below a page) or a sealed memfd passed beside the packet (on
+//! macOS a read-only file no name reaches, `host::sealed_memfd`). The
 //! same frame carries a job, a result, an error or a message; what the value
 //! means is the Lisp half's. A frozen value waits in the peer's inbox as
 //! bytes or a descriptor until Lisp takes it, when it is attached as a
