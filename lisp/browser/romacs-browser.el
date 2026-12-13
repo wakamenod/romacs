@@ -53,10 +53,11 @@
                               "~/.local/share"))))
   "Directories to look for a CEF runtime in, in order.
 Each holds `libcef.so' beside `icudtl.dat', or CEF's own `Release/' and
-`Resources/' directories.  Includes `$XDG_DATA_HOME/romacs/cef' (falling
-back to `~/.local/share/romacs/cef' when unset or relative) for
-user-local installs.  The first
-whose helper starts is used."
+`Resources/' directories; on macOS, `Chromium Embedded Framework.framework',
+in the directory or in a distribution's `Release/'.  Includes
+`$XDG_DATA_HOME/romacs/cef' (falling back to `~/.local/share/romacs/cef'
+when unset or relative) for user-local installs.  The first whose helper
+starts is used."
   :type '(repeat directory))
 
 (defcustom romacs-browser-profile-directory (locate-user-emacs-file "browser/")

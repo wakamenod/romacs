@@ -11,7 +11,12 @@
 pub const API: i32 = 15100;
 
 /// `cef_api_hash(API, 0)` on Linux: the platform hash of [`API`]'s API.
+#[cfg(not(target_os = "macos"))]
 pub const HASH: &str = "c1421cb32d35fc3837f9996ede08e224de9db4eb";
+
+/// `cef_api_hash(API, 0)` on macOS (`cef_api_versions.h`).
+#[cfg(target_os = "macos")]
+pub const HASH: &str = "de1b0fb37f18f9ff7ee1d7b1e323247c559a3bf8";
 
 /// The library's CEF and Chromium versions, from its eight
 /// `cef_version_info` entries: CEF major, minor, patch and commit number,

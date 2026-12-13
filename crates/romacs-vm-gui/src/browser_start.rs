@@ -121,7 +121,7 @@ pub(crate) fn start(start: &Start<'_>) -> Result<Helper, String> {
 /// one when that is locked.
 fn try_runtime(start: &Start<'_>, runtime: &stage::Runtime) -> Result<Helper, String> {
     let staged = stage::stage(runtime, start.helper, start.stage_root).map_err(|e| format!("cannot stage the helper: {e}"))?;
-    let program = staged.join(stage::HELPER);
+    let program = stage::program(&staged);
     match attempt(start, &program, start.profile, start.temporary_profile, runtime.library_dir()) {
         Ok(helper) => Ok(helper),
         Err(Failure::Locked(why)) => {

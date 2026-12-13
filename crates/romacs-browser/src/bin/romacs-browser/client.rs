@@ -202,9 +202,25 @@ wrap_render_handler! {
             1
         }
         /// A headless page paints in memory, which only says it painted.
-        fn on_paint(&self, _browser: Option<&mut Browser>, type_: PaintElementType, _dirty_rects: Option<&[Rect]>,
-                    _buffer: *const u8, _width: ::std::os::raw::c_int, _height: ::std::os::raw::c_int) {
-            if *type_.as_ref() == sys::cef_paint_element_type_t::PET_VIEW {
+        /// On macOS a framed page's paints come here too, as pixels: the
+        /// view's damage, or its popup widget whole.
+        fn on_paint(&self, browser: Option<&mut Browser>, type_: PaintElementType, dirty_rects: Option<&[Rect]>,
+                    buffer: *const u8, width: ::std::os::raw::c_int, height: ::std::os::raw::c_int) {
+            let view = *type_.as_ref() == sys::cef_paint_element_type_t::PET_VIEW;
+            #[cfg(target_os = "macos")]
+            if view {
+                let dirty: Vec<_> = dirty_rects.unwrap_or_default().iter().map(|rect| (rect.x, rect.y, rect.width, rect.height)).collect();
+                if crate::paint::send_view(self.page, &dirty, buffer, width, height)
+                    && let Some(host) = browser.and_then(|browser| browser.host())
+                {
+                    host.invalidate(type_);
+                }
+            } else {
+                crate::paint::send_popup_pixels(self.page, buffer, width, height);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (browser, dirty_rects, buffer, width, height);
+            if view {
                 crate::requests::painted(self.page);
             }
         }

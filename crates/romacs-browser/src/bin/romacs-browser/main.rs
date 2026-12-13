@@ -22,6 +22,8 @@ mod downloads;
 mod ffi;
 mod gui;
 mod keys;
+#[cfg(target_os = "macos")]
+mod loader;
 mod paint;
 mod pointer;
 mod popups;
@@ -43,6 +45,11 @@ use romacs_browser::{abi, args, control, widevine};
 use romacs_browser_proto::{Push, Request, exit};
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    if let Err(error) = loader::load(&std::env::args_os().collect::<Vec<_>>()) {
+        eprintln!("romacs-browser: {error}");
+        std::process::exit(exit::LOADER);
+    }
     let hash = ffi::api_hash(abi::API, 0);
     if hash.as_deref() != Some(abi::HASH) {
         eprintln!("{}", abi::refusal(hash.as_deref(), ffi::version_info()).unwrap_or_default());
@@ -68,6 +75,7 @@ fn main() {
 /// its command line.
 fn browser(ours: &args::Args, mut cef_argv: Vec<OsString>) -> i32 {
     // The helper ends with the session that started it.
+    #[cfg(target_os = "linux")]
     let _ = rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::TERM));
     let channel = ffi::adopt(ours.control_fd).map(UnixStream::from).map_err(|error| format!("no control socket at {}: {error}", ours.control_fd))
         .and_then(control::hello);
@@ -100,6 +108,7 @@ fn browser(ours: &args::Args, mut cef_argv: Vec<OsString>) -> i32 {
         return exit::INIT;
     }
     run(sender, frames, receiver);
+    #[cfg_attr(target_os = "macos", expect(clippy::drop_non_drop, reason = "a Mac has no endpoint; Linux's ends here, after the loop"))]
     drop(endpoint);
     0
 }
@@ -144,7 +153,7 @@ fn widevine(profile: &Path) {
 
 fn settings(profile: &Path) -> Settings {
     let path = |path: &Path| CefString::from(path.to_string_lossy().as_ref());
-    Settings {
+    let settings = Settings {
         windowless_rendering_enabled: 1,
         no_sandbox: 0,
         root_cache_path: path(profile),
@@ -152,6 +161,30 @@ fn settings(profile: &Path) -> Settings {
         log_file: path(&profile.join("cef.log")),
         log_severity: LogSeverity::WARNING,
         ..Settings::default()
+    };
+    #[cfg(target_os = "macos")]
+    let settings = macos_settings(settings);
+    settings
+}
+
+/// macOS: the staged bundle ([`romacs_browser_proto::stage`]): this
+/// program the browser's, its helper app every subprocess's, and the
+/// framework the one linked into it, by its real path. The sandbox runs
+/// unless the session passed `--no-sandbox` (`romacs-browser-sandbox`).
+#[cfg(target_os = "macos")]
+fn macos_settings(settings: Settings) -> Settings {
+    use romacs_browser_proto::stage;
+    let path = |path: &Path| CefString::from(path.to_string_lossy().as_ref());
+    let exe = std::env::current_exe().unwrap_or_default();
+    let frameworks = stage::frameworks(&exe, false);
+    let framework = frameworks.join(stage::FRAMEWORK);
+    let framework = std::fs::canonicalize(&framework).unwrap_or(framework);
+    let bundle = frameworks.parent().and_then(Path::parent).unwrap_or(Path::new("/"));
+    Settings {
+        browser_subprocess_path: path(&stage::subprocess_program(&exe)),
+        framework_dir_path: path(&framework),
+        main_bundle_path: path(bundle),
+        ..settings
     }
 }
 
@@ -219,6 +252,11 @@ wrap_app! {
                 for switch in ["disable-smooth-scrolling", "disable-chrome-login-prompt"] {
                     command_line.append_switch(Some(&CefString::from(switch)));
                 }
+                // macOS: no Keychain prompt for an unsigned helper, which
+                // asks again whenever its build changes; cookies are
+                // encrypted with a fixed key.
+                #[cfg(target_os = "macos")]
+                command_line.append_switch(Some(&CefString::from("use-mock-keychain")));
                 append_feature(command_line, "enable-features", "OverlayScrollbar:mode/overlay");
                 append_feature(command_line, "disable-features", "FedCm");
             }

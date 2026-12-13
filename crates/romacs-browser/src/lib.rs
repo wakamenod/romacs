@@ -13,6 +13,7 @@ pub mod adblock;
 pub mod args;
 pub mod cdp;
 pub mod control;
+#[cfg(target_os = "linux")]
 pub mod display;
 pub mod frames;
 pub mod hold;

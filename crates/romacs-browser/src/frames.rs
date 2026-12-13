@@ -2,7 +2,9 @@
 //! its DMA-BUF planes' descriptors beside the record, and the helper waits
 //! for the paint's ack, [`ACK_BOUND`] at most, before it gives CEF its
 //! buffer back. A popup widget's paint goes the same way, at its place in
-//! the view; its close goes unanswered.
+//! the view; its close goes unanswered. Where CEF paints into memory
+//! (macOS), each paint is copied into one shared region instead, the
+//! view's damaged rectangle or the popup whole ([`shm`]).
 //!
 //! The helper sends its hello when the socket is adopted and reads the
 //! display's whenever it arrives, so a display that attaches late delays
@@ -19,6 +21,9 @@ use std::time::{Duration, Instant};
 
 use romacs_browser_proto::{FRAME_CLASS, frame, frame_class};
 use romacs_record::{Decoder, Hello, Record};
+
+#[cfg(target_os = "macos")]
+mod shm;
 
 /// How long a paint waits for its ack.
 pub const ACK_BOUND: Duration = Duration::from_millis(50);
@@ -48,6 +53,40 @@ pub struct Frames {
     seq: u64,
     closed: bool,
     pub counts: Counts,
+    /// Pages the display asked for whole ([`frame::WHOLE`]), or one of
+    /// whose rectangles was never sent.
+    whole: std::collections::HashSet<u64>,
+    /// The region shared-memory paints are copied into, once mapped.
+    #[cfg(target_os = "macos")]
+    region: Option<romacs_record::RegionWriter>,
+    /// Shared-memory paints sent and not acked in time, by sequence
+    /// number: the display may still be copying their spans.
+    #[cfg(target_os = "macos")]
+    held: std::collections::VecDeque<(u64, romacs_record::Span)>,
+    /// Whether a paint that could never fit the region was reported.
+    #[cfg(target_os = "macos")]
+    reported: bool,
+}
+
+/// What became of one record sent and waited for.
+enum Sent {
+    Acked,
+    /// Sent, as the last sequence number, its ack not come in time.
+    Late,
+    /// Not sent: the socket is closed.
+    Unsent,
+    /// The socket failed for this reason, and is closed.
+    Failed(String),
+}
+
+impl Sent {
+    fn outcome(self) -> Outcome {
+        match self {
+            Sent::Acked => Outcome::Acked,
+            Sent::Late | Sent::Unsent => Outcome::Dropped,
+            Sent::Failed(reason) => Outcome::Closed(reason),
+        }
+    }
 }
 
 impl Frames {
@@ -57,9 +96,27 @@ impl Frames {
     /// The hello cannot be sent.
     pub fn new(stream: UnixStream) -> io::Result<Self> {
         let mut bytes = Vec::new();
-        Hello { epoch: 0, pid: std::process::id(), classes: vec![frame_class()] }.record().encode_into(&mut bytes);
+        #[cfg(target_os = "linux")]
+        let classes = vec![frame_class()];
+        // Paints go in a shared-memory region, mapped on the surface class.
+        #[cfg(target_os = "macos")]
+        let classes = vec![frame_class(), romacs_record::surface::surface_class()];
+        Hello { epoch: 0, pid: std::process::id(), classes }.record().encode_into(&mut bytes);
         romacs_record::channel::send_all(&stream, &bytes, &[])?;
-        Ok(Self { stream, decoder: Decoder::default(), seq: 0, closed: false, counts: Counts::default() })
+        Ok(Self {
+            stream,
+            decoder: Decoder::default(),
+            seq: 0,
+            closed: false,
+            counts: Counts::default(),
+            whole: std::collections::HashSet::new(),
+            #[cfg(target_os = "macos")]
+            region: None,
+            #[cfg(target_os = "macos")]
+            held: std::collections::VecDeque::new(),
+            #[cfg(target_os = "macos")]
+            reported: false,
+        })
     }
 
     /// Send PAINT, numbered here, with FDS, its planes' descriptors, which
@@ -96,9 +153,14 @@ impl Frames {
     /// Number a record of PAGE's paint, made by RECORD from its sequence
     /// number as (kind, payload); send it with FDS and wait for its ack.
     fn exchange(&mut self, page: u64, fds: &[BorrowedFd<'_>], record: impl FnOnce(u64) -> (u16, Vec<u8>)) -> Outcome {
+        self.send_and_wait(page, fds, record).outcome()
+    }
+
+    /// [`Frames::exchange`], saying whether a paint not acked was sent.
+    fn send_and_wait(&mut self, page: u64, fds: &[BorrowedFd<'_>], record: impl FnOnce(u64) -> (u16, Vec<u8>)) -> Sent {
         if self.closed {
             self.counts.dropped += 1;
-            return Outcome::Dropped;
+            return Sent::Unsent;
         }
         let deadline = Instant::now() + ACK_BOUND;
         self.seq += 1;
@@ -110,19 +172,28 @@ impl Frames {
         match result {
             Ok(true) => {
                 self.counts.acked += 1;
-                Outcome::Acked
+                Sent::Acked
             }
             Ok(false) => {
                 self.counts.dropped += 1;
-                Outcome::Dropped
+                Sent::Late
             }
             Err(reason) => {
                 self.counts.dropped += 1;
                 self.close();
-                Outcome::Closed(reason)
+                Sent::Failed(reason)
             }
         }
     }
+
+    /// Whether PAGE's next paint must be its whole view, which it is
+    /// asked once: the display asked for it, or a rectangle may not have
+    /// landed.
+    pub fn take_whole(&mut self, page: u64) -> bool { self.whole.remove(&page) }
+
+    /// Whether PAGE's next paint must be its whole view.
+    #[must_use]
+    pub fn wants_whole(&self, page: u64) -> bool { self.whole.contains(&page) }
 
     /// Close the socket for good; the display sees its end now, not when
     /// the helper exits.
@@ -132,19 +203,36 @@ impl Frames {
     }
 
     fn send(&self, seq: u64, kind: u16, payload: &[u8], fds: &[BorrowedFd<'_>], deadline: Instant) -> Result<(), String> {
+        self.send_in(FRAME_CLASS, seq, kind, payload, fds, deadline)
+    }
+
+    fn send_in(&self, class: u16, seq: u64, kind: u16, payload: &[u8], fds: &[BorrowedFd<'_>], deadline: Instant) -> Result<(), String> {
         let mut bytes = Vec::new();
-        romacs_record::record::encode(seq, FRAME_CLASS, kind, payload, &mut bytes);
+        romacs_record::record::encode(seq, class, kind, payload, &mut bytes);
         let left = remaining(deadline).ok_or("no time left to send a record")?;
         self.stream.set_write_timeout(Some(left)).map_err(|error| error.to_string())?;
         romacs_record::channel::send_all(&self.stream, &bytes, fds).map_err(|error| format!("sending a record: {error}"))
     }
 
-    /// Whether PAGE's paint SEQ was acked before DEADLINE.
+    /// Whether PAGE's paint SEQ was acked before DEADLINE. A page the
+    /// display asks for whole meanwhile is noted.
     fn wait(&mut self, page: u64, seq: u64, deadline: Instant) -> Result<bool, String> {
+        self.read_until(deadline, |_, record| answers(record, page, seq))
+    }
+
+    /// Read the display's records until DONE says one is what was waited
+    /// for, or DEADLINE passes: whether it came. A page the display asks
+    /// for whole meanwhile is noted, and a late ack frees the spans of the
+    /// paints it answers.
+    fn read_until(&mut self, deadline: Instant, mut done: impl FnMut(&Self, &Record) -> Result<bool, String>) -> Result<bool, String> {
         let mut buffer = [0u8; 4096];
         loop {
             while let Some(record) = self.decoder.pop().map_err(|error| format!("the display's records: {error}"))? {
-                if answers(&record, page, seq)? {
+                #[cfg(target_os = "macos")]
+                self.release_answered(&record);
+                if record.class == FRAME_CLASS && record.kind == frame::WHOLE {
+                    self.whole.extend(romacs_browser_proto::shm::read_whole(&record.payload));
+                } else if done(self, &record)? {
                     return Ok(true);
                 }
             }
@@ -190,7 +278,7 @@ mod tests {
     }
 
     /// The display's end: greeted, and its decoder.
-    fn display(stream: &UnixStream) -> Decoder {
+    pub(super) fn display(stream: &UnixStream) -> Decoder {
         let mut bytes = Vec::new();
         Hello { epoch: 0, pid: 1, classes: vec![frame_class()] }.record().encode_into(&mut bytes);
         (&*stream).write_all(&bytes).expect("hello");
@@ -198,7 +286,7 @@ mod tests {
     }
 
     /// The display's next record, and the descriptors that came with it.
-    fn next(stream: &UnixStream, decoder: &mut Decoder) -> (Record, Vec<OwnedFd>) {
+    pub(super) fn next(stream: &UnixStream, decoder: &mut Decoder) -> (Record, Vec<OwnedFd>) {
         let (mut buffer, mut fds) = ([0u8; 4096], Vec::new());
         loop {
             if let Some(record) = decoder.pop().expect("decode") {
@@ -210,7 +298,7 @@ mod tests {
         }
     }
 
-    fn ack(stream: &UnixStream, page: u64, seq: u64) {
+    pub(super) fn ack(stream: &UnixStream, page: u64, seq: u64) {
         let mut bytes = Vec::new();
         romacs_record::record::encode(seq, FRAME_CLASS, frame::ACK, &frame::ack(page, seq), &mut bytes);
         (&*stream).write_all(&bytes).expect("ack");

@@ -27,7 +27,12 @@ const END_GRACE_MS: i64 = 5000;
 
 /// The most paints a second a framed page makes: a display's rate, and
 /// what the frame socket is measured at.
+#[cfg(not(target_os = "macos"))]
 const FRAME_RATE: i32 = 120;
+/// On macOS a page paints in memory and each paint is copied on the CPU:
+/// 60 a second, most displays' rate, which halves an animation's work.
+#[cfg(target_os = "macos")]
+const FRAME_RATE: i32 = 60;
 
 /// Fallback bound before launching a bootstrapped page if its `DevTools`
 /// registration acks never arrive.
@@ -358,8 +363,17 @@ fn windowless(framed: bool) -> (WindowInfo, BrowserSettings) {
 
 /// Make WINDOW and SETTINGS a page's, as [`windowless`] says.
 pub fn make_windowless(window: &mut WindowInfo, settings: &mut BrowserSettings, framed: bool) {
-    *window = window.clone().set_as_windowless(0);
-    window.shared_texture_enabled = i32::from(framed);
+    #[cfg(target_os = "linux")]
+    {
+        *window = window.clone().set_as_windowless(0);
+        window.shared_texture_enabled = i32::from(framed);
+    }
+    // macOS: no parent view, and pixels rather than shared textures (`paint.rs`).
+    #[cfg(target_os = "macos")]
+    {
+        *window = window.clone().set_as_windowless(std::ptr::null_mut());
+        window.shared_texture_enabled = 0;
+    }
     if framed {
         settings.windowless_frame_rate = FRAME_RATE;
     }

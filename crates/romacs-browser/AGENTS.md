@@ -5,11 +5,11 @@ Chromium runs it again as each subprocess.
 
 ## Boundary
 - Romacs ships no CEF or Widevine CDM: it uses the user's. Only the binary
-  links libcef (to the build's stub); library and tests name none of its symbols.
+  links libcef (to the build's stub; macOS's `loader.rs` opens it); library and tests name none of its symbols.
 - Records and staging (`stage`) are `crates/romacs-browser-proto`'s; the
-  bindings `crates/vendor/cef` and `crates/vendor/cef-dll-sys`.
+  bindings `crates/vendor/cef` and `crates/vendor/cef-dll-sys`; macOS's bundle: `crates/romacs-browser-proto/src/stage`.
 - No GPU code: the Wayland endpoint (`crates/romacs-browser/src/display.rs`)
-  advertises the render node and formats the session's `Display` names.
+  advertises the render node and formats the session's `Display` names; macOS paints in shared memory.
 
 ## Contracts
 - `romacs-browser --control-fd N --profile DIR` and `--headless` or
@@ -26,7 +26,7 @@ Chromium runs it again as each subprocess.
   that serial. An error page ends as its failed load, or nothing once a
   newer request came; a replaced request's abort ends nothing. With none
   waiting, the state before the end says loading ended.
-- A framed page paints at most 120 a second, a popup widget at its last
+- A framed page paints at most 120 a second (macOS: 60, its damaged rows in bands), a popup widget at its last
   `OnPopupSize` origin; each waits 50 ms at most for its ack, else is dropped.
   A failed frame socket closes for good; at exit: `frames: sent= acked= dropped=`.
 
