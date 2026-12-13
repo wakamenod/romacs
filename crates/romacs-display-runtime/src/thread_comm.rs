@@ -353,6 +353,10 @@ pub(crate) enum ConfigCommand {
     /// of event, from GNU's NS modifier variables.
     #[cfg(target_os = "macos")]
     ModifierPolicy(romacs_display_protocol::modifier_policy::ModifierPolicies),
+    /// Lisp ended the platform's request to quit without ending the
+    /// session (`crate::app_quit`).
+    #[cfg(target_os = "macos")]
+    DeclineQuit,
 }
 
 /// Clipboard requests routed through the display owner to its serialized worker.

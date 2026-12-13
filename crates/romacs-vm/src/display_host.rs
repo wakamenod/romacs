@@ -247,6 +247,10 @@ pub trait DisplayHost {
     /// `romacs--set-modifier-policy` was given them. True: the display
     /// honours them.
     fn set_modifier_policy(&mut self, _policies: romacs_display_protocol::modifier_policy::ModifierPolicies) -> bool { false }
+    /// The platform's request to quit ended without ending the session
+    /// (`romacs--decline-quit`). True: the display, which asks Lisp
+    /// whether to quit, took it.
+    fn decline_quit(&mut self) -> bool { false }
     /// Send the pointer over surfaces (ON) or not: the selected buffer's
     /// `romacs-surface-pointer-function`.
     fn set_surface_pointers(&mut self, _on: bool) {}

@@ -1,7 +1,7 @@
 use romacs_display_protocol::px;
 use super::gpu_startup::{PreparedGpu, request_device};
 use super::render_quality::RenderBackendProfile;
-use super::startup::{self, InitialWindowSize, RenderLoopError};
+use super::startup::{self, InitialWindowSize};
 use super::RenderApp;
 use crate::render_thread::frame_windows::{FrameLifecycle, GuiFrameNativeWindowState};
 use crate::render_thread::state::RenderGpuContext;
@@ -404,18 +404,21 @@ pub(crate) fn run_render_loop_current_thread(
     comms: RenderComms,
     size: InitialWindowSize,
     title: String,
-) -> Result<super::RenderLoopExit, RenderLoopError> {
+    end: super::SessionEnd,
+) -> ! {
     tracing::info!("Render thread entering winit event loop");
     let exit_input = comms.input_tx.clone();
     let interrupt = comms.input_interrupt.clone();
-    let result = startup::run(event_loop, RenderApp::new(comms, size.width, size.height, title));
-    // Notify Emacs that the render thread is exiting so it can shut down gracefully.
-    // This handles cases like Wayland connection loss (ExitFailure(1)) where the
-    // window disappears without an explicit close request.
-    tracing::info!("Render thread exiting, sending WindowClose to Emacs");
-    if let Some(hook) = interrupt { hook.window_closed(); }
-    let _ = exit_input.send(InputEvent::WindowClose { emacs_frame_id: 0 });
-    result
+    let end: super::SessionEnd = Box::new(move |result| {
+        // Notify Emacs that the render thread is exiting so it can shut down gracefully.
+        // This handles cases like Wayland connection loss (ExitFailure(1)) where the
+        // window disappears without an explicit close request.
+        tracing::info!("Render thread exiting, sending WindowClose to Emacs");
+        if let Some(hook) = interrupt { hook.window_closed(); }
+        let _ = exit_input.send(InputEvent::WindowClose { emacs_frame_id: 0 });
+        end(result)
+    });
+    startup::run(event_loop, RenderApp::new(comms, size.width, size.height, title), end)
 }
 
 fn report_adapter(adapter: &wgpu::Adapter, device: &wgpu::Device) -> (wgpu::Backend, RenderBackendProfile) {

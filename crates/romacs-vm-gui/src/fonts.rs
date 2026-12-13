@@ -349,6 +349,7 @@ impl romacs_vm::DisplayHost for Display {
     fn bind_browser_surface(&mut self, page: u64, id: u32) -> Result<(), String> { self.bind_external_surface(self.models.as_ref().ok_or(romacs_vm::NO_MODELS)?.browser_stream(), page, id) }
     fn set_key_edges(&mut self, on: bool) { if let Some(sender) = self.models.as_ref() { let _ = sender.set_key_edges(on); } }
     fn set_modifier_policy(&mut self, policies: romacs_display_protocol::modifier_policy::ModifierPolicies) -> bool { self.models.as_ref().is_some_and(|sender| sender.set_modifier_policy(policies).unwrap_or(false)) }
+    fn decline_quit(&mut self) -> bool { self.models.as_ref().is_some_and(|sender| sender.decline_quit().unwrap_or(false)) }
     fn set_frame_fullscreen(&mut self, frame: u64, state: romacs_display_protocol::FrameFullscreen) { if let Some(sender) = self.models.as_ref() { let _ = sender.set_fullscreen(frame, state); } }
     fn set_surface_pointers(&mut self, on: bool) { if let Some(sender) = self.models.as_ref() { let _ = sender.set_surface_pointers(on); } }
     fn capture_pointer(&mut self, surface: u32, generation: u64) -> Result<Option<u64>, String> { self.models.as_ref().ok_or(romacs_vm::NO_MODELS)?.capture_pointer(surface, generation) }

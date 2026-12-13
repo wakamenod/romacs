@@ -1034,6 +1034,7 @@ fn keys_that_name_no_character_are_function_keys() {
     assert_eq!(key_kind(FrontendKey::Character('q')), Ordinary);
     assert_eq!(key_kind(FrontendKey::Keysym(0x61)), Ordinary);
     assert_eq!(key_kind(FrontendKey::Keysym(0x0100_00e9)), Ordinary);
+    assert_eq!(key_kind(FrontendKey::Event("ns-power-off")), Ordinary);
     for named in [0xff51, 0xff0d, 0xff09, 0xffbe, 0xffff] {
         assert_eq!(key_kind(FrontendKey::Keysym(named)), Function, "keysym {named:#x}");
     }
