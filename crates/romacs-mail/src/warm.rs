@@ -15,8 +15,7 @@ pub fn spawn(index_path: &Path) {
     wal.push("-wal");
     let files = [index_path.to_path_buf(), PathBuf::from(wal)];
     let _ = std::thread::Builder::new().name("index-warm".into()).spawn(move || {
-        // Linux applies nice per thread; with BFQ it also sets the IO class.
-        let _ = rustix::process::setpriority_process(Some(rustix::thread::gettid()), 19);
+        lower_priority();
         for path in &files {
             let _ = warm(path);
         }
@@ -27,11 +26,34 @@ pub fn spawn(index_path: &Path) {
 /// btrfs over dm-crypt it reads one readahead window (4 MiB of 1.4 GB).
 fn warm(path: &Path) -> std::io::Result<()> {
     let mut file = File::open(path)?;
-    let _ = rustix::fs::fadvise(&file, 0, None, rustix::fs::Advice::Sequential);
+    advise_sequential(&file);
     let mut buf = vec![0u8; 4 << 20];
     while file.read(&mut buf)? > 0 {}
     Ok(())
 }
+
+/// Give the calling thread the lowest CPU priority. Linux applies nice per
+/// thread; with BFQ it also sets the IO class.
+#[cfg(target_os = "linux")]
+fn lower_priority() {
+    let _ = rustix::process::setpriority_process(Some(rustix::thread::gettid()), 19);
+}
+
+/// Elsewhere the thread keeps its priority: macOS lowers one thread only
+/// through a C call (background QoS, `PRIO_DARWIN_THREAD`), and this crate
+/// forbids unsafe code.
+#[cfg(not(target_os = "linux"))]
+fn lower_priority() {}
+
+/// Tell the kernel FILE will be read in order.
+#[cfg(target_os = "linux")]
+fn advise_sequential(file: &File) {
+    let _ = rustix::fs::fadvise(file, 0, None, rustix::fs::Advice::Sequential);
+}
+
+/// macOS reads ahead on every file unless told not to (`F_RDAHEAD`).
+#[cfg(not(target_os = "linux"))]
+fn advise_sequential(_: &File) {}
 
 #[cfg(test)]
 mod tests {
