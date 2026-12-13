@@ -38,6 +38,9 @@ pub(crate) enum Miss {
     NotCompiled,
     /// The file is being compiled up this compile's chain.
     Chain,
+    /// No artifact held, and no compile identity to be had here, for good
+    /// or for a pause, to compile one under (`NoIdentity`).
+    NoIdentity,
     /// The file could not be read for its artifact's key.
     Unreadable,
 }
@@ -50,6 +53,7 @@ impl Miss {
             Miss::Failed => "failed",
             Miss::NotCompiled => "not-compiled",
             Miss::Chain => "chain",
+            Miss::NoIdentity => "no-identity",
             Miss::Unreadable => "unreadable",
         }
     }

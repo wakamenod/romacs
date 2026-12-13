@@ -50,7 +50,7 @@ pub fn configure_store(store: &Path) {
             inherited: &[],
             defer_misses: false,
             store: store.to_owned(),
-            identity: Box::new(|| Some("o7m-test-world".into())),
+            identity: Box::new(|| Ok("o7m-test-world".into())),
             runtime: vec![],
             root: None,
         },
