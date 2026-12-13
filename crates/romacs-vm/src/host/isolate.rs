@@ -602,22 +602,23 @@ impl Drop for RestoreForkMask {
 /// the allocator's is held across the fork (`arena::across_fork`), and the
 /// child takes no other lock and ends with `exit_at_once`. It reads only
 /// what the forking thread itself wrote, which is what lets the fork be a
-/// lazy one where the heap is in a file (`romacs_allocator::file_heap`). It
-/// dies with the forking thread, even one that ends without unwinding
-/// (`_exit`), and ends at once if that thread was gone before it could ask.
+/// lazy one where the heap is in a file (`romacs_allocator::file_heap`). On
+/// Linux it dies with the forking thread, even one that ends without
+/// unwinding (`_exit`). macOS has no parent-death signal: there SIGALRM
+/// ends it LIFETIME after the fork, whose default action nothing here
+/// changes, and a write to its parent's pipe fails once the parent is gone.
+/// Either way it ends at once if its parent was gone before it could ask.
 // HOST(acquisition): starts a child process (a spawn)
-pub(crate) fn fork_threaded() -> io::Result<i32> {
-    // macOS has no parent-death signal, without which the child could
-    // outlive the thread: no fork there.
-    if cfg!(target_os = "macos") {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, "a fork that dies with its thread is not available on this system"));
-    }
+pub(crate) fn fork_threaded(lifetime: std::time::Duration) -> io::Result<i32> {
     let parent = std::process::id();
     let pid = crate::world::arena::across_fork(|| romacs_allocator::file_heap::lazily(fork))?;
-    if pid == 0 && (set_parent_death_signal(libc::SIGKILL).is_err() || std::os::unix::process::parent_id() != parent) {
-        exit_at_once(0);
-    }
-    Ok(pid)
+    if pid != 0 { return Ok(pid); }
+    #[cfg(target_os = "linux")]
+    let bounded = { let _ = lifetime; set_parent_death_signal(libc::SIGKILL).is_ok() };
+    #[cfg(target_os = "macos")]
+    let bounded = { sys::alarm(u32::try_from(lifetime.as_secs()).unwrap_or(u32::MAX).max(1)); true };
+    if !bounded || std::os::unix::process::parent_id() != parent { exit_at_once(0); }
+    Ok(0)
 }
 
 fn fork() -> io::Result<i32> {
