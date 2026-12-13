@@ -153,6 +153,9 @@ pub struct Display {
     /// Set by the worker after each result it sends: `finished_decodes`
     /// looks at the worker's results only then, not on every call.
     landed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// While this file exists no decode starts, so a test sees the pending
+    /// state: `ROMACS_TEST_IMAGE_HOLD`'s, or one a test gives the display.
+    hold: Option<std::path::PathBuf>,
 }
 
 /// The first 64 KiB of an SVG SOURCE, where its root start tag is.
@@ -186,16 +189,14 @@ struct Worker {
 
 impl Worker {
     /// A thread decoding with DECODER, setting LANDED and waking WAKE
-    /// after each result.
+    /// after each result, and starting none while HOLD exists.
     fn spawn(decoder: std::sync::Arc<romacs_imaging::decode::SemanticImageDecoder>,
              wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
-             landed: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Option<Worker> {
+             landed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+             hold: Option<std::path::PathBuf>) -> Option<Worker> {
         let (jobs, inbox) = std::sync::mpsc::channel::<Job>();
         let (outbox, results) = std::sync::mpsc::channel();
         std::thread::Builder::new().name("image-decode".into()).spawn(move || {
-            // ROMACS_TEST_IMAGE_HOLD: while that file exists no decode starts
-            // (tests observe the pending state).
-            let hold = std::env::var_os("ROMACS_TEST_IMAGE_HOLD").map(std::path::PathBuf::from);
             for (id, request, reservation) in inbox {
                 while hold.as_ref().is_some_and(|p| p.exists()) { std::thread::sleep(std::time::Duration::from_millis(10)); }
                 let result = decoder.decode_pixels(request).map_err(|diagnostic| diagnostic.message());
@@ -215,7 +216,7 @@ impl Display {
                   opened: HashMap::new(), chars: HashMap::new(), families: HashMap::new(), catalog: None, alpha_hook: None, visual_hook: None, lose_device_hook: None, models: None,
                   images: Default::default(), decoded: Default::default(), next_image: 0, worker: None,
                   finished: HashMap::new(), pending: Default::default(), released: Default::default(), wake: None,
-                  landed: std::sync::Arc::default() })
+                  landed: std::sync::Arc::default(), hold: std::env::var_os("ROMACS_TEST_IMAGE_HOLD").map(std::path::PathBuf::from) })
     }
     pub fn with_name(self, name: String) -> Self {
         Self { name, ..self }
@@ -482,7 +483,7 @@ impl romacs_vm::DisplayHost for Display {
             let decoded = self.images.decode_pixels(request).map_err(|d| { self.release_image(id); d.message() })?;
             return Ok(self.decoded_facts(id, decoded, false));
         };
-        if self.worker.is_none() { self.worker = Worker::spawn(self.images.clone(), self.wake.clone(), self.landed.clone()); }
+        if self.worker.is_none() { self.worker = Worker::spawn(self.images.clone(), self.wake.clone(), self.landed.clone(), self.hold.clone()); }
         let Some(worker) = &self.worker else {
             let decoded = self.images.decode_pixels(request).map_err(|d| { self.release_image(id); d.message() })?;
             return Ok(self.decoded_facts(id, decoded, false));
@@ -827,6 +828,13 @@ mod tests {
         assert_eq!(answer, r#"(pgtk pgtk pgtk t (lisp-interaction-mode t) (t t t) "U") (("A" "A" t) "B" nil (nil nil) (0 0 1200 800) (1200 . 800) (0 . 0) "GdkWaylandDisplay")"#);
     }
 
+    /// A directory removed, with what it holds, when this is dropped.
+    struct RemovedOnDrop(std::path::PathBuf);
+
+    impl Drop for RemovedOnDrop {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+
     /// A queued decode of a multi-frame image flushed before it starts
     /// leaves nothing in the decoder's sequence cache: its reservation,
     /// taken when it was queued, fences it.
@@ -834,14 +842,15 @@ mod tests {
     fn a_flushed_queued_decode_does_not_refill_the_sequence_cache() {
         let root = std::env::temp_dir().join(format!("romacs-hold-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
+        // The hold is this display's alone, and goes when the test ends,
+        // however it ends: no other decode in the process waits on it.
+        let _removed = RemovedOnDrop(root.clone());
         let hold = root.join("hold");
         std::fs::write(&hold, "").unwrap();
-        // SAFETY: nextest runs this test alone in its process, before the
-        // worker thread that reads it exists.
-        unsafe { std::env::set_var("ROMACS_TEST_IMAGE_HOLD", &hold) };
         let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("harness/fixtures/images");
         let mut vm = displayed();
-        let display = Display::new().unwrap();
+        let mut display = Display::new().unwrap();
+        display.hold = Some(hold.clone());
         let decoder = display.images.clone();
         vm.set_display_host(Some(Box::new(display)));
         assert!(vm.open_display());
