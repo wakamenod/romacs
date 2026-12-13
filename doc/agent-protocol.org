@@ -188,8 +188,9 @@ started by older builds keep working.
   launches it today), never in the service's cgroup, so stopping or
   restarting the service's unit leaves them alone.  The two paths that
   would put a host in the launcher's cgroup are taken out of the service:
-  - the =setsid --fork= fallback when =systemd-run= fails;
-  - the =setsid= launch of notes-only hosts.
+  - the detached fallback (=romacs-agent-host --detach=) when =systemd-run=
+    fails;
+  - the detached launch of notes-only hosts.
 
   The service refuses to launch rather than fall back, and says why.  The
   unit's restart test launches a harness from the service and restarts
@@ -652,7 +653,7 @@ paging ever holds live delivery back.
   as soon as it is made (=milestone= =allocated=), so a repeat after a
   stop names it.  Every host the service starts gets a user unit of its
   own; one that cannot be made fails the start, never an untracked
-  =setsid= launch.
+  detached launch.
 - *With the service in its own process (S6+):*
   - a queued item is marked =dispatching= before it is handed off, and
     an item marked so is never handed off again;
@@ -901,7 +902,7 @@ was accepted on and, on =service-relay.sock=, from =agents/transport=.
   Each systemd command and each connect is bounded too.
   Hosts are in units of their own (When the service crashes or
   restarts), so they outlive it, but for a notes-only host, which the
-  service still starts with =setsid= in its own cgroup (slice S7 takes
+  service still starts detached in its own cgroup (slice S7 takes
   that path out).  Without lingering
   (=loginctl enable-linger=), the user's manager, and with it the
   service and the hosts, ends with the user's last login.
@@ -1052,7 +1053,7 @@ Each slice is landable on its own:
 - *S1 — the service core*, inside the desktop process:
   - the host's v0.1 changes: the journaled =written= record, and
     =--input-tag= for per-turn prompts;
-  - launches tracked in their own units, with no =setsid= fallback for
+  - launches tracked in their own units, with no detached fallback for
     hosts the service starts;
   - =romacs-agent-service.el= on =service.sock=: watch, open, history,
     commands with the command table, pending lifecycle, editor-less
@@ -1085,7 +1086,7 @@ Each slice is landable on its own:
   live harness, a queued message and a pending request across a restart.
 - *S7 — the service in its own process*:
   - a user unit;
-  - hosts launched in their own units, with no =setsid= fallback;
+  - hosts launched in their own units, with no detached fallback;
   - editor-tool forwarding;
   - the in-process service path deleted.
 

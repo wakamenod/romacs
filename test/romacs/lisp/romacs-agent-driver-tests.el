@@ -80,8 +80,8 @@
 
 (defmacro romacs-agent-driver-test--launched (systemd &rest body)
   "BODY with `call-process' recording each call as (PROGRAM ARGS
-ENVIRONMENT) in `calls'; SYSTEMD nil makes systemd-run fail (the
-detached fallback)."
+ENVIRONMENT) in `calls', and systemd-run found on every system; SYSTEMD
+nil makes it fail (the detached fallback)."
   (declare (indent 1))
   `(let* ((calls nil) (root (make-temp-file "romacs-agent-driver-" t))
           (process-environment
@@ -90,11 +90,14 @@ detached fallback)."
                          "ROMACS_USAGE_LOG=/stale" "KEEP_ME=editor")
                    process-environment)))
      (unwind-protect
-         (cl-letf (((symbol-function 'call-process)
-                    (lambda (program _infile _destination _display &rest args)
-                      (push (list program args (copy-sequence process-environment)) calls)
-                      (if (and (equal program "systemd-run") (not ,systemd)) 1 0)))
-                   ((symbol-function 'romacs-agent--route-here) #'ignore))
+         (cl-letf* ((real-find (symbol-function 'executable-find))
+                    ((symbol-function 'executable-find)
+                     (lambda (name &rest rest) (if (equal name "systemd-run") "/usr/bin/systemd-run" (apply real-find name rest))))
+                    ((symbol-function 'call-process)
+                     (lambda (program _infile _destination _display &rest args)
+                       (push (list program args (copy-sequence process-environment)) calls)
+                       (if (and (equal program "systemd-run") (not ,systemd)) 1 0)))
+                    ((symbol-function 'romacs-agent--route-here) #'ignore))
            ,@body)
        (delete-directory root t))))
 
@@ -105,11 +108,16 @@ detached fallback)."
                         :config-dir config-dir :cwd root :dir dir :title "t"
                         :host-socket (expand-file-name (concat (symbol-name harness) "-run/host.sock") root))))
 
+(defun romacs-agent-driver-test--detacher ()
+  "The program a detached launch runs: the supervisor itself
+\(`romacs-agent--detached')."
+  (car (romacs-agent--detached (list (romacs-agent--program "romacs-agent-host")))))
+
 (defun romacs-agent-driver-test--check (calls harness config-dir)
   "The harness HARNESS's launch in CALLS: its environment holds no parent
 harness's, orchestrator's or editor launch variable, and its command
 line's `env' sets only its own configuration variable."
-  (let* ((launch (cl-find-if (lambda (call) (member (car call) '("setsid" "systemd-run"))) calls :from-end nil))
+  (let* ((launch (cl-find-if (lambda (call) (member (car call) (list "systemd-run" (romacs-agent-driver-test--detacher)))) calls :from-end nil))
          (environment (nth 2 launch))
          (args (nth 1 launch))
          (env-words (let ((tail (member "env" args))) (seq-take tail 3)))
@@ -132,7 +140,7 @@ line's `env' sets only its own configuration variable."
           (romacs-agent--launch session (romacs-agent--argv session nil))
           (let* ((launch (romacs-agent-driver-test--check calls harness config-dir))
                  (args (nth 1 launch)))
-            (should (equal (car launch) (if systemd "systemd-run" "setsid")))
+            (should (equal (car launch) (if systemd "systemd-run" (romacs-agent-driver-test--detacher))))
             (when systemd
               ;; The unit unsets them from the user manager's environment
               ;; too, and is given none of them by name.

@@ -45,9 +45,10 @@
 //! A line whose write failed has none, and nor may one the harness took
 //! just before it exited: its exit settles every request `written` would
 //! have, as an answer no longer waiting on the harness.  Nothing is
-//! journaled after the exit.
+//! journaled after the exit. `--detach` starts it detached ([`host_detach`]).
 #![forbid(unsafe_code)]
 
+mod host_detach;
 mod host_ring;
 
 use serde_json::{Value as Json, json};
@@ -59,7 +60,7 @@ use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const USAGE: &str = "usage: romacs-agent-host --dir DIR --socket SOCKET [--input FILE] [--input-images JSON] [--input-tag JSON] [--note JSON] [--seq-floor N] [--ring [--log PATH]] (-- PROGRAM [ARG...] | --notes-only)";
+const USAGE: &str = "usage: romacs-agent-host [--detach] --dir DIR --socket SOCKET [--input FILE] [--input-images JSON] [--input-tag JSON] [--note JSON] [--seq-floor N] [--ring [--log PATH]] (-- PROGRAM [ARG...] | --notes-only)";
 
 struct Config {
     dir: PathBuf,
@@ -782,8 +783,15 @@ fn wait_while_kept(child: &mut std::process::Child, dir: &Path) -> Result<std::p
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let code = parse(args).and_then(run).unwrap_or_else(|error| {
+    use host_detach::Mode;
+    let (mode, args) = host_detach::mode(std::env::args().skip(1).collect());
+    let result = match mode {
+        // Parsed first: a bad command line fails the starter, not a detached host.
+        Mode::Detach => parse(args.clone()).and_then(|_| host_detach::detach(args)).map(|()| 0),
+        Mode::Detached => { host_detach::become_session(); parse(args).and_then(run) }
+        Mode::Run => parse(args).and_then(run),
+    };
+    let code = result.unwrap_or_else(|error| {
         eprintln!("romacs-agent-host: {error}");
         1
     });

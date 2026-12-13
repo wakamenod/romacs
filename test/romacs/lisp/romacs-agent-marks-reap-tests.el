@@ -823,13 +823,23 @@ its watch's ticks.  It runs in `romacs-agent-marks-reap-tests--with'."
 
 ;;; Whole process trees
 
+(defun romacs-agent-marks-reap-tests--setsid (command)
+  "COMMAND run as `setsid --fork' runs it, forked, in a session of its own
+that it leads: by Python, as macOS has no `setsid'."
+  (append (list "python3" "-c"
+                "import os, sys; os.fork() and os._exit(0); os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])")
+          command))
+
 (defun romacs-agent-marks-reap-tests--pid-of (text)
   "The pid of the process group leader whose command names TEXT, waited
-for, or nil."
+for, or nil: not one this process started, the starter that forks it
+and exits (`romacs-agent-marks-reap-tests--setsid'), which leads a
+group of its own too and names TEXT as well."
   (let ((end (+ (float-time) 5)) (found nil))
     (while (and (not (setq found (cl-find-if (lambda (pid)
                                                (let ((attributes (process-attributes pid)))
                                                  (and (eql (alist-get 'pgrp attributes) pid)
+                                                      (not (eql (alist-get 'ppid attributes) (emacs-pid)))
                                                       (string-search text (or (alist-get 'args attributes) "")))))
                                              (list-system-processes))))
                 (< (float-time) end))
@@ -864,8 +874,8 @@ for, or nil."
                                 children)))
            ;; Through pipes, as its launch runs it: no terminal to hang up.
            (host (progn (push (make-process :name "romacs-reap-setsid" :noquery t :connection-type 'pipe
-                                            :command (list "setsid" "--fork" "sh" "-c"
-                                                           "sh -c 'sleep 30 & wait' & wait" socket))
+                                            :command (romacs-agent-marks-reap-tests--setsid
+                                                      (list "sh" "-c" "sh -c 'sleep 30 & wait' & wait" socket)))
                               children)
                         (romacs-agent-marks-reap-tests--pid-of socket)))
            (harness (and host (romacs-agent-marks-reap-tests--child-of host)))
@@ -895,14 +905,15 @@ for, or nil."
              (socket (romacs-agent--host-socket b))
              (host (progn (push (make-process
                                  :name "romacs-reap-setsid" :noquery t :connection-type 'pipe
-                                 :command (list "setsid" "--fork" "python3" "-c"
-                                                (concat "import subprocess, time; "
-                                                        "subprocess.run(['sh', '-c', '(sh -c \"sleep 30; :\" &)']); "
-                                                        "time.sleep(30)")
-                                                socket))
+                                 :command (romacs-agent-marks-reap-tests--setsid
+                                           (list "python3" "-c"
+                                                 (concat "import subprocess, time; "
+                                                         "subprocess.run(['sh', '-c', '(sh -c \"sleep 30; :\" &)']); "
+                                                         "time.sleep(30)")
+                                                 socket)))
                                 children)
                           (romacs-agent-marks-reap-tests--pid-of socket)))
-             (shell (and host (romacs-agent-marks-reap-tests--in-group host "sh"))))
+             (shell (and host (romacs-agent-marks-reap-tests--in-group host romacs-agent-tools--shells))))
         (unwind-protect
             (cl-letf (((symbol-function 'romacs-agent-tools--working-p) working-p))
               (should (and host shell))
@@ -915,14 +926,15 @@ for, or nil."
           (when (and host (string-search socket (or (alist-get 'args (process-attributes host)) "")))
             (signal-process (- host) 'KILL)))))))
 
-(defun romacs-agent-marks-reap-tests--in-group (leader comm)
-  "The pid of a process named COMM in LEADER's process group, not
-LEADER, waited for, or nil."
+(defun romacs-agent-marks-reap-tests--in-group (leader names)
+  "The pid of a process named one of NAMES in LEADER's process group, not
+LEADER, waited for, or nil.  A list of names, as macOS's `sh' runs as
+the shell it selects (`bash')."
   (let ((end (+ (float-time) 5)) (found nil))
     (while (and (not (setq found (cl-find-if (lambda (pid)
                                                (let ((attributes (process-attributes pid)))
                                                  (and (/= pid leader) (eql (alist-get 'pgrp attributes) leader)
-                                                      (equal (alist-get 'comm attributes) comm)
+                                                      (member (alist-get 'comm attributes) names)
                                                       (not (equal (alist-get 'state attributes) "Z")))))
                                              (list-system-processes))))
                 (< (float-time) end))

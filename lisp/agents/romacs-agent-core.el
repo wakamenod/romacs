@@ -558,6 +558,12 @@ macOS, which has no `/proc', microseconds since the epoch, its `start'."
         (search-backward ")")
         (string-to-number (nth 19 (split-string (buffer-substring (1+ (point)) (point-max)))))))))
 
+(defun romacs-agent--detached (command)
+  "COMMAND, a supervisor's (`romacs-agent-host' and its arguments), as one
+that starts it in a session of its own and returns at once: by the
+supervisor's own `--detach', on every system (macOS has no `setsid')."
+  (append (list (car command) "--detach") (cdr command)))
+
 (defun romacs-agent--check-companions ()
   "Signal a `user-error' unless the supervisor and the relay a session's
 harness runs are found: checked before a session is made, so a build

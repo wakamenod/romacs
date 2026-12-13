@@ -565,7 +565,7 @@ and ends as this server lets go."
     (make-directory (file-name-directory (romacs-agent-host-socket session)) t)
     (puthash id t romacs-agent--note-hosts)
     (make-process :name (format "romacs-agent-notes-%s" (romacs-agent--key id)) :noquery t
-                  :connection-type 'pipe :buffer nil :command (cons "setsid" (cons "--fork" command))
+                  :connection-type 'pipe :buffer nil :command (romacs-agent--detached command)
                   :sentinel #'ignore)
     (romacs-agent--notes-connect session romacs-agent--launch-tries)))
 

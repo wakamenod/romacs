@@ -382,6 +382,23 @@ harnesses, its journal otherwise, numbered on from its last seq
             (and images (list "--input-images" (json-serialize (vconcat images))))
             (cons "--" argv))))
 
+(defun romacs-agent--run-unit (unit dropped command)
+  "Run COMMAND as the user unit UNIT in `romacs-agents.slice', in
+`default-directory' and with `process-environment', the variables named
+in DROPPED unset from the user manager's own.  Return the exit status of
+`systemd-run', or 1 where there is none (macOS)."
+  (if (not (executable-find "systemd-run"))
+      1
+    (apply #'call-process "systemd-run" nil nil nil
+           (append (list "--user" "--quiet" "--collect" (concat "--unit=" unit)
+                         "--slice=romacs-agents.slice"
+                         (concat "--working-directory=" (expand-file-name default-directory)))
+                   (mapcar (lambda (p) (concat "--property=" p)) romacs-agent-unit-properties)
+                   ;; Nor from the user manager's own environment.
+                   (list (concat "--property=UnsetEnvironment=" (string-join dropped " ")))
+                   (romacs-agent--environment-arguments)
+                   (cons "--" command)))))
+
 (defun romacs-agent--launch (session argv &optional input images)
   "Run SESSION's supervisor with harness ARGV, as a user unit when a user
 manager answers, else detached.  INPUT is a file the supervisor gives the
@@ -400,24 +417,16 @@ to it."
                       ;; Named from the editor's environment, before it is cleared.
                       (dropped (romacs-agent--dropped-variables))
                       (process-environment (romacs-agent--harness-environment)))
-                 (apply #'call-process "systemd-run" nil nil nil
-                      (append (list "--user" "--quiet" "--collect" (concat "--unit=" unit)
-                                    "--slice=romacs-agents.slice"
-                                    (concat "--working-directory=" (expand-file-name default-directory)))
-                              (mapcar (lambda (p) (concat "--property=" p)) romacs-agent-unit-properties)
-                              ;; Nor from the user manager's own environment.
-                              (list (concat "--property=UnsetEnvironment="
-                                            (string-join dropped " ")))
-                              (romacs-agent--environment-arguments)
-                              (cons "--" command)))))
+                 (romacs-agent--run-unit unit dropped command)))
         (setf (romacs-agent-unit session) unit)
       ;; A session the agents service started is tracked, or not started:
       ;; said as a launch that failed is.
       (when (plist-get (romacs-agent-options session) :tracked)
         (error "Session %s is not started: no user unit could be made for its host" (romacs-agent-title session)))
       (let ((coding-system-for-write 'utf-8-unix)
-            (process-environment (romacs-agent--harness-environment)))
-        (apply #'call-process "setsid" nil 0 nil "--fork" command))
+            (process-environment (romacs-agent--harness-environment))
+            (detached (romacs-agent--detached command)))
+        (apply #'call-process (car detached) nil 0 nil (cdr detached)))
       (setf (romacs-agent-unit session) nil))
     ;; It numbers its records from now on: notes wait for it to attach.
     (puthash (romacs-agent-id session) (romacs-agent-seq session) romacs-agent--launched)

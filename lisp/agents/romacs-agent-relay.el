@@ -284,8 +284,8 @@ window (`romacs-agent--launch-tries'), as long as attaching is tried."
 
 (defun romacs-agent--term-detached (pid)
   "Send TERM to PID, a supervisor run detached, and to what it started:
-its process group when it leads one, as `setsid' starts it
-\(`romacs-agent--launch'), so its harness's own children (MCP servers)
+its process group when it leads one, as its `--detach' starts it
+\(`romacs-agent--detached'), so its harness's own children (MCP servers)
 end with it and none is left behind; else PID alone.  Return what
 `signal-process' returned."
   (signal-process (if (eql (alist-get 'pgrp (process-attributes pid)) pid) (- pid) pid) 'TERM))
