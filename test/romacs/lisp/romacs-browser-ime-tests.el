@@ -1,11 +1,12 @@
-;;; romacs-browser-ime-tests.el --- The input method in a page  -*- lexical-binding: t; -*-
+;;; romacs-browser-ime-tests.el --- The input method in a page, and the browser's switches  -*- lexical-binding: t; -*-
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
 
-;; What a browser buffer does with the display's composition steps, and
-;; where it puts the candidate window.  No helper runs: the page's
-;; primitives are stood in for.
+;; What a browser buffer does with the display's composition steps, where
+;; it puts the candidate window, and which Chromium switches its options
+;; start the browser with.  No helper runs: the page's primitives are
+;; stood in for.
 
 ;;; Code:
 
@@ -118,6 +119,16 @@
                      (list (+ left 10) (+ top 20) 2 18))))
     (should-not (romacs-browser-ime--anchor '(:x nil) window))
     (should-not (romacs-browser-ime--anchor '(:x 1 :y 1 :width 1 :height 1) nil))))
+
+(ert-deftest romacs-browser-switches-follow-the-locale-and-sandbox-options ()
+  (cl-letf (((symbol-function 'romacs--input-source) (lambda (&rest _) "ja-JP")))
+    (let ((romacs-browser-locale nil) (romacs-browser-sandbox t))
+      (should (equal (romacs-browser--switches) '("--lang=ja-JP"))))
+    (let ((romacs-browser-locale "fr-FR") (romacs-browser-sandbox nil))
+      (should (equal (romacs-browser--switches) '("--lang=fr-FR" "--no-sandbox")))))
+  (cl-letf (((symbol-function 'romacs--input-source) (lambda (&rest _) nil)))
+    (let ((romacs-browser-locale nil) (romacs-browser-sandbox t))
+      (should-not (romacs-browser--switches)))))
 
 (provide 'romacs-browser-ime-tests)
 ;;; romacs-browser-ime-tests.el ends here

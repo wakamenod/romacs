@@ -103,8 +103,9 @@ fn browser(ours: &args::Args, mut cef_argv: Vec<OsString>) -> i32 {
     }
     let (frames, endpoint) = gui.map(|gui| (gui.frames, gui.endpoint)).unzip();
     widevine(&ours.profile);
+    let languages = args::accept_languages(&cef_argv);
     let main_args = CefArgs::new(cef_argv);
-    if cef::initialize(Some(main_args.get()), Some(&settings(&ours.profile)), Some(&mut HelperApp::new()), null_mut()) != 1 {
+    if cef::initialize(Some(main_args.get()), Some(&settings(&ours.profile, languages.as_deref())), Some(&mut HelperApp::new()), null_mut()) != 1 {
         eprintln!("{}", init_failure(cef::get_exit_code(), &ours.profile));
         return exit::INIT;
     }
@@ -152,9 +153,15 @@ fn widevine(profile: &Path) {
     }
 }
 
-fn settings(profile: &Path) -> Settings {
+/// CEF's settings for PROFILE, its pages reading LANGUAGES (a stored
+/// preference would win: [`Process`] sets it again once CEF is up).
+fn settings(profile: &Path, languages: Option<&str>) -> Settings {
     let path = |path: &Path| CefString::from(path.to_string_lossy().as_ref());
+    if let Some(languages) = languages {
+        let _ = LANGUAGES.set(languages.to_owned());
+    }
     let settings = Settings {
+        accept_language_list: CefString::from(languages.unwrap_or_default()),
         windowless_rendering_enabled: 1,
         no_sandbox: 0,
         root_cache_path: path(profile),
@@ -267,9 +274,23 @@ wrap_app! {
     }
 }
 
+/// The languages the pages read, from `--lang` (`args::accept_languages`).
+static LANGUAGES: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 wrap_browser_process_handler! {
     struct Process;
     impl BrowserProcessHandler {
+        /// The profile keeps the pages' languages as first set; set them
+        /// again to this start's `--lang` (`intl.accept_languages`).
+        fn on_context_initialized(&self) {
+            let (Some(languages), Some(context), Some(mut value)) = (LANGUAGES.get(), cef::request_context_get_global_context(), cef::value_create()) else { return };
+            value.set_string(Some(&CefString::from(languages.as_str())));
+            let mut error = CefString::default();
+            if context.set_preference(Some(&CefString::from("intl.accept_languages")), Some(&mut value), Some(&mut error)) == 0 {
+                eprintln!("romacs-browser: the pages' languages stay as the profile has them: {error}");
+            }
+        }
+
         /// A second helper on this profile notified this one and exits;
         /// this one opens nothing for it.
         fn on_already_running_app_relaunch(&self, _command_line: Option<&mut CommandLine>,

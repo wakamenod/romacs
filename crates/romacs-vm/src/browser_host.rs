@@ -156,6 +156,9 @@ pub struct BrowserOpen {
     pub profile: Option<PathBuf>,
     /// The helper program; None for `romacs-browser` beside the executable.
     pub helper: Option<PathBuf>,
+    /// Chromium switches the helper starts with (`--lang=ja-JP`); a
+    /// running helper keeps those it started with.
+    pub switches: Vec<String>,
 }
 
 /// The helper as the session knows it.

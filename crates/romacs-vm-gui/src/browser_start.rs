@@ -83,6 +83,8 @@ pub(crate) struct Start<'a> {
     pub(crate) helper: &'a Path,
     pub(crate) profile: &'a Path,
     pub(crate) temporary_profile: bool,
+    /// Chromium switches the helper starts with.
+    pub(crate) switches: &'a [String],
     pub(crate) stage_root: &'a Path,
     pub(crate) temporary: &'a dyn Fn() -> std::io::Result<PathBuf>,
     pub(crate) waiting: &'a dyn Fn(Option<&spawn::Child>),
@@ -167,7 +169,7 @@ pub(crate) fn classify(status: Option<Status>, stderr: &str) -> Failure {
 /// display, ready; a framed one's frame socket is the display's.
 fn attempt(start: &Start<'_>, program: &Path, profile: &Path, is_temporary: bool, cef_dir: &Path) -> Result<Helper, Failure> {
     let framed = start.framed.as_ref();
-    let mut child = spawn_helper(program, profile, framed.is_some()).map_err(|e| {
+    let mut child = spawn_helper(program, profile, framed.is_some(), start.switches).map_err(|e| {
         start.log.write("start", &format!("spawn-failed helper={} cef={} error={e}", start.helper.display(), cef_dir.display()));
         Failure::Other(format!("cannot start {}: {e}", program.display()))
     })?;
@@ -212,12 +214,12 @@ fn attempt(start: &Start<'_>, program: &Path, profile: &Path, is_temporary: bool
 }
 
 /// PROGRAM spawned on PROFILE with its control socket at 3, and framed
-/// with its frame socket at 4, else headless.
-fn spawn_helper(program: &Path, profile: &Path, framed: bool) -> std::io::Result<spawn::Child> {
+/// with its frame socket at 4, else headless; given SWITCHES.
+fn spawn_helper(program: &Path, profile: &Path, framed: bool, switches: &[String]) -> std::io::Result<spawn::Child> {
     use std::os::unix::ffi::OsStringExt;
     let env = helper_env(romacs_vm::host::inherited_env()).into_iter().map(|(name, value)| [name.into_vec(), b"=".to_vec(), value.into_vec()].concat()).collect();
     let cwd = program.parent().unwrap_or(Path::new("/")).as_os_str().as_bytes().to_vec();
-    let (argv, fds) = helper_argv(program, profile, framed);
+    let (argv, fds) = helper_argv(program, profile, framed, switches);
     let spec = Spec { argv, env, cwd, umask: 0o022, setsid: true, fds, ..Spec::default() };
     // A child another thread forked while the staged copy was open for
     // writing holds it until it execs: the first exec of a fresh stage can
@@ -258,8 +260,9 @@ fn endpoint_roots(env: &[(std::ffi::OsString, std::ffi::OsString)], uid: u32) ->
 }
 
 /// The helper's arguments and descriptors: its control socket at 3, and
-/// framed its frame socket at 4, else `--headless`.
-pub(crate) fn helper_argv(program: &Path, profile: &Path, framed: bool) -> (Vec<Vec<u8>>, Vec<(u32, End)>) {
+/// framed its frame socket at 4, else `--headless`; SWITCHES, Chromium's,
+/// last.
+pub(crate) fn helper_argv(program: &Path, profile: &Path, framed: bool, switches: &[String]) -> (Vec<Vec<u8>>, Vec<(u32, End)>) {
     let mut argv: Vec<Vec<u8>> = [program.as_os_str().as_bytes(), b"--control-fd", b"3", b"--profile", profile.as_os_str().as_bytes()].iter().map(|a| a.to_vec()).collect();
     let mut fds = vec![(0, End::Null), (1, End::Null), (2, End::Writes), (3, End::Socket)];
     if framed {
@@ -268,6 +271,7 @@ pub(crate) fn helper_argv(program: &Path, profile: &Path, framed: bool) -> (Vec<
     } else {
         argv.push(b"--headless".to_vec());
     }
+    argv.extend(switches.iter().map(|switch| switch.as_bytes().to_vec()));
     (argv, fds)
 }
 

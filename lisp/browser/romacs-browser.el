@@ -35,6 +35,7 @@
 (declare-function romacs-browser--cef-runtime "prims/browser.rs" (dirs))
 (declare-function romacs-browser--answer "prims/browser.rs" (prompt ok values))
 (declare-function romacs-browser--download "prims/browser.rs" (id action))
+(declare-function romacs--input-source "prims/input_source.rs" (request &optional arg))
 
 (defgroup romacs-browser nil
   "Web pages in Romacs, through the CEF the system provides."
@@ -69,6 +70,30 @@ A session that finds it in use by another uses a temporary profile, as
 (defcustom romacs-browser-helper-program nil
   "The browser helper program, or nil for `romacs-browser' beside Romacs."
   :type '(choice (const :tag "Beside Romacs" nil) file))
+
+(defcustom romacs-browser-locale nil
+  "The locale pages see and fonts fall back by, as \"ja-JP\", or nil.
+Nil means the system's: on macOS its first preferred language, as
+Chrome's; elsewhere Chromium reads the environment's (`LANG' and kin).
+The browser reads it when it starts."
+  :type '(choice (const :tag "The system's" nil) string))
+
+(defcustom romacs-browser-sandbox t
+  "Whether the browser's pages run in Chromium's sandbox.
+Nil starts the browser with `--no-sandbox': pages' processes can then
+read and write whatever the user can.  The browser reads it when it
+starts."
+  :type 'boolean)
+
+(defun romacs-browser--switches ()
+  "The Chromium switches the browser starts with: `--lang' for
+`romacs-browser-locale', or for the system's preferred language where the
+display knows it (macOS), and `--no-sandbox' when
+`romacs-browser-sandbox' is nil."
+  (let ((locale (or romacs-browser-locale (romacs--input-source 'language))))
+    (append (and (stringp locale) (not (string-empty-p locale))
+                 (list (concat "--lang=" locale)))
+            (unless romacs-browser-sandbox (list "--no-sandbox")))))
 
 (defvar romacs-browser-page-functions nil
   "Functions called with (PAGE TYPE PLIST) for each page event.
@@ -122,7 +147,8 @@ wants to be shown as WHERE says (romacs-browser-popup.el).")
 A `--batch' session uses a temporary profile."
   (list :cef-path (mapcar #'expand-file-name romacs-browser-cef-path)
         :profile (unless noninteractive (expand-file-name romacs-browser-profile-directory))
-        :helper (and romacs-browser-helper-program (expand-file-name romacs-browser-helper-program))))
+        :helper (and romacs-browser-helper-program (expand-file-name romacs-browser-helper-program))
+        :switches (romacs-browser--switches)))
 
 ;;;###autoload
 (defun romacs-browser-open-page (url &optional buffer width height scale)

@@ -257,7 +257,7 @@ fn start(open: &BrowserOpen, shared: &Shared, owned: &Arc<Mutex<Owned>>, generat
     let headless = frames.is_some() && display.is_none();
     let attach = |stream| frames.ok_or_else(|| "no display".to_owned())?.attach(stream);
     let painting = display.map(|(render_node, formats)| Framed { render_node, formats, attach: &attach });
-    let mut helper = browser_start::start(&Start { cef_path: &open.cef_path, helper: &helper, profile: &profile, temporary_profile: open.profile.is_none(),
+    let mut helper = browser_start::start(&Start { cef_path: &open.cef_path, helper: &helper, profile: &profile, temporary_profile: open.profile.is_none(), switches: &open.switches,
                                                    stage_root: &place.root.join("stage"), temporary: &temporary, waiting: &waiting, wanted: &wanted,
                                                    framed: painting, log: &place.log })?;
     if headless {
@@ -632,7 +632,7 @@ mod tests {
     use std::time::Instant;
     mod turns;
     fn open() -> BrowserOpen {
-        BrowserOpen { url: "about:blank".into(), width: 8, height: 8, scale: 1.0, hidden: false, cef_path: vec![], profile: None, helper: None }
+        BrowserOpen { url: "about:blank".into(), width: 8, height: 8, scale: 1.0, hidden: false, cef_path: vec![], profile: None, helper: None, switches: vec![] }
     }
 
     /// A start the service thread cannot take fails as a start does: the

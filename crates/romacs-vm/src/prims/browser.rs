@@ -5,8 +5,9 @@ use super::Value;
 
 // Open a page at URL, WIDTH x HEIGHT device pixels at SCALE, painting
 // nothing while HIDDEN: its id.  PLIST: `:cef-path' (the directories to
-// look for CEF in), `:profile' (a directory; nil for a temporary profile)
-// and `:helper' (the program; nil for `romacs-browser' beside Romacs).
+// look for CEF in), `:profile' (a directory; nil for a temporary profile),
+// `:helper' (the program; nil for `romacs-browser' beside Romacs) and
+// `:switches' (strings, Chromium switches the helper starts with).
 // Returns at once: the first page starts the helper in the background,
 // and its requests wait for it; a helper that cannot start ends the page
 // with a `start-failed' event.  Its events come from
