@@ -21,15 +21,6 @@ pub fn set_nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
     set_blocking(fd, false)
 }
 
-/// Whether this system can run worker VMs: every one Romacs runs on, a
-/// seqpacket pair on Linux and a stream pair framing the same packets on
-/// macOS (host/packet_stream.rs).
-// HOST(pure): a constant of the system it was built for
-#[must_use]
-pub fn workers_possible() -> bool {
-    true
-}
-
 /// A connected pair of close-on-exec, nonblocking `SOCK_SEQPACKET` sockets:
 /// one packet per `send_packet`, received whole or not at all; a full
 /// buffer makes a send fail with `WouldBlock` rather than wait. macOS has
@@ -114,16 +105,78 @@ fn recvmsg_packet(socket: BorrowedFd<'_>, capacity: usize) -> io::Result<Option<
 
 /// `PIDFD_SIGNAL_PROCESS_GROUP` (linux/pidfd.h, Linux 6.9): SIGNAL goes to
 /// the process group of the process PIDFD names.
+#[cfg(target_os = "linux")]
 const PIDFD_SIGNAL_PROCESS_GROUP: libc::c_uint = 1 << 2;
 
-/// SIGNAL through PIDFD, to the process or, with GROUP, to its whole
-/// process group (Linux 6.9 and later; `EINVAL` before). A pidfd names one
-/// process for good, so this never reaches a reused pid: a reaped process
-/// gives `ESRCH`, while its group, still alive without it, is signalled.
+/// SIGNAL through PIDFD, to the process PID names or, with GROUP, to its
+/// whole process group (Linux 6.9 and later; `EINVAL` before). A pidfd
+/// names one process for good, so this never reaches a reused pid: a
+/// reaped process gives `ESRCH`, while its group, still alive without it,
+/// is signalled. PID is macOS's alone.
+///
+/// # Errors
+/// `ESRCH` once the process is reaped, `EINVAL` for a group before Linux
+/// 6.9, or the call's other errors.
+#[cfg(target_os = "linux")]
 // HOST(escape): a signal to a process
-pub fn pidfd_send_signal(pidfd: BorrowedFd<'_>, signal: i32, group: bool) -> io::Result<()> {
+pub fn pidfd_send_signal(pidfd: BorrowedFd<'_>, pid: i32, signal: i32, group: bool) -> io::Result<()> {
     gate(|| format!("pidfd signal {signal}"))?;
+    let _ = pid;
     sys::pidfd_send_signal(pidfd, signal, if group { PIDFD_SIGNAL_PROCESS_GROUP } else { 0 })
+}
+
+/// SIGNAL to PID or, with GROUP, to the process group PID leads, while
+/// PIDFD, a kqueue watching PID's exit (`pidfd_open`), says it has not
+/// exited; after, `ESRCH`. A worker this process spawned is its own child,
+/// unreaped until it is waited for, so its pid stays its own while it is
+/// signalled. A zygote's child is its zygote's to reap: between the queue's
+/// answer and the kill it could exit, be reaped and its pid be taken
+/// again. That window is a few instructions wide; closing it needs a
+/// signal by process identity, which macOS lacks.
+///
+/// # Errors
+/// `ESRCH` once the process has exited, or kill's error.
+#[cfg(target_os = "macos")]
+// HOST(escape): a signal to a process
+pub fn pidfd_send_signal(pidfd: BorrowedFd<'_>, pid: i32, signal: i32, group: bool) -> io::Result<()> {
+    use rustix::event::{PollFd, PollFlags, Timespec};
+    gate(|| format!("pidfd signal {signal}"))?;
+    let exited = rustix::event::poll(&mut [PollFd::new(&pidfd, PollFlags::IN)], Some(&Timespec { tv_sec: 0, tv_nsec: 0 })).map_err(os)? > 0;
+    if exited || pid <= 0 { return Err(io::Error::from_raw_os_error(libc::ESRCH)); }
+    sys::kill(if group { -pid } else { pid }, signal)
+}
+
+/// PIDFD as it may travel beside a packet to another process: none on
+/// macOS, where a kqueue cannot be sent (`EINVAL`, refusing the whole
+/// message); the receiver opens its own by pid (`pidfd_received`).
+// HOST(pure): which descriptor a send would pass: no host access
+#[must_use]
+pub fn pidfd_passable(pidfd: Option<&OwnedFd>) -> Option<BorrowedFd<'_>> {
+    use std::os::fd::AsFd;
+    pidfd.filter(|_| cfg!(target_os = "linux")).map(AsFd::as_fd)
+}
+
+/// The pidfd PASSED beside a report of process PID; on macOS, where none
+/// is passed (`pidfd_passable`), one this process opens by PID. The report
+/// is the reporter's while PID has not been reaped, so the pid is still
+/// PID's: a process reaped and its pid taken again in between would be
+/// watched in its place, a pid wrap within the report's flight.
+// HOST(acquisition): a pidfd: a descriptor made
+#[must_use]
+pub fn pidfd_received(pid: i32, passed: Option<OwnedFd>) -> Option<OwnedFd> {
+    if cfg!(target_os = "linux") || passed.is_some() { passed } else { super::process::pidfd_open(pid) }
+}
+
+/// Let go of PIDFD in a child forked from the process that opened it. On
+/// macOS a kqueue does not come through a fork: its number is already
+/// free in the child, and may name another descriptor by now, so it is
+/// forgotten, never closed. A pidfd is closed.
+// HOST(escape): closes an inherited descriptor (forgets it on macOS), with no inverse (the closing rule)
+pub fn release_inherited_pidfd(pidfd: OwnedFd) {
+    #[cfg(target_os = "linux")]
+    drop(pidfd);
+    #[cfg(target_os = "macos")]
+    let _ = std::os::fd::IntoRawFd::into_raw_fd(pidfd);
 }
 
 /// prctl(PR_SET_PDEATHSIG): SIGNAL once the thread that made this process

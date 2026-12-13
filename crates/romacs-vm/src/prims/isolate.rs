@@ -56,11 +56,14 @@ fn isolate_take(cx, isolate: Value) {
     cx.isolate_take(id(cx, isolate)?)
 }}
 
-// (romacs--isolate-signal ID SIGNAL): SIGNAL (a number) to worker ID; one
-// its zygote has not reported yet gets the last asked once it is.
+// (romacs--isolate-signal ID SIGNAL): SIGNAL to worker ID, as
+// `signal-process' takes it (`process::signal_code`): a number, or a name
+// (`SIGUSR1', `usr1') whose number is the system's. One its zygote has not
+// reported yet gets the last asked once it is.
 defsubr! { name = "romacs--isolate-signal", gnu = "romacs:isolate", effect = Global,
-fn isolate_signal(cx, isolate: Value, signal: Integer) {
-    cx.isolate_signal(id(cx, isolate)?, signal.0)
+fn isolate_signal(cx, isolate: Value, signal: Value) {
+    let signal = super::process::signal_code(cx, signal)?;
+    cx.isolate_signal(id(cx, isolate)?, signal)
 }}
 
 // (romacs--isolate-reap ID): worker ID's wait status once it exited, else nil.

@@ -16,12 +16,13 @@
 //!
 //! On macOS: no `ioprio_set` (niceness alone lowers a worker), no
 //! `perf_event_open` (no instruction counter), entropy from
-//! `getentropy`, and no pidfd (`ENOSYS`). Its own calls, Mach's and the
-//! rest no crate wraps, are in host/darwin.rs.
+//! `getentropy`, and no pidfd: a process is signalled by pid while a
+//! kqueue says it has not exited (host/isolate.rs). Its own calls, Mach's
+//! and the rest no crate wraps, are in host/darwin.rs.
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io;
-use std::os::fd::{BorrowedFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::fd::{IntoRawFd, OwnedFd, RawFd};
 use std::time::Duration;
 
 /// A C call's 0-or-error result.
@@ -468,17 +469,11 @@ pub(super) fn kill(pid: i32, signal: i32) -> io::Result<()> {
 
 /// pidfd_send_signal(2) with FLAGS, which rustix's takes none of.
 #[cfg(target_os = "linux")]
-pub(super) fn pidfd_send_signal(pidfd: BorrowedFd<'_>, signal: i32, flags: libc::c_uint) -> io::Result<()> {
+pub(super) fn pidfd_send_signal(pidfd: std::os::fd::BorrowedFd<'_>, signal: i32, flags: libc::c_uint) -> io::Result<()> {
     // UNSAFE(rustix's pidfd_send_signal takes no flags and only named signals)
     // SAFETY: a null siginfo asks for the kernel's default; the rest are
     // integers.
     status(unsafe { libc::syscall(libc::SYS_pidfd_send_signal, std::os::fd::AsRawFd::as_raw_fd(&pidfd), signal, std::ptr::null::<libc::siginfo_t>(), flags) } as libc::c_int)
-}
-
-/// Refused: macOS has no pidfd.
-#[cfg(target_os = "macos")]
-pub(super) fn pidfd_send_signal(_pidfd: BorrowedFd<'_>, _signal: i32, _flags: libc::c_uint) -> io::Result<()> {
-    Err(io::Error::from_raw_os_error(libc::ENOSYS))
 }
 
 /// Name the calling thread NAME (rustix's `set_name` is Linux's).

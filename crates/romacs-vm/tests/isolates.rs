@@ -3,12 +3,10 @@
 //! messages both ways, interrupt, kill, pidfd child reporting and
 //! retirement, no zombie and no orphan, a refused worker, the world
 //! refusal.
-//!
-//! Linux's: worker VMs need `SOCK_SEQPACKET` and pidfds, and refuse to start
-//! elsewhere (src/host/isolate.rs).
-#![cfg(target_os = "linux")]
 #[path = "support/own_test.rs"]
 mod own_test;
+#[path = "support/process_state.rs"]
+mod process_state;
 #[path = "support/tree_lisp.rs"]
 mod tree_lisp;
 
@@ -25,8 +23,11 @@ fn eval(vm: &mut Vm, source: &str) -> String {
     vm.eval_source(source).and_then(|v| v.display()).unwrap_or_else(|e| format!("ERROR {e}"))
 }
 
+/// A program that exits 0 at once: /usr/bin/true, where macOS has it.
+const TRUE: &str = if cfg!(target_os = "linux") { "/bin/true" } else { "/usr/bin/true" };
+
 fn process_exists(pid: i64) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
+    process_state::state(pid).is_some_and(|state| state != b'Z')
 }
 
 fn settles(mut check: impl FnMut() -> bool) -> bool {
@@ -134,6 +135,17 @@ fn text_frames_enforce_the_inline_byte_limit_and_utf8() {
     assert_eq!(out, format!(r#"({too_long} {too_long} "Isolate text frame requires valid UTF-8" (2048 4096 955))"#));
 }
 
+/// What goes before a packet of LEN bytes a script writes to its socket,
+/// as printf escapes: nothing on Linux's seqpacket pair, its length on
+/// macOS's stream pair (`host::send_packet`).
+fn packet_length(len: u32) -> String {
+    if cfg!(target_os = "linux") { return String::new(); }
+    len.to_le_bytes().iter().fold(String::new(), |mut escapes, byte| {
+        let _ = std::fmt::Write::write_fmt(&mut escapes, format_args!("\\{byte:03o}"));
+        escapes
+    })
+}
+
 fn isolate_script(name: &str, body: &str) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let script = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -145,8 +157,9 @@ fn isolate_script(name: &str, body: &str) -> std::path::PathBuf {
 
 #[test]
 fn invalid_utf8_from_a_peer_is_a_protocol_error() {
+    // A text frame of generation 0 whose one byte is no UTF-8.
     let script = isolate_script("bad-text",
-        "exec /usr/bin/printf '\\017\\000\\000\\000\\000\\000\\000\\000\\000\\000\\377' >&0");
+        &format!("exec /usr/bin/printf '{}\\017\\000\\000\\000\\000\\000\\000\\000\\000\\000\\377' >&0", packet_length(11)));
     let mut vm = vm();
     let out = eval(&mut vm, &format!(r"
         (let ((id (romacs--isolate-start {script:?} nil)))
@@ -188,10 +201,9 @@ fn hello_names_the_build_and_boot() {
 
 #[test]
 fn another_build_is_refused_at_hello() {
-    let script = isolate_script("foreign-build", concat!(
-        "/usr/bin/printf '\\001\\000\\000\\000\\000\\000\\000\\000\\000\\000romacs-isolate\\nforeign-build\\nbare' >&0\n",
-        "exec sleep 15",
-    ));
+    let script = isolate_script("foreign-build", &format!(
+        "/usr/bin/printf '{}\\001\\000\\000\\000\\000\\000\\000\\000\\000\\000romacs-isolate\\nforeign-build\\nbare' >&0\nexec sleep 15",
+        packet_length(43)));
     let mut vm = vm();
     let out = eval(&mut vm, &format!(r"
         (let ((isolate-worker-program {script:?}))
@@ -475,7 +487,7 @@ fn a_termination_supersedes_a_pending_interrupt() {
 /// ready file, written once it waits, and $3 for the pid of the helper it
 /// starts when HELPER. The milliseconds from the cancel to the quit, once
 /// the call quit, the worker served its next job, and, while the worker
-/// lives, the child was reaped (its /proc entry gone) and the helper is not
+/// lives, the child was reaped (no process has its pid) and the helper is not
 /// live (gone, or a zombie its new parent has yet to reap).
 fn cancel_call_process(name: &str, script: &str, helper: bool) -> String {
     let mut vm = vm();
@@ -499,7 +511,7 @@ fn cancel_call_process(name: &str, script: &str, helper: bool) -> String {
     assert_eq!(head, "(interrupted 2", "{out}");
     let pid_in = |file: &std::path::Path| -> i64 { std::fs::read_to_string(file).unwrap_or_else(|e| panic!("{}: {e}", file.display())).trim().parse().unwrap() };
     let child = pid_in(&pidfile);
-    assert!(settles(|| !std::path::Path::new(&format!("/proc/{child}")).exists()), "child {child} was not reaped, the worker still live");
+    assert!(settles(|| process_state::state(child).is_none()), "child {child} was not reaped, the worker still live");
     if helper {
         let helper = pid_in(&helperfile);
         assert!(settles(|| !process_exists(helper)), "helper {helper} outlived the cancel, the worker still live");
@@ -575,8 +587,8 @@ fn a_worker_is_spawned_without_running_atfork_handlers() {
     assert_eq!(FORKS.with(std::cell::Cell::get), 0, "spawning the worker forked");
     // The handler sees a fork: a uid makes the standard library fork, which
     // posix_spawn cannot set; this process's own needs no privilege.
-    let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap());
-    let mut forked = std::process::Command::new("/bin/true");
+    let uid = rustix::process::getuid().as_raw();
+    let mut forked = std::process::Command::new(TRUE);
     forked.uid(uid);
     assert!(forked.status().unwrap().success());
     assert_eq!(FORKS.with(std::cell::Cell::get), 1);
@@ -612,7 +624,7 @@ fn a_worker_that_is_not_this_executable_is_refused_and_a_dead_one_reported() {
     // The submission may already find the worker gone (isolate-died at the
     // spawn) or its death arrives at the await; either way the death is
     // reported once and the worker forgotten.
-    assert_eq!(eval(&mut vm, "(let ((isolate-worker-program \"/bin/true\") (events nil)) (push (lambda (_iso event _data) (push event events)) isolate-error-functions) (list (condition-case e (isolate-await (isolate-spawn '+ 1 2) 5) (isolate-error (car e))) (progn (romacs--isolate-pump 0.5) events) (isolate-list)))"), "(isolate-died (isolate-died) nil)");
+    assert_eq!(eval(&mut vm, &format!("(let ((isolate-worker-program {TRUE:?}) (events nil)) (push (lambda (_iso event _data) (push event events)) isolate-error-functions) (list (condition-case e (isolate-await (isolate-spawn '+ 1 2) 5) (isolate-error (car e))) (progn (romacs--isolate-pump 0.5) events) (isolate-list)))")), "(isolate-died (isolate-died) nil)");
     // A worker always starts: with no world to adopt it boots from source,
     // never refused while its callers wait.
     assert_eq!(eval(&mut vm, "(let ((isolate-boot 'world) (isolate-world nil)) (romacs--isolate-boot-arguments))"), "(\"--source\")");
@@ -950,10 +962,11 @@ fn a_reported_job_of_a_refused_zygote_settles_with_the_refusal() {
 
 #[test]
 fn shutdown_kills_a_stopped_retired_zygote() {
-    struct KillOnDrop(std::os::fd::OwnedFd);
+    /// The zygote, this process's child, killed by pid until reaped.
+    struct KillOnDrop(std::os::fd::OwnedFd, i32);
     impl Drop for KillOnDrop {
         fn drop(&mut self) {
-            let _ = rustix::process::pidfd_send_signal(&self.0, rustix::process::Signal::KILL);
+            let _ = romacs_vm::host::pidfd_send_signal(std::os::fd::AsFd::as_fd(&self.0), self.1, libc::SIGKILL, false);
         }
     }
 
@@ -970,11 +983,10 @@ fn shutdown_kills_a_stopped_retired_zygote() {
     )
     .parse()
     .expect("zygote pid");
-    let guard = KillOnDrop(romacs_vm::host::pidfd_open(pid).expect("open retired zygote pidfd"));
-    eval(&mut vm, "(romacs--isolate-signal stopped-id 19)");
+    let guard = KillOnDrop(romacs_vm::host::pidfd_open(pid).expect("open retired zygote pidfd"), pid);
+    eval(&mut vm, "(romacs--isolate-signal stopped-id 'SIGSTOP)");
     assert!(
-        settles(|| std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .is_ok_and(|stat| stat.rsplit_once(") ").is_some_and(|(_, tail)| tail.starts_with("T ")))),
+        settles(|| process_state::state(i64::from(pid)) == Some(b'T')),
         "zygote did not enter SIGSTOP"
     );
     eval(&mut vm, "(isolate-retire stopped-zygote)");
@@ -994,4 +1006,51 @@ fn shutdown_kills_a_stopped_retired_zygote() {
         "shutdown blocked instead of escalating immediately: {shutdown_elapsed:?}"
     );
     assert!(exited, "shutdown left the stopped retired zygote alive");
+}
+
+/// A worker ends with its spawner even while another process holds the
+/// spawner's end of its control socket open, as a child forked after the
+/// worker's start does (a mark twin's), or a program started before that
+/// end was made close-on-exec. The spawner here forks such a holder and
+/// exits at once, as a crash would. On macOS the worker sees its parent
+/// gone (`host::end_if_orphaned`); on Linux the death signal ends it.
+#[test]
+fn a_worker_ends_with_its_spawner_while_another_process_holds_its_socket() {
+    const NAME: &str = "a_worker_ends_with_its_spawner_while_another_process_holds_its_socket";
+    const DIR: &str = "ROMACS_ISOLATES_HELD_SOCKET_DIR";
+    if let Some(dir) = std::env::var_os(DIR) {
+        let mut vm = vm();
+        let worker = eval(&mut vm, "(let ((iso (isolate-create))) (isolate-await (isolate-spawn 'list :isolate iso)) (romacs--isolate-pid (romacs--isolate-id iso)))");
+        // UNSAFE(no crate in Cargo.lock forks safely: fork is a C call)
+        // SAFETY: the child calls only sleep and _exit, both async-signal-safe,
+        // so the locks other threads held at the fork are never taken.
+        let holder = unsafe { libc::fork() };
+        if holder == 0 {
+            // UNSAFE(the forked child's sleep and _exit are C calls)
+            // SAFETY: both are async-signal-safe and take no memory.
+            unsafe { libc::sleep(30); libc::_exit(0) }
+        }
+        std::fs::write(std::path::Path::new(&dir).join("pids"), format!("{worker} {holder}")).unwrap();
+        // UNSAFE(an exit that runs no destructor nor atexit handler is a C call)
+        // SAFETY: _exit takes an integer and does not return.
+        unsafe { libc::_exit(0) }
+    }
+    let dir = std::env::temp_dir().join(format!("romacs-held-socket-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &own_test::name(module_path!(), NAME), "--nocapture"])
+        .env(DIR, &dir).status().unwrap();
+    let pids = std::fs::read_to_string(dir.join("pids")).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(status.success(), "the spawner: {status}");
+    let [worker, holder]: [i64; 2] = pids.split_whitespace().map(|pid| pid.parse().unwrap()).collect::<Vec<_>>().try_into().unwrap();
+    let start = std::time::Instant::now();
+    while process_exists(worker) && start.elapsed() < std::time::Duration::from_secs(10) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let held = process_exists(holder);
+    let _ = rustix::process::kill_process(rustix::process::Pid::from_raw(i32::try_from(holder).unwrap()).unwrap(), rustix::process::Signal::KILL);
+    assert!(!process_exists(worker), "worker {worker} outlived its spawner");
+    assert!(held, "holder {holder} was gone before the worker ended: the socket was not held");
+    eprintln!("the worker ended {} ms after its spawner", start.elapsed().as_millis());
 }

@@ -671,12 +671,12 @@ mod tests {
         drop(go_write);
         let middle_ended = ready(middle_fd.as_raw_fd());
         if !middle_ended {
-            let _ = crate::host::pidfd_send_signal(middle_fd.as_fd(), libc::SIGKILL, false);
+            let _ = crate::host::pidfd_send_signal(middle_fd.as_fd(), middle, libc::SIGKILL, false);
         }
         let _ = crate::subprocess::wait_blocking(middle);
         let twin_ended = twin_fd.as_ref().is_some_and(|fd| ready(fd.as_raw_fd()));
         if let Some(fd) = &twin_fd && !twin_ended {
-            let _ = crate::host::pidfd_send_signal(fd.as_fd(), libc::SIGKILL, false);
+            let _ = crate::host::pidfd_send_signal(fd.as_fd(), i32::from_le_bytes(pid), libc::SIGKILL, false);
         }
         assert!(twin_fd.is_some(), "the middle process reported its twin");
         assert!(middle_ended, "the middle process ended");

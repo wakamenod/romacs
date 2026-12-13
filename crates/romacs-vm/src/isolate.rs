@@ -232,9 +232,9 @@ impl Peer {
         let payload = match kind {
             Kind::Child | Kind::Retire | Kind::Forked | Kind::Reaped => {
                 report(match kind {
-                    Kind::Child => Report::Child(int(0)?, fds.pop()),
+                    Kind::Child => Report::Child(int(0)?, crate::host::pidfd_received(int(0)?, fds.pop())),
                     Kind::Retire => Report::Retire(int(0)?),
-                    Kind::Forked => Report::Forked { id: generation, pid: int(0)?, pidfd: fds.pop() },
+                    Kind::Forked => Report::Forked { id: generation, pid: int(0)?, pidfd: crate::host::pidfd_received(int(0)?, fds.pop()) },
                     _ => Report::Reaped { pid: int(0)?, status: int(4)? },
                 });
                 return Ok(Received::Frame);
@@ -312,7 +312,7 @@ impl Worker {
     /// no error for a forked worker, which its zygote reaps.
     fn signal(&self, signal: i32) -> std::io::Result<()> {
         let sent = match &self.pidfd {
-            Some(pidfd) => crate::host::pidfd_send_signal(pidfd.as_fd(), signal, false),
+            Some(pidfd) => crate::host::pidfd_send_signal(pidfd.as_fd(), self.pid, signal, false),
             None => crate::host::kill(self.pid, signal),
         };
         match sent {
@@ -472,7 +472,7 @@ pub(crate) fn job_memory_exit() -> ! {
 pub(crate) fn child_spawned(pid: i32) {
     if let Some(socket) = parent_socket() {
         let pidfd = crate::host::pidfd_open(pid);
-        let _ = send_report(socket.as_fd(), &report_frame(Kind::Child, 0, &[pid]), pidfd.as_ref().map(|fd| fd.as_fd()));
+        let _ = send_report(socket.as_fd(), &report_frame(Kind::Child, 0, &[pid]), crate::host::pidfd_passable(pidfd.as_ref()));
     }
 }
 
@@ -541,7 +541,7 @@ impl Vm {
         let (pid, release) = self.isolates.unreleased.remove(&generation).ok_or_else(|| format!("no child forked as {generation}"))?;
         let pidfd = crate::host::pidfd_open(pid);
         let parent = self.isolates.parent.as_ref().ok_or("a zygote serves a spawner")?;
-        parent.send_bytes(&report_frame(Kind::Forked, generation, &[pid]), pidfd.as_ref().map(|fd| fd.as_fd()), true)
+        parent.send_bytes(&report_frame(Kind::Forked, generation, &[pid]), crate::host::pidfd_passable(pidfd.as_ref()), true)
             .map_err(|e| format!("Cannot report a fork: {e}"))?;
         if let Some(pidfd) = pidfd { self.isolates.forked.insert(pid, pidfd); }
         crate::host::open_gate(release).map_err(|e| format!("Cannot release a child: {e}"))
@@ -629,11 +629,13 @@ impl Vm {
     /// It waits at GATE for the zygote's release, and exits unrun if the
     /// zygote ends first.
     fn fork_child_reinit(&mut self, socket: OwnedFd, zygote: i32, gate: OwnedFd) -> Result<()> {
+        // The zygote's children are not this child's: let go of their pidfds
+        // before the reset makes descriptors, which may take their numbers.
+        self.isolates.forked.drain().for_each(|(_, pidfd)| crate::host::release_inherited_pidfd(pidfd));
         crate::host::forked_child_reset(zygote).map_err(|e| e.to_string())?;
         // HOST(escape): the worker exits when its gate closes unwritten: its parent sees the status
         if !crate::host::await_gate(gate) { std::process::exit(0); }
-        // The zygote's children, requests and socket are not this child's.
-        self.isolates.forked.clear();
+        // The zygote's requests and socket are not this child's.
         self.isolates.unreleased.clear();
         self.isolates.fork_sockets.clear();
         self.isolates.claim = None;
@@ -1023,10 +1025,10 @@ impl Vm {
         for (pid, pidfd) in children {
             let outcome = match pidfd {
                 None => "unreachable".to_owned(),
-                Some(pidfd) => match crate::host::pidfd_send_signal(pidfd.as_fd(), libc::SIGHUP, true) {
+                Some(pidfd) => match crate::host::pidfd_send_signal(pidfd.as_fd(), pid, libc::SIGHUP, true) {
                     Ok(()) => "ok".into(),
                     Err(e) if e.raw_os_error() == Some(libc::ESRCH) => "gone".into(),
-                    Err(e) if e.raw_os_error() == Some(libc::EINVAL) => match crate::host::pidfd_send_signal(pidfd.as_fd(), libc::SIGHUP, false) {
+                    Err(e) if e.raw_os_error() == Some(libc::EINVAL) => match crate::host::pidfd_send_signal(pidfd.as_fd(), pid, libc::SIGHUP, false) {
                         Ok(()) => "leader-only".into(),
                         Err(e) => e.to_string(),
                     },
