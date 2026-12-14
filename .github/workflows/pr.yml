@@ -66,7 +66,8 @@ jobs:
         run: |
           crates=(-p romacs-allocator -p romacs-record -p romacs-infra -p romacs-browser-proto -p romacs-mail
                   -p romacs-keeper -p romacs-remote)
-          cargo check --locked --all-targets "${crates[@]}" -p romacs-display-runtime -p romacs-vm -p romacs-mcp
+          cargo check --locked --all-targets "${crates[@]}" -p romacs-display-protocol -p romacs-display-runtime \
+            -p romacs-vm -p romacs-vm-gui -p romacs-mcp
           cargo test --locked "${crates[@]}"
       # romacs-mcp's relay transport suite (tests/transport.py) is Linux's:
       # its fixture shuts down sockets the relay has closed, which macOS
@@ -95,3 +96,29 @@ jobs:
             external_surfaces:: fileio:: filesave:: gc_payload:: line_events:: o7m_frozen_code:: \
             process_attributes_darwin:: scaling_fixes:: scanner:: sysname:: world_trace:: \
             --skip line_events::a_quit_stops_between_runs_after_batching_starts
+      # The GUI layer. The display crates' tests need no window or GPU.
+      # romacs-vm-gui's need the pinned test fonts, fetched once and cached.
+      # Of its library and binary tests, the three that compare with the
+      # pinned GNU are skipped; of its integration tests the modules over
+      # the GUI layer run (the compile guard, the desktop entry's launch,
+      # keys), as most others compare with the pinned GNU too.
+      - name: Test the display crates
+        run: cargo test --locked -p romacs-display-protocol -p romacs-display-runtime
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/romacs-test-fonts
+          key: romacs-test-fonts-${{ hashFiles('crates/romacs-test-fonts/fixtures.json') }}
+      - run: python3 tools/fetch-test-fixtures
+      - name: Test the GUI host's library, binary and GUI-layer integration tests
+        run: |
+          cargo test --locked -p romacs-vm-gui --lib -- \
+            --skip command::tests::coding_journey_visits_edits_and_saves_as_pinned_gnu \
+            --skip command::tests::coding_save_refuses_where_pinned_gnu_would_ask
+          cargo test --locked -p romacs-vm-gui --bins -- \
+            --skip timers::tests::process_output_runs_while_waiting_for_a_key
+          cargo test --locked -p romacs-vm-gui --test all -- compiled_lisp_no_world:: desktop_entry:: \
+            gui_keys:: terminal_keys_parity::
+      - name: Run the macOS Lisp tests in batch
+        run: >-
+          cargo run --locked -p romacs-vm-gui --bin romacs-vm-gui --
+          -Q --batch -l ert -l test/romacs/lisp/romacs-macos-tests.el -f ert-run-tests-batch-and-exit
