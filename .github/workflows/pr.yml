@@ -118,3 +118,8 @@ jobs:
             -Q --batch -L test/romacs/lisp -l ert -l test/romacs/lisp/romacs-macos-tests.el \
             -l test/romacs/lisp/romacs-agent-launch-tests.el -l test/romacs/lisp/romacs-agent-marks-reap-tests.el \
             -l test/romacs/lisp/romacs-agent-driver-tests.el -f ert-run-tests-batch-and-exit
+      # install.sh's macOS path, against a local release: Romacs.app in
+      # ~/Applications, its links, and the shims for flock and sha256sum.
+      # The Linux tests skip here.
+      - name: Test install.sh on macOS
+        run: python3 -m unittest tools/tests/test_install.py
