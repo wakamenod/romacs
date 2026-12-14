@@ -4,6 +4,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 packages=()
 while read -r package _; do
+    # CEF is built for Linux only (crates/vendor/cef-dll-sys).
+    if [ "$(uname -s)" = Darwin ] && [ "$package" = romacs-browser ]; then
+        continue
+    fi
     packages+=(-p "$package")
 done < tools/lib/release-binaries
 exec cargo build --release --locked "${packages[@]}"

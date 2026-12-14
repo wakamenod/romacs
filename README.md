@@ -200,4 +200,20 @@ build, `python3 tools/install-desktop --runtime DIR` registers its desktop
 entry and icon without replacing the launcher. Pass a stable symlink to
 the build as `DIR` to keep the icon in sync when switching builds.
 
+On an Apple silicon Mac, install the Rust toolchain and, from Homebrew,
+`pkgconf fontconfig freetype`. Build Romacs.app and drag it to
+/Applications:
+
+```sh
+tools/build-release
+tools/make-macos-app target/release dist
+open dist
+```
+
+An app built on your own Mac opens with no Gatekeeper warning. The
+command-line programs are inside it: put
+`/Applications/Romacs.app/Contents/Resources/bin` on your `PATH` to run
+`romacs`. Started from Finder, Romacs has the system's `PATH`, not your
+shell's; set `exec-path` in your init file for programs such as Homebrew's.
+
 See [NOTICE](NOTICE) for Romacs's relation to GNU Emacs.

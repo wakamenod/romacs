@@ -76,7 +76,7 @@ over `AF_UNIX` sockets (`CONTRACT.md`).
 | Test harness crates | `crates/romacs-infra` (isolated display sessions), `crates/romacs-gui-oracle` (scene checks over captures), `crates/romacs-test-fonts` (pinned font fixtures), `crates/romacs-vm-test-build` and `crates/romacs-vm-gui-test-build` (test module lists made at build) |
 | Decisions checks enforce | `ledger/`: pins, censuses, `divergences/` |
 | Where Romacs differs from GNU, and why | `ledger/divergences/<ID>.md` |
-| Packaging | `nix/`, `flake.nix`, `tools/package-release` |
+| Packaging | `nix/`, `flake.nix`, `tools/package-release`, `tools/make-macos-app` |
 | Documentation | `doc/` |
 
 ## Top level
