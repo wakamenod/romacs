@@ -495,6 +495,8 @@ fn full_span_remove_checks_effective_overlay_properties() {
     assert_eq!(result, Value::TRUE);
 }
 
+// Linux's: it reads the thread's CPU time from /proc.
+#[cfg(target_os = "linux")]
 #[test]
 fn bulk_overlay_removal_scaling_and_evaporation_roots() {
     for evaporating in [false, true] {

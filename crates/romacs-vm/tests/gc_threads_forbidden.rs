@@ -1,6 +1,10 @@
 //! An isolate's rule against threads overrides everything that asks for
 //! them, for a zygote that holds one cannot fork. A process of its own: the
 //! rule is for a whole process.
+
+// Linux's: the rule is a worker VM zygote's, and the threads are counted by /proc/self/task.
+#![cfg(target_os = "linux")]
+
 use romacs_vm::Vm;
 
 fn collector_threads() -> usize {

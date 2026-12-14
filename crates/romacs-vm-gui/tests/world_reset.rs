@@ -5,7 +5,8 @@
 /// a manifest of what another world's build could not capture, and a file
 /// no world owns.
 fn store(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-    let home = std::env::temp_dir().join(format!("romacs-world-reset-{}-{name}", std::process::id()));
+    // By its true name: a store opens no symlink (macOS's /var is one).
+    let home = std::env::temp_dir().canonicalize().unwrap().join(format!("romacs-world-reset-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let store = home.join("cache/romacs/worlds");
     std::fs::create_dir_all(store.join("ids")).unwrap();

@@ -82,13 +82,14 @@ pub(crate) fn stop() {
 /// The worker: the misses, then the candidates, each compiled unless its
 /// key has an artifact already, a compile started only while enabled and
 /// the session idle. With nothing left it looks again now and then: a
-/// later load may miss.
+/// later load may miss. It waits out a pause (`Configured::after_compile`),
+/// and ends once no compile identity can be had.
 fn run(load_path: Vec<String>) {
     let Some(configured) = configured() else { return };
     let mut queue: VecDeque<PathBuf> = candidates(&configured.config).into();
-    loop {
+    while !configured.stopped() {
         let delay = Duration::from_millis(DELAY_MS.load(Ordering::Relaxed));
-        let waited = idleness().filter(|idle| ENABLED.load(Ordering::Relaxed) && *idle >= delay);
+        let waited = idleness().filter(|idle| ENABLED.load(Ordering::Relaxed) && *idle >= delay && configured.may_compile());
         if waited.is_none() {
             std::thread::sleep(Duration::from_secs(1));
             continue;
@@ -106,7 +107,7 @@ fn run(load_path: Vec<String>) {
             std::thread::sleep(Duration::from_secs(5));
             continue;
         };
-        if confirmed || !compiled(configured, &path) {
+        if (confirmed || !compiled(configured, &path)) && configured.may_compile() {
             spawn_compile(configured, &path, &load_path);
         }
     }
@@ -136,8 +137,8 @@ fn compiled(configured: &Configured, path: &Path) -> bool {
 }
 
 /// Compile PATH on LOAD_PATH in a compile process at the idle priority,
-/// and wait for it. Its standard error goes to the generation's compile
-/// log.
+/// and wait for it (`Configured::after_compile`). Its standard error goes
+/// to the generation's compile log.
 fn spawn_compile(configured: &Configured, path: &Path, load_path: &[String]) {
     let Some((program, args, mut environment)) = compile_command(configured, path, load_path) else { return };
     environment.push((BACKGROUND.into(), "1".into()));
@@ -154,6 +155,7 @@ fn spawn_compile(configured: &Configured, path: &Path, load_path: &[String]) {
     // HOST(acquisition): starts the background compile's child
     if let Ok(mut child) = command.spawn() {
         // HOST(block): waits for the child to end
-        let _ = child.wait();
+        let status = child.wait().ok();
+        configured.after_compile(status);
     }
 }

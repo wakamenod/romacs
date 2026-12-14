@@ -511,7 +511,7 @@ fn identity_entry(name: &str) -> bool {
 /// executable's digest through STORE's cache (REMEMBER as `file_digest`).
 fn world_key(store: &Path, recipe: &[String], remember: bool) -> std::io::Result<[u8; 32]> {
     // HOST(thread): the world store's launcher side, which runs before any segment (romacs-vm-gui's main.rs, batch.rs)
-    let executable = file_digest(store, &host::open_world_file("/proc/self/exe")?, remember)?;
+    let executable = file_digest(store, &host::open_own_executable()?, remember)?;
     let libraries = libraries_digest()
         .map_err(|e| std::io::Error::other(format!("the libraries this process loaded cannot all be identified: {e}")))?;
     let mut text = format!("executable {}\nlibraries {}\npage-size {}\n", hex(&executable), hex(&libraries), host::page_size());
@@ -1671,7 +1671,7 @@ pub fn pinned_env(invoking: &[(OsString, OsString)], p: &Path) -> Vec<(OsString,
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))] // Linux's: world images, which the stores hold, are (src/world/arena.rs).
 mod tests {
     /// The Lisp a world read keys compiled Lisp by its content, wherever
     /// the tree lies: a file changed in place, or a read that now fails,

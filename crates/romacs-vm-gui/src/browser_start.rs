@@ -378,7 +378,7 @@ pub(crate) fn end(child: &spawn::Child, grace: Duration) -> Option<Status> {
 fn exited_within(child: &spawn::Child, limit: Duration) -> bool { exits_within(&child.pidfd, limit) }
 
 /// Whether the process PIDFD names has exited within LIMIT, reaping nothing.
-pub(crate) fn exits_within(pidfd: &std::os::fd::OwnedFd, limit: Duration) -> bool {
+pub(crate) fn exits_within(pidfd: &spawn::Pidfd, limit: Duration) -> bool {
     let deadline = Instant::now() + limit;
     let mut fds = [rustix::event::PollFd::new(pidfd, rustix::event::PollFlags::IN)];
     loop {

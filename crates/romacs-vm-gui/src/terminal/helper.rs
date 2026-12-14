@@ -154,14 +154,38 @@ fn resume_token() -> Option<String> {
 }
 
 /// This machine's name, for telling a remote OSC 7 host from a local one.
+#[cfg(target_os = "linux")]
 fn local_host() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname").map(|name| name.trim().to_owned()).unwrap_or_default()
 }
 
+/// This machine's name (uname's nodename), for telling a remote OSC 7 host
+/// from a local one.
+#[cfg(target_os = "macos")]
+fn local_host() -> String { rustix::system::uname().nodename().to_string_lossy().into_owned() }
+
+/// Process PID's working directory, by /proc.
+#[cfg(target_os = "linux")]
 fn read_proc_cwd(pid: i32) -> Option<String> {
     std::fs::read_link(format!("/proc/{pid}/cwd"))
         .ok()
         .and_then(|path| path.into_os_string().into_string().ok())
+}
+
+/// Process PID's working directory, by `proc_pidinfo`: macOS has no /proc.
+#[cfg(target_os = "macos")]
+fn read_proc_cwd(pid: i32) -> Option<String> {
+    let size = std::mem::size_of::<libc::proc_vnodepathinfo>();
+    let mut info = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
+    // UNSAFE(no crate in Cargo.lock wraps libproc's proc_pidinfo)
+    // SAFETY: INFO is SIZE writable bytes; the call fills at most SIZE of them,
+    // and a zeroed proc_vnodepathinfo is a valid value of its plain C fields.
+    let info = unsafe {
+        let filled = libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, info.as_mut_ptr().cast(), size.try_into().ok()?);
+        (usize::try_from(filled).ok()? == size).then(|| info.assume_init())?
+    };
+    let path: Vec<u8> = info.pvi_cdir.vip_path.as_flattened().iter().map(|&c| c.cast_unsigned()).take_while(|&b| b != 0).collect();
+    String::from_utf8(path).ok().filter(|path| !path.is_empty())
 }
 
 struct Terminal {
@@ -171,7 +195,7 @@ struct Terminal {
     finished: mpsc::Receiver<()>,
     running: bool,
     size: Size,
-    child: Option<OwnedFd>,
+    child: Option<romacs_keeper::spawn::Pidfd>,
     foreground: Option<(std::fs::File, i32)>,
     title: Option<String>,
     directory: Directory,
@@ -236,8 +260,7 @@ impl Terminal {
         let pty = open_pty(shell, size, cwd.clone(), kept, token.as_deref())?;
         let shell_pid = pty.child().id().cast_signed();
         let foreground = pty.file().try_clone().ok().map(|master| (master, shell_pid));
-        let pid = rustix::process::Pid::from_raw(shell_pid).ok_or("the shell has no pid")?;
-        let child = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()).map_err(|e| e.to_string())?;
+        let child = romacs_keeper::spawn::Pidfd::open(shell_pid).map_err(|e| e.to_string())?;
         let mut event_loop = EventLoop::new(term.clone(), listener, pty, true, false).map_err(|e| e.to_string())?;
         let sideband = sideband::Shared::default();
         event_loop.set_tap(Box::new(Tap::new(token, sideband.clone())));
@@ -333,7 +356,7 @@ impl Terminal {
     }
 
     /// Whether the shell is in the foreground, and the foreground process
-    /// with its `/proc` directory (else the shell's).
+    /// with its working directory (else the shell's).
     fn probe(&self) -> (bool, Option<(i32, String)>) {
         let Some((master, shell_pid)) = self.foreground.as_ref().filter(|_| self.running) else { return (false, None) };
         let fg_pid = rustix::termios::tcgetpgrp(master).ok().map(|g| g.as_raw_nonzero().get());
@@ -380,11 +403,15 @@ impl Terminal {
     }
 
     fn shutdown(&mut self) {
-        use rustix::process::{Signal, pidfd_send_signal};
+        use romacs_keeper::spawn::signal;
         let Some(child) = self.child.take() else { return };
-        let _ = pidfd_send_signal(&child, Signal::HUP);
+        // The event loop's thread reaps the shell. On Linux the pidfd names
+        // it for good; on macOS a signal goes by pid once its queue says it
+        // has not exited, so one sent just as the shell exits and is
+        // reaped could reach a process given its pid in between.
+        let _ = signal(&child, None, libc::SIGHUP);
         if self.finished.recv_timeout(Duration::from_secs(1)).is_err() {
-            let _ = pidfd_send_signal(&child, Signal::KILL);
+            let _ = signal(&child, None, libc::SIGKILL);
             let _ = self.channel.send(Msg::Shutdown);
             let _ = self.finished.recv_timeout(Duration::from_millis(500));
         }

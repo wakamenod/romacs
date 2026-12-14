@@ -13,7 +13,6 @@
 #[path = "support/gnu_batch.rs"]
 mod gnu_batch;
 use romacs_vm::Vm;
-use std::os::fd::OwnedFd;
 use std::path::Path;
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
@@ -145,7 +144,8 @@ fn processes_match_pinned_gnu() {
 /// A loopback listener with a full accept queue: a further connection's SYN
 /// is dropped, so it stays in progress. Returns the listener, the queued
 /// connections and the port.
-fn saturated_listener() -> (OwnedFd, Vec<std::net::TcpStream>, u16) {
+#[cfg(target_os = "linux")]
+fn saturated_listener() -> (std::os::fd::OwnedFd, Vec<std::net::TcpStream>, u16) {
     use rustix::net::{AddressFamily, SocketFlags, SocketType};
     let listener = rustix::net::socket_with(AddressFamily::INET, SocketType::STREAM, SocketFlags::CLOEXEC, None).unwrap();
     rustix::net::bind(&listener, &std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -169,6 +169,8 @@ fn saturated_listener() -> (OwnedFd, Vec<std::net::TcpStream>, u16) {
 
 // GNU's :nowait connect is nonblocking: it returns in `connect' status even
 // when the peer never answers, and stays there while the wait polls it.
+// Linux's: macOS's accept queue never fills, so the connect never waits.
+#[cfg(target_os = "linux")]
 #[test]
 fn nowait_connect_does_not_block_like_gnu() {
     let base = scratch("nowait");
@@ -410,15 +412,19 @@ fn dropped_vm_children_are_reaped() {
     drop(vm);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     for pid in pids {
-        let entry = format!("/proc/{pid}");
-        while Path::new(&entry).exists() {
-            assert!(std::time::Instant::now() < deadline, "child {pid} was not reaped: {}",
-                    std::fs::read_to_string(format!("{entry}/stat")).unwrap_or_default());
+        while present(pid) {
+            assert!(std::time::Instant::now() < deadline, "child {pid} was not reaped");
             std::thread::yield_now();
         }
     }
 }
 
+/// Whether PID is still a process, a zombie included: kill(2)'s signal 0.
+fn present(pid: u32) -> bool {
+    rustix::process::Pid::from_raw(pid.try_into().unwrap()).is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+}
+
+#[cfg(target_os = "linux")]
 fn reaper_threads() -> usize {
     std::fs::read_dir("/proc/self/task").unwrap().flatten()
         .filter(|task| std::fs::read_to_string(task.path().join("comm")).is_ok_and(|comm| comm == "romacs-reaper\n"))
@@ -427,12 +433,15 @@ fn reaper_threads() -> usize {
 
 // Children that outlive their VM's hangup share the host's one reaper
 // thread, however many there are, and are each reaped once they exit.
+// Linux's: it counts the reaper threads in /proc/self/task.
+#[cfg(target_os = "linux")]
 #[test]
 fn dropped_vm_children_share_one_reaper() {
     let base = scratch("reaper");
     std::fs::create_dir_all(&base).unwrap();
     let fifo = base.join("release");
-    rustix::fs::mknodat(rustix::fs::CWD, &fifo, rustix::fs::FileType::Fifo, rustix::fs::Mode::from_raw_mode(0o600), 0).unwrap();
+    // mkfifo(1): macOS's rustix has no mknodat.
+    assert!(std::process::Command::new("mkfifo").args(["-m", "600"]).arg(&fifo).status().unwrap().success());
     // Held open for writing, so each child's open of the FIFO returns.
     let release = std::fs::OpenOptions::new().read(true).write(true).open(&fifo).unwrap();
     let mut vm = gnu_lisp(&[]);
@@ -456,10 +465,9 @@ fn dropped_vm_children_share_one_reaper() {
     (&release).write_all(&b"\n".repeat(pids.len())).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     for pid in &pids {
-        let entry = format!("/proc/{pid}");
-        while Path::new(&entry).exists() {
+        while present(*pid) {
             assert!(std::time::Instant::now() < deadline, "child {pid} was not reaped: {}",
-                    std::fs::read_to_string(format!("{entry}/stat")).unwrap_or_default());
+                    std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default());
             std::thread::yield_now();
         }
     }
@@ -492,6 +500,7 @@ fn default_filter_output_spends_a_dispatch() {
     assert_eq!(spent("nil"), r#"(4 "abc")"#);
 }
 
+#[cfg(target_os = "linux")] // Linux's: it waits on a worker VM, which macOS lacks.
 #[test]
 fn a_quit_held_by_a_timer_ends_the_wait() {
     use std::time::{Duration, Instant};

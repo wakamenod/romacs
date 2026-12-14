@@ -15,7 +15,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use romacs_record::{Error, Handle, HandleAllocator, Reader, Writer};
 
 use crate::proto::{count, Row};
-use crate::spawn::Status;
+use crate::spawn::{Pidfd, Status};
 
 pub const TABLE_MAGIC: &[u8; 8] = b"ROMACSKT";
 pub const TABLE_VERSION: u16 = 1;
@@ -23,7 +23,7 @@ pub const TABLE_VERSION: u16 = 1;
 /// A child the keeper is the parent of.
 pub struct Child {
     pub pid: i32,
-    pub pidfd: OwnedFd,
+    pub pidfd: Pidfd,
     pub status: Status,
     /// Whether it leads a session, so signals may go to its group.
     pub leader: bool,
@@ -51,7 +51,7 @@ pub struct Entry {
 pub struct Attachment {
     pub pid: i32,
     /// `None` once the process has exited.
-    pub pidfd: Option<OwnedFd>,
+    pub pidfd: Option<Pidfd>,
     /// How many handles name it as owner.
     pub owned: usize,
 }
@@ -134,7 +134,7 @@ impl Table {
             .u64(self.last_attachment).u64(self.idle_ms).i64(number(self.listener.as_ref())).bytes(&self.socket_path).i64(number(self.lock.as_ref()))
             .u32(count(self.attachments.len()));
         for (id, a) in &self.attachments {
-            w = w.bytes(&Writer::default().u64(*id).u32(a.pid.cast_unsigned()).i64(number(a.pidfd.as_ref())).finish());
+            w = w.bytes(&Writer::default().u64(*id).u32(a.pid.cast_unsigned()).i64(number(a.pidfd.as_ref().map(Pidfd::descriptor))).finish());
         }
         w = w.u32(count(self.handles.len()));
         for (handle, entry) in &self.handles {
@@ -143,7 +143,7 @@ impl Table {
             for slot in &entry.slots { e = e.i64(number(slot.as_ref())); }
             e = match &entry.child {
                 None => e.u8(0),
-                Some(c) => c.status.write(e.u8(1).u32(c.pid.cast_unsigned()).i64(number(Some(&c.pidfd)))).u8(u8::from(c.leader)).u8(u8::from(c.unreported)),
+                Some(c) => c.status.write(e.u8(1).u32(c.pid.cast_unsigned()).i64(number(Some(c.pidfd.descriptor())))).u8(u8::from(c.leader)).u8(u8::from(c.unreported)),
             };
             // What a later version adds goes here, after all a version-1 reader takes.
             if extra { e = e.u64(0x6e65_7874); }
@@ -208,7 +208,7 @@ impl Table {
         for _ in 0..r.u32()? {
             let mut a = Reader(r.bytes()?);
             let (id, pid) = (a.u64()?, a.u32()?.cast_signed());
-            table.attachments.insert(id, Attachment { pid, pidfd: fd(a.i64()?), owned: 0 });
+            table.attachments.insert(id, Attachment { pid, pidfd: fd(a.i64()?).map(|fd| Pidfd::adopt(pid, fd)), owned: 0 });
         }
         for _ in 0..r.u32()? {
             let mut e = Reader(r.bytes()?);
@@ -223,7 +223,7 @@ impl Table {
                 let (status, leader, unreported) = (Status::read(&mut e)?, e.u8()? != 0, e.u8()? != 0);
                 // A reaped child's pid may name another process by now.
                 if !status.ended() { table.pids.insert(pid, handle); }
-                entry.child = pidfd.map(|pidfd| Child { pid, pidfd, status, leader, unreported });
+                entry.child = pidfd.map(|pidfd| Child { pid, pidfd: Pidfd::adopt(pid, pidfd), status, leader, unreported });
             }
             if let Some(a) = table.attachments.get_mut(&entry.owner) { a.owned += 1; }
             table.handles.insert(handle, entry);

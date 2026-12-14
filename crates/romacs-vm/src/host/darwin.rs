@@ -1,0 +1,127 @@
+//! macOS's own calls that no crate in Cargo.lock wraps: a spawn's file
+//! action that keeps a descriptor at its number ([`spawn_keeps`]), and a
+//! thread's CPU time, read from any thread through the thread's Mach port
+//! (`thread_info`), which rustix lacks. The reader holds a send right of its own on the port: a port
+//! name borrowed from the C library could, once the thread exits, be given
+//! to another port, and `thread_info` would then read or wait on that one.
+//! A held right keeps the name the thread's own: once the thread is gone it
+//! is a dead name, which `thread_info` refuses.
+use std::io;
+use std::sync::{Mutex, PoisonError};
+
+// UNSAFE(no crate in Cargo.lock wraps Mach ports, the libc crate deprecates its mach_thread_self and lacks addinherit_np)
+// SAFETY: these are the system's own declarations (mach/mach_init.h,
+// mach/mach_port.h, spawn.h): the task's port, set before main and never
+// changed; mach_thread_self, which returns a new send right on the calling
+// thread's port; mach_port_deallocate, which gives a right back, taking
+// the task's port and the name; and the inherit file action, taking a
+// file-actions object and a descriptor.
+unsafe extern "C" {
+    static mach_task_self_: libc::mach_port_t;
+    fn mach_thread_self() -> libc::mach_port_t;
+    fn mach_port_deallocate(task: libc::mach_port_t, name: libc::mach_port_t) -> libc::kern_return_t;
+    fn posix_spawn_file_actions_addinherit_np(actions: *mut libc::posix_spawn_file_actions_t, fd: libc::c_int) -> libc::c_int;
+}
+
+/// The file action that gives a child spawned under
+/// `POSIX_SPAWN_CLOEXEC_DEFAULT` the descriptor FD as TARGET: dup2, or for
+/// a descriptor already at TARGET the inherit action, as macOS's dup2 onto
+/// itself leaves its close-on-exec flag set.
+///
+/// # Safety
+/// ACTIONS is an initialized file-actions object.
+// UNSAFE(it adds to a file-actions object by raw pointer, as posix_spawn's calls take it)
+pub(super) unsafe fn spawn_keeps(actions: *mut libc::posix_spawn_file_actions_t, fd: libc::c_int, target: libc::c_int) -> libc::c_int {
+    // UNSAFE(no crate in Cargo.lock wraps posix_spawn's file actions)
+    // SAFETY: the caller's ACTIONS is initialized; FD and TARGET are integers.
+    unsafe {
+        if fd == target { posix_spawn_file_actions_addinherit_np(actions, fd) } else { libc::posix_spawn_file_actions_adddup2(actions, fd, target) }
+    }
+}
+
+/// The CPU-time clock of the thread that made it, readable from any thread
+/// while held: a send right on the thread's Mach port, given back on drop.
+pub(super) struct ThreadCpuClock(libc::mach_port_t);
+
+impl ThreadCpuClock {
+    /// The calling thread's clock: a send right of the caller's own on its
+    /// port (`mach_thread_self`).
+    #[expect(clippy::unnecessary_wraps, reason = "Linux's twin asks the C library for the clock id, which can fail")]
+    pub(super) fn of_this_thread() -> io::Result<Self> {
+        // UNSAFE(no crate in Cargo.lock wraps Mach ports)
+        // SAFETY: mach_thread_self takes nothing; the right it returns is
+        // this value's, given back once on drop.
+        Ok(Self(unsafe { mach_thread_self() }))
+    }
+
+    /// Seconds and nanoseconds of user and system time; None once the
+    /// thread is gone.
+    pub(super) fn now(&self) -> Option<(i64, i64)> {
+        let info = self.basic_info()?;
+        let micros = [info.user_time, info.system_time].iter().map(|t| i64::from(t.seconds) * 1_000_000 + i64::from(t.microseconds)).sum::<i64>();
+        Some((micros / 1_000_000, micros % 1_000_000 * 1000))
+    }
+
+    /// Whether the thread is running: on a CPU or waiting for one
+    /// (`TH_STATE_RUNNING`); None once it is gone.
+    pub(super) fn running(&self) -> Option<bool> {
+        self.basic_info().map(|info| info.run_state == libc::TH_STATE_RUNNING)
+    }
+
+    /// thread_info's basic record of the thread; None once it is gone.
+    fn basic_info(&self) -> Option<libc::thread_basic_info> {
+        let mut info = std::mem::MaybeUninit::<libc::thread_basic_info>::zeroed();
+        let mut count = libc::THREAD_BASIC_INFO_COUNT;
+        // UNSAFE(rustix has no Mach calls: thread_info is the kernel's Mach interface)
+        // SAFETY: the port is a send right this value holds, so its name is
+        // the thread's or a dead name, never another port's. INFO is a
+        // zeroed thread_basic_info of COUNT words, which thread_info fills
+        // when it returns KERN_SUCCESS.
+        unsafe {
+            (libc::thread_info(self.0, libc::THREAD_BASIC_INFO as libc::thread_flavor_t, info.as_mut_ptr().cast(), &raw mut count) == libc::KERN_SUCCESS)
+                .then(|| info.assume_init())
+        }
+    }
+}
+
+impl Drop for ThreadCpuClock {
+    // HOST(escape): gives back the send right on a thread's port this value held: no inverse (the closing rule)
+    fn drop(&mut self) {
+        // UNSAFE(no crate in Cargo.lock wraps Mach ports)
+        // SAFETY: the right is this value's own, given back exactly once;
+        // the task's port is only read.
+        unsafe { mach_port_deallocate(mach_task_self_, self.0) };
+    }
+}
+
+/// A thread's clock kept for reading from another thread: the right is
+/// held until replaced, so a read never meets a name given back.
+pub(super) struct WatchedClock(
+    // CELL(Plain)
+    Mutex<Option<ThreadCpuClock>>,
+);
+
+impl WatchedClock {
+    pub(super) const fn new() -> Self { Self(Mutex::new(None)) }
+
+    /// Keep CLOCK, giving back the one kept before.
+    pub(super) fn keep(&self, clock: Option<ThreadCpuClock>) {
+        let old = std::mem::replace(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner), clock);
+        drop(old);
+    }
+
+    /// The kept clock's reading; None when none is kept or its thread is gone.
+    pub(super) fn now(&self) -> Option<(i64, i64)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).as_ref()?.now()
+    }
+}
+
+/// The calling thread's id: its Mach port's name, unique among the
+/// process's live threads, as a kernel thread id is, and like one free for
+/// reuse once the thread exits. Only a number: no Mach call is made on it.
+pub(super) fn thread_id() -> i32 {
+    // UNSAFE(rustix has no Mach thread ports: pthread_mach_thread_np is the C library's)
+    // SAFETY: pthread_self is the calling thread; the name is only read.
+    let port = unsafe { libc::pthread_mach_thread_np(libc::pthread_self()) };
+    i32::try_from(port).unwrap_or(i32::MAX)
+}

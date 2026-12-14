@@ -772,6 +772,7 @@ fn a_quit_in_call_process_leaves_no_child_running() {
 
 /// The process group of /proc's PID: the third field after its name's
 /// closing parenthesis.
+#[cfg(target_os = "linux")]
 fn process_group(pid: &str) -> i32 {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
     let after = &stat[stat.rfind(')').expect("a stat names its process") + 1..];
@@ -781,6 +782,8 @@ fn process_group(pid: &str) -> i32 {
 /// call-process's child leads a session, so a group of its own: the quit's
 /// SIGINT goes to that group alone. A process in this one's group, as a
 /// sibling Romacs started, lives on through the quit.
+// Linux's: it reads the processes' groups from /proc.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_quit_in_call_process_signals_only_the_child_s_group() {
     let dir = std::env::temp_dir().join(format!("quit-call-process-group-{}", std::process::id()));
@@ -968,10 +971,12 @@ fn a_kernel_s_or_the_loader_s_quit_reaches_lisp_as_quit() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("long.el");
     std::fs::write(&file, format!("(setq long '({}))\n", (0..400_000).map(|i| i.to_string()).collect::<Vec<_>>().join(" "))).unwrap();
-    for form in ["(progn (setq big (make-list 2000000 1)) (condition-case nil (while t (append big nil)) (quit 'q)))".to_string(),
-                 "(progn (setq big (make-list 3000000 1)) (condition-case nil (while t (apply #'max big)) (quit 'q)))".to_string(),
-                 format!("(condition-case nil (while t (load {:?} nil t t)) (quit 'q))", file.display().to_string())] {
+    // Each list is made before the press can come, outside the handler.
+    for (setup, form) in [("(setq big (make-list 2000000 1))", "(condition-case nil (while t (append big nil)) (quit 'q))".to_string()),
+                          ("(setq big (make-list 3000000 1))", "(condition-case nil (while t (apply #'max big)) (quit 'q))".to_string()),
+                          ("nil", format!("(condition-case nil (while t (load {:?} nil t t)) (quit 'q))", file.display().to_string()))] {
         let (mut vm, signal) = busy_vm();
+        vm.eval_source_raw(setup).unwrap();
         let presser = { let signal = signal.clone(); std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(300)); signal.interrupt() }) };
         let outcome = vm.eval_source_raw(&form).map(|v| vm.display(v).unwrap());
         assert!(presser.join().unwrap(), "a busy evaluator takes the press");
@@ -1009,6 +1014,8 @@ fn call_process_s_stop_without_a_pidfd_hears_the_second_press() {
 /// the deadline to the reaper of deleted children, with no status made up
 /// for it (`ChildEnd::HandedOff` carries none). The reaper then owns it
 /// alone, and reports its death by no longer owning it once it is reaped.
+// Linux's: it reads whether the child exists from /proc.
+#[cfg(target_os = "linux")]
 #[test]
 fn call_process_s_reap_hands_a_live_child_on_at_its_deadline() {
     use std::os::unix::process::CommandExt;

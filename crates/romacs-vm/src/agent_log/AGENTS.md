@@ -2,7 +2,7 @@
 
 Agent harnesses' own logs read as a chat's transcript, a page at a time:
 the end first, the rest as the chat asks. Pure Rust, no evaluator; it only
-reads files. Claude Code's project transcript is the one harness so far.
+reads files, and asks the system whether an agent host's process runs. Claude Code's project transcript is the one harness so far.
 
 ## Boundary
 

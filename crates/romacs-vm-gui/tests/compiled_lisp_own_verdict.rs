@@ -5,6 +5,8 @@
 //! artifact of FILE the explicit compile then finds held, its diagnostic
 //! left in the store's compile log. Run as an install's compile stage runs it:
 //! a private HOME, an empty store, no `--world-store`.
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#![cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

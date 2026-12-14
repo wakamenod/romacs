@@ -496,6 +496,13 @@ impl Stall {
         let cpu = romacs_vm::host::stall_sample_cpu();
         let glance = busy::glance(ran / 1_000_000);
         if SINCE.load(Ordering::Relaxed) != since { return; }
+        self.take(glance, cpu);
+    }
+
+    /// Keep GLANCE, taken when the evaluator's CPU time was CPU: a sample
+    /// at once, else an inspection asked for its Lisp stack, unless one is
+    /// asked already.
+    fn take(&mut self, glance: busy::Glance, cpu: Option<Duration>) {
         match glance {
             busy::Glance::Now(frames, info) => {
                 self.commit(frames, info, cpu);
@@ -1066,9 +1073,11 @@ mod tests {
         let _guard = lock_tests();
         let base = Duration::from_millis(100);
         let mut stall = Stall { since: 1_000, cpu_last: Some(base), ..Stall::default() };
-        SINCE.store(1_000, Ordering::Relaxed);
-        stall.sample(500_000_000);
-        SINCE.store(0, Ordering::Relaxed);
+        // The evaluator runs Lisp, so an inspection is asked. The glance is
+        // given: one read off this process would see the primitives other
+        // tests run (`stall_sample::current_native`).
+        stall.take(busy::Glance::Ask("lisp"), Some(Duration::from_millis(300)));
+        assert!(stall.asked.is_some());
         assert!(stall.samples.is_empty());
         assert_eq!(stall.cpu_last, Some(base), "uncommitted tick must not advance cpu_last");
         stall.commit(vec!["fn".into()], serde_json::json!({"at_ms": 500, "in": "lisp"}), Some(Duration::from_millis(350)));

@@ -125,6 +125,7 @@ fn a_line_longer_than_a_budget_ends() {
 }
 
 /// Instructions FORM retires over TEXT.
+#[cfg(target_os = "linux")]
 fn cost(text: &str, form: &str) -> f64 {
     let out = run(text, &format!("(let ((a (romacs-instructions))) {form} (and a (- (romacs-instructions) a)))"));
     out.parse().unwrap_or_else(|_| panic!("no instruction counter (romacs-instructions gave {out})"))
@@ -132,6 +133,8 @@ fn cost(text: &str, form: &str) -> f64 {
 
 /// Keep and flush over a line of N matching characters, first, in the
 /// middle and last, cost about N: no match scans the line again.
+// Linux's: it counts instructions, which macOS gives no thread (`romacs-instructions` is nil there).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_line_full_of_matches_costs_its_length() {
     for (name, before, after) in [("only", "", ""), ("only, ended", "", "\n"), ("first", "", "\nb\nb\n"),
@@ -147,6 +150,8 @@ fn a_line_full_of_matches_costs_its_length() {
 /// Short matching lines before a long one: the window that reaches into
 /// the long line is found once, not for each of them, so the long line
 /// adds about its own length.
+// Linux's: it counts instructions, which macOS gives no thread (`romacs-instructions` is nil there).
+#[cfg(target_os = "linux")]
 #[test]
 fn short_lines_before_a_long_one_do_not_scan_it() {
     for form in ["(romacs--line-events \"a\" 'keep 1 1 (point-max))", "(romacs--line-events \"a\" 'flush 1 nil (point-max))"] {

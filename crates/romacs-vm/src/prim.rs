@@ -2262,7 +2262,7 @@ mod leaf {
     mod gnutls;
     pub(crate) use process::{CallOutput, CallSpec, Select, Target, strerror};
     pub(crate) use call_process_wait::call_process;
-    #[cfg(test)]
+    #[cfg(test)] #[cfg_attr(target_os = "macos", expect(unused_imports, reason = "the tests that reap a child are Linux's"))]
     pub(crate) use call_process_wait::{ChildEnd, call_process_reap, call_process_stop, wait_child};
     mod random;
     mod labeled_restrictions;

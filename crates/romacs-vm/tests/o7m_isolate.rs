@@ -2,6 +2,10 @@
 //! The proxy forwards the worker's hello as it is (it names the build,
 //! which the launcher's worker shares), then replaces the frozen payload in
 //! a selected local test frame.
+
+// Linux's: worker VMs need `SOCK_SEQPACKET` and pidfds, and refuse to start elsewhere (src/host/isolate.rs).
+#![cfg(target_os = "linux")]
+
 #[path = "support/own_test.rs"]
 mod own_test;
 

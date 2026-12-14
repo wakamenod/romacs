@@ -58,6 +58,7 @@ impl Fixture {
         std::fs::create_dir(&probe).unwrap();
         Self(probe)
     }
+    #[cfg(target_os = "linux")]
     fn call(&self, vm: &mut Vm, suffix: &str) -> String {
         eval(
             vm,
@@ -77,6 +78,8 @@ impl Drop for Fixture {
 /// `auto-coding-alist-lookup', which asks about it: the encoded name answers
 /// as its multibyte spelling; bytes that are not UTF-8 are raw-byte
 /// characters of the name (DECODE_FILE).
+// Linux's: its temporary directory does not fold case; macOS's default volume does (`filename_case_asks_the_filesystem`).
+#[cfg(target_os = "linux")]
 #[test]
 fn filename_case_encoded_unibyte_name() {
     let fixture = Fixture::new();
@@ -95,6 +98,9 @@ fn filename_case_encoded_unibyte_name() {
         "nil"
     );
 }
+
+// Linux's: its temporary directory does not fold case; macOS's default volume does (`filename_case_asks_the_filesystem`).
+#[cfg(target_os = "linux")]
 #[test]
 fn filename_case_file_directory_missing_and_type_contract() {
     let fixture = Fixture::new();
@@ -139,6 +145,9 @@ fn filename_case_file_directory_missing_and_type_contract() {
         "(wrong-type-argument stringp 2)"
     );
 }
+
+// Linux's: its temporary directory does not fold case; macOS's default volume does (`filename_case_asks_the_filesystem`).
+#[cfg(target_os = "linux")]
 #[test]
 // An empty directory, or one whose names have no case, answers as any other.
 fn filename_case_caseless_directory_answers_as_any_other() {
@@ -150,6 +159,9 @@ fn filename_case_caseless_directory_answers_as_any_other() {
     std::fs::write(fixture.0.join("123"), b"unchanged").unwrap();
     assert_eq!(fixture.call(&mut vm, "123"), "nil", "NO_CASEABLE_ENTRY");
 }
+
+// Linux's: its temporary directory does not fold case; macOS's default volume does (`filename_case_asks_the_filesystem`).
+#[cfg(target_os = "linux")]
 #[test]
 fn filename_case_real_alternate_hardlink_is_not_case_folding() {
     let fixture = Fixture::new();
@@ -166,6 +178,9 @@ fn filename_case_real_alternate_hardlink_is_not_case_folding() {
         "DISTINCT_CASE_NAMES_PROVE_SENSITIVITY"
     );
 }
+
+// Linux's: its temporary directory does not fold case; macOS's default volume does (`filename_case_asks_the_filesystem`).
+#[cfg(target_os = "linux")]
 #[cfg(unix)]
 #[test]
 fn filename_case_special_file_answers_as_gnu() {
@@ -215,6 +230,7 @@ fn filename_case_matches_gnu_beside_a_huge_directory() {
 /// test runs itself again. A `+F' directory, its files and its missing
 /// names fold case; a plain directory beside it and the mount's root do
 /// not. Pinned GNU assumes nil for all of them (VM2-SAVE-CASE).
+#[cfg(target_os = "linux")]
 #[test]
 fn filename_case_measures_a_real_casefold_directory() {
     const NAME: &str = "filename_case_measures_a_real_casefold_directory";
@@ -252,6 +268,21 @@ fn filename_case_measures_a_real_casefold_directory() {
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "(nil nil nil nil nil nil)", "GNU_ASSUMES_NIL");
     let mut vm = Vm::new();
     assert_eq!(eval(&mut vm, &source), "(t t t nil nil nil)", "CASEFOLD_MEASURED");
+}
+/// macOS asks the filesystem (pathconf `_PC_CASE_SENSITIVE`): what
+/// `file-name-case-insensitive-p' answers of a directory, a file in it and
+/// a missing name there is what the filesystem does with a name in another
+/// case.
+#[cfg(target_os = "macos")]
+#[test]
+fn filename_case_asks_the_filesystem() {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.0.join("Abc"), b"").unwrap();
+    let folds = fixture.0.join("ABC").exists();
+    let names = [fixture.0.clone(), fixture.0.join("Abc"), fixture.0.join("missing/nested")];
+    let calls: Vec<String> = names.iter().map(|name| format!("(file-name-case-insensitive-p {})", serde_json::to_string(name).unwrap())).collect();
+    let answer = if folds { "t" } else { "nil" };
+    assert_eq!(eval(&mut Vm::new(), &format!("(list {})", calls.join(" "))), format!("({answer} {answer} {answer})"));
 }
 #[test]
 fn filename_case_handler_gets_expanded_name() {

@@ -17,7 +17,9 @@
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-/// The installed executable, its batch world prepared.
+/// The installed executable, its batch world prepared where world images
+/// can be made (`romacs_vm::world::arena::images_possible`); elsewhere its
+/// sessions boot from source, as an installation with no world does.
 pub fn romacs() -> &'static str {
     static INSTALLED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     INSTALLED.get_or_init(|| install().into_os_string().into_string().unwrap())
@@ -26,6 +28,9 @@ pub fn romacs() -> &'static str {
 fn install() -> PathBuf {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("installed");
     let exe = lay_out(&root);
+    if !romacs_vm::world::arena::images_possible() {
+        return exe;
+    }
     let home = root.join("home");
     let output = std::process::Command::new(&exe)
         .arg("--world-store").arg(exe.with_file_name("romacs-vm-gui.worlds")).args(["--world-build", "--batch"])
