@@ -1277,7 +1277,7 @@ A worker whose hello has not arrived does not catch signals yet and runs
 no job: it gets the frame alone."
   (romacs--isolate-post (romacs--isolate-id isolate) 'interrupt generation nil)
   (when (aref isolate 9)
-    (romacs--isolate-signal (romacs--isolate-id isolate) 10))
+    (romacs--isolate-signal (romacs--isolate-id isolate) 'SIGUSR1))
   (unless queued
     (aset isolate 7 (cons generation (+ (float-time) isolate-interrupt-timeout)))
     (romacs--isolate-wake-at (cdr (aref isolate 7)))))

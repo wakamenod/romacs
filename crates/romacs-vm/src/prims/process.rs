@@ -7,6 +7,15 @@ use crate::quit::WaitRecord;
 use crate::prim::{CallOutput, CallSpec};
 use crate::subprocess::Slot;
 
+/// SIGCODE as `signal-process` takes it: a number, or a signal's name
+/// (`SIGUSR1', `usr1'), whose number is the system's.
+pub(crate) fn signal_code(cx: &mut Leaf<'_>, sigcode: Value) -> std::result::Result<i32, Fault> {
+    if let Some(n) = sigcode.integer_value() { return Ok(n as i32); }
+    if cx.kind(sigcode) != Kind::Symbol { return Err(Fault::Wrong("symbolp", sigcode)); }
+    let name = cx.symbol_name(sigcode)?;
+    crate::subprocess::signal_number(&name).ok_or_else(|| Fault::Error(format!("Undefined signal name {name}")))
+}
+
 fn check_process(cx: &Leaf<'_>, v: Value) -> std::result::Result<(), Fault> {
     cx.process(v).map(|_| ())
 }
@@ -344,11 +353,7 @@ fn internal_default_signal_process(cx, process: Value, sigcode: Value; optional 
         }
         pid
     };
-    let signo = if let Some(n) = sigcode.integer_value() { n as i32 } else {
-        if cx.kind(sigcode) != Kind::Symbol { return Err(Fault::Wrong("symbolp", sigcode)); }
-        let name = cx.symbol_name(sigcode)?;
-        crate::subprocess::signal_number(&name).ok_or_else(|| Fault::Error(format!("Undefined signal name {name}")))?
-    };
+    let signo = signal_code(cx, sigcode)?;
     let result = if crate::host::kill(pid as i32, signo).is_ok() { 0 } else { -1 };
     Value::integer(result).map_err(Fault::Error)
 }}

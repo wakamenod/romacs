@@ -29,3 +29,11 @@ fn inotify_close(cx) {
     cx.inotify_close();
     Ok(Value::NIL)
 }}
+
+// (romacs--inotify-available-p): whether this system has inotify, so
+// inotify.el provides the feature filenotify.el looks for.
+defsubr! { name = "romacs--inotify-available-p", gnu = "romacs:inotify", effect = Pure,
+#[expect(clippy::unnecessary_wraps, reason = "a leaf primitive's body returns Out; asking whether the system has inotify cannot fail")]
+fn inotify_available_p(_cx) {
+    Ok(if crate::host::inotify_possible() { Value::TRUE } else { Value::NIL })
+}}

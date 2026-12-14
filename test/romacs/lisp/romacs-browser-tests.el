@@ -15,6 +15,7 @@
 (require 'ert)
 (require 'seq)
 (require 'cl-lib)
+(require 'romacs-test-cef (expand-file-name "romacs-test-cef" (file-name-directory (or load-file-name buffer-file-name))))
 (require 'romacs-browser)
 
 (declare-function romacs-browser-status "prims/browser.rs" ())
@@ -69,10 +70,7 @@
 
 (defun romacs-browser-tests--fake-cef (dir &rest marks)
   "Make DIR look like a CEF runtime, with the stand-in's MARKS in it."
-  (make-directory dir t)
-  (dolist (file (append '("libcef.so" "icudtl.dat") marks))
-    (write-region "" nil (expand-file-name file dir) nil 'silent))
-  dir)
+  (apply #'romacs-test-cef-runtime dir marks))
 
 (defun romacs-browser-tests--page (dir name title)
   "Write the page NAME in DIR, titled TITLE; its file:// URL."
@@ -308,8 +306,11 @@ carry it whole."
 keeps it."
   (romacs-browser-tests--with 'stub
     (let* ((romacs-browser-cef-path (list (expand-file-name "not-cef" dir)))
-           (expected (format "The browser could not start.\nNo CEF runtime (libcef.so beside icudtl.dat) in %s.\n\
-Install your distribution's cef package (Arch: pacman -S cef), or add its directory to `romacs-browser-cef-path'."
+           (expected (format (if (eq system-type 'darwin)
+                                 "The browser could not start.\nNo CEF runtime (Chromium Embedded Framework.framework) in %s.\n\
+Unpack a CEF binary distribution for macOS, and add its directory to `romacs-browser-cef-path'."
+                               "The browser could not start.\nNo CEF runtime (libcef.so beside icudtl.dat) in %s.\n\
+Install your distribution's cef package (Arch: pacman -S cef), or add its directory to `romacs-browser-cef-path'.")
                              (expand-file-name "not-cef" dir)))
            (page (romacs-browser-open-page "about:blank")))
       (should (equal (romacs-browser-tests--start-failure page) expected))
@@ -442,9 +443,12 @@ old helper's end never marks it dead."
 background."
   (romacs-browser-tests--with 'stub
     (let* ((profiles (expand-file-name "romacs/browser/profiles" (or (getenv "XDG_RUNTIME_DIR") temporary-file-directory)))
-           ;; This session's only: another's may be ending beside it.
+           ;; This helper's only: another session's, or an earlier test's
+           ;; helper's, may be ending beside it.
            (mine (format "\\`romacs-browser-%d-" (emacs-pid)))
-           (count (lambda () (length (and (file-directory-p profiles) (directory-files profiles nil mine)))))
+           (list (lambda () (and (file-directory-p profiles) (directory-files profiles nil mine))))
+           (before (funcall list))
+           (count (lambda () (length (cl-set-difference (funcall list) before :test #'equal))))
            (page (romacs-browser-open-page (romacs-browser-tests--page dir "a.html" "A"))))
       (romacs-browser-wait-load page 30)
       (should (= (funcall count) 1))

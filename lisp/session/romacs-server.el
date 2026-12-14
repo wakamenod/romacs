@@ -28,6 +28,7 @@
 (require 'cl-lib)
 (require 'server)
 (require 'romacs-mcp)
+(require 'romacs-service-socket)
 
 (defgroup romacs-server nil
   "Server-first Romacs sessions."
@@ -84,11 +85,51 @@ any more is unlinked at once.")
       (if previous (aset previous 1 next) (setq romacs-server--order next))
       (if next (aset next 0 previous) (setq romacs-server--order-last previous)))))
 
+;;;###autoload
+(defun romacs-server-runtime-directory ()
+  "The directory the native sockets live under: `$XDG_RUNTIME_DIR', else
+romacsUID under `$TMPDIR', else under /tmp, as GNU's `server-socket-dir'
+falls back, its links resolved.  The agents' sockets are under it too
+\(`romacs-agent--runtime-root')."
+  (or (getenv "XDG_RUNTIME_DIR")
+      (expand-file-name (format "romacs%d" (user-uid))
+                        (file-truename (or (getenv "TMPDIR") "/tmp")))))
+
 (defun romacs-server-directory (name)
   "The private directory of server NAME's native socket."
-  (expand-file-name (concat "romacs/" name "/")
-                    (or (getenv "XDG_RUNTIME_DIR")
-                        (format "/tmp/romacs%d" (user-uid)))))
+  (expand-file-name (concat "romacs/" name "/") (romacs-server-runtime-directory)))
+
+(defun romacs-server--make-directory (name)
+  "Make server NAME's directory, this user's alone, and return it
+\(`romacs-server-make-private-directory')."
+  (romacs-server-make-private-directory (romacs-server-directory name)))
+
+(defun romacs-server--levels (directory)
+  "Each directory from the runtime directory down to DIRECTORY, outermost
+first, or nil when DIRECTORY is not under the runtime directory."
+  (let ((base (directory-file-name (romacs-server-runtime-directory)))
+        (dir (directory-file-name (expand-file-name directory)))
+        (levels nil))
+    (while (string-prefix-p (file-name-as-directory base) dir)
+      (push dir levels)
+      (setq dir (directory-file-name (file-name-directory dir))))
+    (and (equal dir base) (cons base levels))))
+
+;;;###autoload
+(defun romacs-server-make-private-directory (directory)
+  "Make DIRECTORY this user's alone, mode 700, and return it.  Under
+`$XDG_RUNTIME_DIR', the system's private directory, it is made with its
+parents.  Under the runtime directory elsewhere (a shared temporary
+directory, where another user may have made one first) each directory
+from the runtime directory down is made, or checked, as this user's own
+with mode 700 (`romacs-service-ensure-private-dir'), and one that is not
+signals an error.  A DIRECTORY under neither is made with its parents."
+  (let ((levels (and (not (getenv "XDG_RUNTIME_DIR")) (romacs-server--levels directory))))
+    (if levels
+        (mapc #'romacs-service-ensure-private-dir levels)
+      (make-directory directory t)
+      (set-file-modes directory #o700))
+    directory))
 
 ;;; Native waiters
 
@@ -414,9 +455,7 @@ beside its build.json), or nil."
 ;;;###autoload
 (defun romacs-server-start (name)
   "Serve this session as NAME: the native socket, and GNU's for emacsclient."
-  (let ((directory (romacs-server-directory name)))
-    (make-directory directory t)
-    (set-file-modes directory #o700)
+  (let ((directory (romacs-server--make-directory name)))
     (setq romacs-server-name name)
     (romacs-mcp-register-method "romacs/frame" #'romacs-server--frame)
     (romacs-mcp-register-method "romacs/eval" #'romacs-server--eval)

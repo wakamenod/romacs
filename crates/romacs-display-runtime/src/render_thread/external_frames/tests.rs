@@ -173,6 +173,7 @@ fn exiting_ends_the_import_thread() {
 
 /// Two top-level windows, frames A and B, neither dirty, each last showing
 /// the surface paired with it.
+#[cfg(target_os = "linux")]
 fn two_frames(app: &mut RenderApp, (a, shown_a): (u64, u32), (b, shown_b): (u64, u32)) {
     use crate::render_thread::frame_windows::{FrameKey, GuiFrameWindowManager};
     let mut windows = GuiFrameWindowManager::new();
@@ -189,6 +190,7 @@ fn two_frames(app: &mut RenderApp, (a, shown_a): (u64, u32), (b, shown_b): (u64,
 }
 
 /// Whether frame KEY was marked to draw again; the mark is cleared.
+#[cfg(target_os = "linux")]
 fn take_dirty(app: &mut RenderApp, key: u64) -> bool {
     let window = app.frame_windows.windows.get_mut(&crate::render_thread::frame_windows::FrameKey::Adopted(key)).expect("the frame");
     std::mem::take(&mut window.render.compositor.dirty)
@@ -198,6 +200,8 @@ fn take_dirty(app: &mut RenderApp, key: u64) -> bool {
 /// into surface 40, shown on frame A only; frame B shows surface 41. Each
 /// pass of the render thread's surface service is one loop wake. A is asked
 /// a frame at the page's rate, B never.
+// The real helper paints through DMA-BUFs: Linux.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_page_painting_asks_frames_only_of_the_window_showing_it() {
     const SPAN: Duration = Duration::from_secs(3);

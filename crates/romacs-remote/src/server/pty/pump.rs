@@ -9,7 +9,7 @@ use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use romacs_keeper::spawn::{self, Status};
+use romacs_keeper::spawn::{self, Pidfd, Status};
 use romacs_remote_proto::msg::RpcError;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
@@ -107,7 +107,7 @@ fn reap(pty: &PersistentPty) {
     pty.wake();
 }
 
-fn wait_for_exit(pidfd: &OwnedFd) -> ExitStatus {
+fn wait_for_exit(pidfd: &Pidfd) -> ExitStatus {
     loop {
         match spawn::wait(pidfd) {
             Some(Status::Exited(code)) => return (Some(code), None),

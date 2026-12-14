@@ -1,13 +1,31 @@
 use super::RenderApp;
 use crate::thread_comm::InputEvent;
 use crate::host_types::FrontendKey;
+#[cfg(any(target_os = "linux", test))]
 use romacs_display_protocol::TransportModifierBit;
 use winit::event::{ElementState, KeyEvent, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
-use winit::keyboard::{ModifiersState, PhysicalKey};
+use winit::keyboard::PhysicalKey;
 use winit::window::WindowId;
 
 impl RenderApp {
+    /// MODS are held now: the modifiers each key and click carries from
+    /// here on.
+    fn handle_modifiers_changed(&mut self, mods: winit::event::Modifiers) {
+        let old_modifiers = self.modifiers;
+        let state = mods.state();
+        self.note_held_modifiers(mods);
+        tracing::debug!(
+            "ModifiersChanged: old=0x{:x} new=0x{:x} shift={} ctrl={} alt={} super={}",
+            old_modifiers,
+            self.modifiers,
+            state.shift_key(),
+            state.control_key(),
+            state.alt_key(),
+            state.meta_key()
+        );
+    }
+
     pub(super) fn send_window_close(&self, frame: u64) {
         let terminal = !self.frame_windows.windows.values().any(|window| {
             window.render.emacs_frame_id != frame
@@ -336,6 +354,9 @@ impl RenderApp {
                     ..
                 } = event;
                 self.send_key_edge(physical_key, state == ElementState::Pressed, repeat);
+                if self.key_is_the_systems(&logical_key) {
+                    return;
+                }
                 if state == ElementState::Pressed
                     && !self.key_repeats.admit(window_id, physical_key, repeat)
                 {
@@ -379,7 +400,10 @@ impl RenderApp {
                         let s = txt.as_str();
                         let ordinary_modifiers = self.modifiers;
                         if let Some(control_key) = Self::translate_control_text(s, &logical_key) {
-                            let modifiers = ordinary_modifiers | TransportModifierBit::Ctrl.mask();
+                            let modifiers = super::input::control_text_modifiers(
+                                ordinary_modifiers,
+                                cfg!(not(target_os = "macos")),
+                            );
                             tracing::debug!(
                                 "KeyboardInput control text path: text={:?} key={:?} mods=0x{:x}",
                                 s,
@@ -438,7 +462,7 @@ impl RenderApp {
                         // substitution is needed here.
                         let key = Self::translate_key_input(&logical_key);
                         if let Some(key) = key {
-                            let key_modifiers = self.modifiers;
+                            let key_modifiers = self.modifiers_for(super::input::key_kind(key));
                             tracing::debug!(
                                 "KeyboardInput translated path: logical_key={:?} physical_key={:?} key={:?} mods=0x{:x} pressed={}",
                                 logical_key,
@@ -501,31 +525,13 @@ impl RenderApp {
                 self.handle_cursor_left(window_id);
             }
 
-            WindowEvent::MouseWheel {
-                device_id,
-                delta,
-                phase,
-            } => {
-                self.handle_mouse_wheel(window_id, device_id, delta, phase);
-            }
+            WindowEvent::MouseWheel { device_id, delta, phase } => self.handle_mouse_wheel(window_id, device_id, delta, phase),
 
             WindowEvent::RedrawRequested => self.draw_window(window_id),
 
-            WindowEvent::ModifiersChanged(mods) => {
-                let old_modifiers = self.modifiers;
-                let state = mods.state();
-                self.modifiers = transport_modifiers(state);
-                tracing::debug!(
-                    "ModifiersChanged: old=0x{:x} new=0x{:x} shift={} ctrl={} alt={} super={}",
-                    old_modifiers,
-                    self.modifiers,
-                    state.shift_key(),
-                    state.control_key(),
-                    state.alt_key(),
-                    state.meta_key()
-                );
-            }
+            WindowEvent::ModifiersChanged(mods) => self.handle_modifiers_changed(mods),
 
+            WindowEvent::Ime(ime_event) if self.route_surface_ime(&ime_event) => {}
             WindowEvent::Ime(ime_event) => match ime_event {
                 // Surrounding-text support is not advertised by our IME policy.
                 winit::event::Ime::DeleteSurrounding { .. } => {}
@@ -641,8 +647,10 @@ impl RenderApp {
 }
 
 /// The transport mask for winit's modifier state: Alt is Emacs Meta and the
-/// logo key (winit's `META`) is Super, either side alike.
-pub(super) fn transport_modifiers(state: ModifiersState) -> u32 {
+/// logo key (winit's `META`) is Super, either side alike. A Mac keyboard's
+/// keys cook by the modifier policy instead (`modifier_sides`).
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn transport_modifiers(state: winit::keyboard::ModifiersState) -> u32 {
     [
         (state.shift_key(), TransportModifierBit::Shift),
         (state.control_key(), TransportModifierBit::Ctrl),

@@ -46,9 +46,18 @@ use crate::{Value, Vm};
 const TABLES: [&str; 4] = ["conses", "closures", "cells", "objects"];
 /// The exit status of a process whose twin disagreed with its collector.
 const DIVERGED: i32 = 97;
-/// How long a collection waits for its twin's report: a bound for a child
-/// stuck on a lock another thread held at the fork, far above any mark.
+/// How long after the fork a collection waits for its twin's report: a
+/// bound for a child stuck on a lock another thread held at the fork, far
+/// above any mark.
 const DEADLINE: Duration = Duration::from_mins(2);
+/// How long after the fork a twin's child may live where nothing ends it
+/// with its parent (macOS, `host::fork_threaded`): past DEADLINE, so a
+/// child its parent still waits for is never ended before it reports. A
+/// child whose parent died lives on until then, holding what the parent
+/// held at the fork: a worker's control socket among it, so the worker
+/// learns of its spawner's end by its parent's pid instead
+/// (`host::end_with_spawner`).
+const LIFETIME: Duration = Duration::from_mins(3);
 
 /// A twin's child on its way: forked as a collection starts. Dropped
 /// unreaped (a key press ended the collection, or the report never came),
@@ -57,6 +66,9 @@ pub(crate) struct Pending {
     child: i32,
     report: std::fs::File,
     reaped: bool,
+    /// Just before the fork: where DEADLINE counts from, as the child's
+    /// LIFETIME does.
+    forked: std::time::Instant,
     /// Each table's entries holding an object at the fork.
     allocated: [Vec<bool>; 4],
     collection: u64,
@@ -99,7 +111,8 @@ pub(crate) fn fork_marks(vm: &mut Vm, roots: &[Value]) -> Option<Pending> {
 /// heap's file (`romacs_allocator::file_heap`).
 fn spawn(vm: &mut Vm, collection: u64, work: impl FnOnce(&mut Vm) -> Result<Vec<u8>, String>) -> Option<Pending> {
     let (read, write) = crate::host::pipe().ok()?;
-    match crate::host::fork_threaded() {
+    let forked = crate::host::monotonic();
+    match crate::host::fork_threaded(LIFETIME) {
         Ok(0) => {
             drop(read);
             child(vm, write, work)
@@ -113,7 +126,7 @@ fn spawn(vm: &mut Vm, collection: u64, work: impl FnOnce(&mut Vm) -> Result<Vec<
             // allocation or a sweep would, and the record would no longer
             // be the fork's.
             let allocated = held(vm);
-            Some(Pending { child, report: read.into(), reaped: false, allocated, collection })
+            Some(Pending { child, report: read.into(), reaped: false, forked, allocated, collection })
         }
         Err(_) => None,
     }
@@ -348,10 +361,11 @@ fn verdict(report: &[u8], allocated: &[Vec<bool>; 4], survived: &[Vec<bool>; 4],
 }
 
 /// PENDING's report, read until its child closes its end, and the child
-/// reaped: the report and the child's wait status. Past DEADLINE there is no
-/// report, and the child is left for `Pending`'s drop to end and reap.
+/// reaped: the report and the child's wait status. Past DEADLINE from the
+/// fork there is no report, and the child is left for `Pending`'s drop to
+/// end and reap.
 fn collect_report(pending: &mut Pending, deadline: Duration) -> Result<(Vec<u8>, i32), String> {
-    let end = crate::host::monotonic() + deadline;
+    let end = pending.forked + deadline;
     let mut report = Vec::new();
     let mut chunk = vec![0u8; 1 << 16];
     loop {
@@ -420,7 +434,8 @@ fn object_kind(vm: &Vm, i: usize) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Agreed, DEADLINE, bound, child_marks, collect_report, encode, held, marks, settle, spawn, verdict};
+    use super::{Agreed, bound, child_marks, encode, marks, verdict};
+    use super::{DEADLINE, collect_report, held, settle, spawn};
     use crate::{Value, Vm};
     use std::sync::Mutex;
     use std::time::Duration;
@@ -626,6 +641,8 @@ mod tests {
     /// child with it: no `Pending` drop runs there to end it. Each wait is
     /// bounded, and each process is watched and signalled through a pidfd, so
     /// a zombie counts as ended and a reused pid is never signalled.
+    // Linux's: on macOS the twin outlives its process until its alarm.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_twin_dies_with_a_process_that_ends_without_unwinding() {
         use std::io::{Read, Write};
@@ -639,7 +656,7 @@ mod tests {
         let mut vm = Vm::new();
         let (pid_read, pid_write) = crate::host::pipe().expect("a pipe");
         let (go_read, go_write) = crate::host::pipe().expect("a pipe");
-        let middle = crate::host::fork_threaded().expect("a fork");
+        let middle = crate::host::fork_threaded(super::LIFETIME).expect("a fork");
         if middle == 0 {
             drop((pid_read, go_write));
             let Some(pending) = spawn(&mut vm, 0, |_| loop { std::hint::spin_loop() }) else { crate::host::exit_at_once(2) };
@@ -657,16 +674,30 @@ mod tests {
         drop(go_write);
         let middle_ended = ready(middle_fd.as_raw_fd());
         if !middle_ended {
-            let _ = crate::host::pidfd_send_signal(middle_fd.as_fd(), libc::SIGKILL, false);
+            let _ = crate::host::pidfd_send_signal(middle_fd.as_fd(), middle, libc::SIGKILL, false);
         }
         let _ = crate::subprocess::wait_blocking(middle);
         let twin_ended = twin_fd.as_ref().is_some_and(|fd| ready(fd.as_raw_fd()));
         if let Some(fd) = &twin_fd && !twin_ended {
-            let _ = crate::host::pidfd_send_signal(fd.as_fd(), libc::SIGKILL, false);
+            let _ = crate::host::pidfd_send_signal(fd.as_fd(), i32::from_le_bytes(pid), libc::SIGKILL, false);
         }
         assert!(twin_fd.is_some(), "the middle process reported its twin");
         assert!(middle_ended, "the middle process ended");
         assert!(twin_ended, "the twin outlived its process");
+    }
+
+    /// On macOS a twin's child that never reports ends at its lifetime by
+    /// SIGALRM, as nothing ends it with its parent there. Alone in a child
+    /// process: for its second the fork holds a copy of every descriptor
+    /// open at it, so another test waiting for a close would wait too.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_child_ends_at_its_lifetime_where_no_parent_death_signal_ends_it() {
+        if !crate::alone_tests::in_child() { return; }
+        let child = crate::host::fork_threaded(Duration::from_secs(1)).expect("a fork");
+        if child == 0 { loop { std::hint::spin_loop() } }
+        let status = crate::subprocess::wait_blocking(child).expect("the child's status");
+        assert_eq!(status & 0x7f, libc::SIGALRM, "wait status {status}");
     }
 
     /// What weak tables cost the bound, counted: a chain of DEPTH key-weak

@@ -262,6 +262,11 @@ fn handshake(
 ) -> Result<(UnixStream, Decoder, u16), String> {
     let (ours, theirs) = UnixStream::pair().map_err(|e| format!("Terminal socket pair failed: {e}"))?;
     channel::send_all(control, b"c", &[theirs.as_fd()]).map_err(|e| format!("Terminal helper control send failed: {e}"))?;
+    // On macOS a socket whose sender closes it while it is in flight can
+    // reach the helper already at end of file (XNU's collection of in-flight
+    // descriptors), so THEIRS stays open until the helper's hello shows it
+    // arrived.
+    #[cfg(target_os = "linux")]
     drop(theirs);
     let mut wire = Vec::new();
     Hello { epoch: 0, pid: std::process::id(), classes: vec![proto::session_class()] }
@@ -280,6 +285,8 @@ fn handshake(
             Err(e) => return Err(format!("Terminal helper handshake read failed: {e}")),
         }
     };
+    #[cfg(target_os = "macos")]
+    drop(theirs);
     let helper = Hello::read(&hello).map_err(|e| format!("Invalid terminal helper hello: {e}"))?;
     let version = romacs_record::hello::agree(&proto::session_class(), &helper.classes)
         .version()
@@ -375,12 +382,19 @@ fn mark_gone(id: u64, shared: &Mutex<Shared>, pending: &PendingSessions) {
     pending.mark(id);
 }
 
+/// This process's umask, for the helper's, from /proc/self/status.
+#[cfg(target_os = "linux")]
 fn umask() -> u32 {
     std::fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|s| s.lines().find_map(|l| l.strip_prefix("Umask:").and_then(|m| u32::from_str_radix(m.trim(), 8).ok())))
         .unwrap_or(0o022)
 }
+
+/// This process's umask, for the helper's: macOS has no /proc, so it is
+/// read as romacs-vm reads it there.
+#[cfg(target_os = "macos")]
+fn umask() -> u32 { romacs_vm::host::umask().unwrap_or(0o022) }
 
 fn reap(child: spawn::Child) {
     std::thread::spawn(move || {

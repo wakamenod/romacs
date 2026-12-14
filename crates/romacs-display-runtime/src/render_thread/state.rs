@@ -107,10 +107,36 @@ pub(super) struct RenderApp {
     pub(super) device_lost: super::device_loss::DeviceLossDetector,
 
     pub(super) modifiers: u32,
+    /// What each Mac modifier key is to Emacs, for each kind of event
+    /// (`ConfigCommand::ModifierPolicy`).
+    #[cfg(target_os = "macos")]
+    pub(super) modifier_policies: romacs_display_protocol::modifier_policy::ModifierPolicies,
+    /// The modifiers held, cooked for a function key and a click.
+    #[cfg(target_os = "macos")]
+    pub(super) kind_masks: super::modifier_sides::KindMasks,
+    /// The modifier keys held, as the last `ModifiersChanged` said.
+    #[cfg(target_os = "macos")]
+    pub(super) held_modifiers: winit::event::Modifiers,
+    /// The application menu's Command keys, once a policy said whose they
+    /// are (`crate::macos_app::MenuKeys`).
+    #[cfg(target_os = "macos")]
+    pub(super) menu_keys: Option<crate::macos_app::MenuKeys>,
+    /// The application's delegate, which AppKit holds weakly: it puts each
+    /// request to quit to Lisp (`crate::app_quit`).
+    #[cfg(target_os = "macos")]
+    pub(super) quit_delegate: Option<objc2::rc::Retained<crate::macos_app::QuitDelegate>>,
+    /// The watch that tells the evaluator macOS's selected keyboard input
+    /// source as it changes (`crate::macos_input_source`), held for its
+    /// drop.
+    #[cfg(target_os = "macos")]
+    pub(super) _input_source_watch: Option<crate::macos_input_source::Watch>,
     /// Whether each key's edges go to the evaluator (`ConfigCommand::KeyEdges`).
     pub(super) key_edges: bool,
     /// The pointer over surfaces, for Lisp, and its capture.
     pub(super) surface_pointers: super::surface_pointer::SurfacePointers,
+    /// The selected buffer composes the input method's text itself
+    /// (`ConfigCommand::SurfaceIme`).
+    pub(super) surface_ime: super::surface_ime::SurfaceImeRoute,
     /// The modifier keys the key edges saw down (`input::MODIFIER_KEYS`).
     pub(super) edge_modifier_keys: u8,
     pub(super) key_repeats: super::key_repeat::KeyRepeats,
@@ -131,7 +157,7 @@ pub(super) struct RenderApp {
     pub(super) documents: romacs_renderer_wgpu::document::DocumentStore,
     /// Other processes' frame sockets and the surfaces their producers
     /// are bound to (`external_frames.rs`).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) external_frames: super::external_frames::ExternalFrames,
     /// The document view a left press landed on, until its release.
     pub(super) document_press: Option<u32>,
@@ -237,8 +263,14 @@ impl RenderApp {
     ) -> Self {
         let frame_windows =
             Self::initial_frame_windows(comms.keep_alive_without_frames, width, height, title);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let external_frames = super::external_frames::ExternalFrames::new(std::sync::Arc::clone(&comms.external_bindings));
+
+        #[cfg(target_os = "macos")]
+        let quit_delegate = crate::macos_app::install_quit_delegate(comms.input_tx.clone());
+        #[cfg(target_os = "macos")]
+        let input_source_watch = objc2::MainThreadMarker::new()
+            .map(|on_main| crate::macos_input_source::watch(on_main, comms.facts_tx.clone()));
 
         let requested_visual_config = VisualConfig::default();
         let backend_profile = RenderBackendProfile::default();
@@ -263,7 +295,20 @@ impl RenderApp {
             render_policy,
             device_lost: super::device_loss::DeviceLossDetector::new(),
             modifiers: 0,
+            #[cfg(target_os = "macos")]
+            modifier_policies: romacs_display_protocol::modifier_policy::ModifierPolicies::default(),
+            #[cfg(target_os = "macos")]
+            kind_masks: super::modifier_sides::KindMasks::default(),
+            #[cfg(target_os = "macos")]
+            held_modifiers: winit::event::Modifiers::default(),
+            #[cfg(target_os = "macos")]
+            menu_keys: None,
+            #[cfg(target_os = "macos")]
+            quit_delegate,
+            #[cfg(target_os = "macos")]
+            _input_source_watch: input_source_watch,
             key_edges: false,
+            surface_ime: super::surface_ime::SurfaceImeRoute::default(),
             surface_pointers: super::surface_pointer::SurfacePointers::default(),
             edge_modifier_keys: 0,
             key_repeats: super::key_repeat::KeyRepeats::default(),
@@ -275,7 +320,7 @@ impl RenderApp {
             frame_coordinator: super::frame_sched::FrameCoordinator::new(),
             models: romacs_renderer_wgpu::model::ModelStore::new(),
             documents: romacs_renderer_wgpu::document::DocumentStore::default(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             external_frames,
             document_press: None,
             model_wheel: Default::default(),

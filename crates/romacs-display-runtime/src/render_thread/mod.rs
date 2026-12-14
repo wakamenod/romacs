@@ -5,8 +5,10 @@
 mod app_handler;
 mod asset_commands;
 mod bootstrap;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod external_frames;
+#[cfg(target_os = "macos")]
+mod ime_feed;
 pub(crate) mod busy_toast;
 pub(crate) mod child_frames;
 mod command_processing;
@@ -28,6 +30,8 @@ pub(crate) mod frame_windows;
 mod gpu_startup;
 mod input;
 mod key_repeat;
+#[cfg(any(target_os = "macos", test))]
+mod modifier_sides;
 #[cfg(test)]
 #[path = "tests/legacy_frame_admission_test.rs"]
 mod legacy_frame_admission_test;
@@ -46,6 +50,7 @@ mod render_quality;
 mod runtime_tests;
 mod scroll_input;
 mod startup;
+mod surface_ime;
 mod surface_pointer;
 mod state;
 mod text_animations;
@@ -91,12 +96,11 @@ mod window_commands;
 mod window_events;
 
 pub(crate) use bootstrap::run_render_loop_current_thread;
-#[cfg(target_os = "linux")]
 pub(crate) use bootstrap::build_render_event_loop;
 pub use display_selection::DisplaySelection;
 pub(crate) use display_selection::PixelPolicy;
 pub(crate) use startup::InitialWindowSize;
-pub use startup::{RenderLoopError, RenderLoopExit};
+pub use startup::{RenderLoopError, RenderLoopExit, SessionEnd};
 pub use state::RenderShutdownReason;
 pub(crate) use surface_pointer::PointerCommand;
 use state::{ImeCursorArea, RenderApp};

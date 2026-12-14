@@ -45,9 +45,10 @@
 //! A line whose write failed has none, and nor may one the harness took
 //! just before it exited: its exit settles every request `written` would
 //! have, as an answer no longer waiting on the harness.  Nothing is
-//! journaled after the exit.
+//! journaled after the exit. `--detach` starts it detached ([`host_detach`]).
 #![forbid(unsafe_code)]
 
+mod host_detach;
 mod host_ring;
 
 use serde_json::{Value as Json, json};
@@ -59,7 +60,7 @@ use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const USAGE: &str = "usage: romacs-agent-host --dir DIR --socket SOCKET [--input FILE] [--input-images JSON] [--input-tag JSON] [--note JSON] [--seq-floor N] [--ring [--log PATH]] (-- PROGRAM [ARG...] | --notes-only)";
+const USAGE: &str = "usage: romacs-agent-host [--detach] --dir DIR --socket SOCKET [--input FILE] [--input-images JSON] [--input-tag JSON] [--note JSON] [--seq-floor N] [--ring [--log PATH]] (-- PROGRAM [ARG...] | --notes-only)";
 
 struct Config {
     dir: PathBuf,
@@ -608,12 +609,6 @@ fn resolve_harness(config: &Config) -> String {
     "claude".to_owned()
 }
 
-fn proc_start_time(pid: u32) -> Option<u64> {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let after = text.rsplit_once(')')?.1;
-    after.split_whitespace().nth(19)?.parse().ok()
-}
-
 fn open_store(config: &Config) -> Result<(Store, String), String> {
     let host_run = host_run_id();
     let store = if config.ring {
@@ -631,7 +626,7 @@ fn write_host_meta(config: &Config, harness_pid: u32, (seq, request): (u64, u64)
     let pid = std::process::id();
     let mut meta = json!({"pid": pid, "harness": harness_pid,
         "socket": config.socket, "started": now(), "argv": config.argv, "hostRun": host_run});
-    if let Some(start_time) = proc_start_time(pid) { meta["startTime"] = json!(start_time); }
+    if let Some(start_time) = romacs_keeper::process_start(pid) { meta["startTime"] = json!(start_time); }
     if config.ring {
         meta["ring"] = json!(true);
         if let Some(log) = &config.log { meta["log"] = json!(log); }
@@ -788,8 +783,15 @@ fn wait_while_kept(child: &mut std::process::Child, dir: &Path) -> Result<std::p
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let code = parse(args).and_then(run).unwrap_or_else(|error| {
+    use host_detach::Mode;
+    let (mode, args) = host_detach::mode(std::env::args().skip(1).collect());
+    let result = match mode {
+        // Parsed first: a bad command line fails the starter, not a detached host.
+        Mode::Detach => parse(args.clone()).and_then(|_| host_detach::detach(args)).map(|()| 0),
+        Mode::Detached => { host_detach::become_session(); parse(args).and_then(run) }
+        Mode::Run => parse(args).and_then(run),
+    };
+    let code = result.unwrap_or_else(|error| {
         eprintln!("romacs-agent-host: {error}");
         1
     });
@@ -1047,12 +1049,13 @@ mod tests {
         let attach_request: Json = serde_json::from_str(r#"{"attach":{"from":1,"steal":false}}"#).unwrap();
         let steal_request: Json = serde_json::from_str(r#"{"attach":{"from":1,"steal":true}}"#).unwrap();
         let (first, ours) = UnixStream::pair().unwrap();
+        // Before the steal closes the other end, which macOS then refuses.
+        ours.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
         assert_eq!(attach(&shared, first, &attach_request, true), Some(1));
         let (second, theirs) = UnixStream::pair().unwrap();
         assert_eq!(attach(&shared, second, &steal_request, true), Some(2));
         // The first server reads its acknowledgement, then the end (not a
         // connection left open: the read would time out).
-        ours.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
         let mut lines = BufReader::new(ours).lines();
         let kept: Json = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
         assert_eq!(kept["attached"], 1);
@@ -1296,7 +1299,10 @@ mod tests {
         let again = OpenOptions::new().write(true).open(dir.join("host.lock")).unwrap();
         assert!(matches!(again.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
         drop(held);
-        assert!(again.try_lock().is_ok());
+        // Waiting, as a second host does: a child another test is starting
+        // can hold a copy of the lock between its fork and its exec.
+        drop(again);
+        assert!(lock_session(&dir).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

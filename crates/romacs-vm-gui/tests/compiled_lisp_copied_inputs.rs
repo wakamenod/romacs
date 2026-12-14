@@ -5,6 +5,8 @@
 //! reflink of an installation gives), and the next session takes the
 //! artifact, compiling nothing. A change of the file's content or times
 //! would still recompile it.
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#![cfg(target_os = "linux")]
 use std::path::Path;
 use std::process::Command;
 

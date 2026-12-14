@@ -54,7 +54,8 @@ const SIDES: &[(&str, Side)] = &[
     ("display.bind_browser_surface", Through), ("display.attach_surface_stream", Through),
     ("display.detach_surface_stream", Through), ("display.surface_stream_attached", Through),
     ("display.bind_external_surface", Through), ("display.unbind_external_surface", Through),
-    ("display.set_key_edges", Through), ("display.set_surface_pointers", Through),
+    ("display.set_key_edges", Through), ("display.set_surface_pointers", Through), ("display.set_surface_ime", Through),
+    ("display.set_modifier_policy", Through), ("display.decline_quit", Through), ("display.input_source", Through),
     ("display.capture_pointer", Through), ("display.release_pointer", Through),
     // fonts.rs: noted in the evaluator's own residency list; the command
     // goes later, as `sender.free_surface`.
@@ -91,7 +92,7 @@ const SIDES: &[(&str, Side)] = &[
     // browser_service.rs: the pages' mirror is locked against the thread
     // that reads the helper's pushes, and requests go down its socket.
     ("browser.open", Cross), ("browser.navigate", Cross), ("browser.go", Cross), ("browser.resize", Cross),
-    ("browser.set_hidden", Cross), ("browser.focus", Cross), ("browser.key", Cross), ("browser.text", Cross), ("browser.mouse", Cross),
+    ("browser.set_hidden", Cross), ("browser.focus", Cross), ("browser.key", Cross), ("browser.text", Cross), ("browser.ime", Cross), ("browser.mouse", Cross),
     ("browser.close", Cross), ("browser.page_state", Cross),
     ("browser.settled", Cross), ("browser.call", Cross), ("browser.take_reply", Cross), ("browser.cancel", Cross),
     ("browser.answer", Cross), ("browser.download", Cross),
@@ -101,21 +102,24 @@ const SIDES: &[(&str, Side)] = &[
     ("sender.submit_scene", Cross), ("sender.load_image", Cross), ("sender.retire_image", Cross),
     ("sender.debug_lose_device", Cross), ("sender.set_frame_alpha", Cross), ("sender.set_fullscreen", Cross), ("sender.set_title", Cross),
     ("sender.hide", Cross), ("sender.set_visual_config", Cross), ("sender.set_key_edges", Cross), ("sender.raise", Cross),
-    ("sender.set_surface_pointers", Cross), ("sender.capture_pointer", Cross), ("sender.release_pointer", Cross),
+    ("sender.set_surface_pointers", Cross), ("sender.set_surface_ime", Cross), ("sender.capture_pointer", Cross), ("sender.release_pointer", Cross),
+    ("sender.set_modifier_policy", Cross), ("sender.decline_quit", Cross),
     ("sender.shutdown", Cross), ("sender.on_render", Cross), ("sender.create_model", Cross), ("sender.update_model", Cross),
     ("sender.create_document", Cross), ("sender.update_document", Cross), ("sender.free_surface", Cross),
     ("sender.set_minimized", Cross), ("sender.monitors", Cross),
     // requests that block for the render thread's answer (a rendered
-    // presentation, the clipboard, a window made):
+    // presentation, the clipboard, a window made, macOS's input
+    // sources):
     ("sender.wait_for_render", Cross), ("sender.clipboard_text", Cross), ("sender.set_clipboard_text", Cross),
-    ("sender.realize", Cross),
+    ("sender.realize", Cross), ("sender.input_source", Cross),
     // and reads of what the evaluator's own input bridge keeps of the
     // render thread's events (romacs-display-runtime `input_bridge'): the
     // queue of the rest, the latest rendered presentation, the lost images,
-    // the adapter, the pointer, key-repeat timing and the model renderer.
+    // the adapter, the pointer, key-repeat timing, the model renderer and
+    // macOS's selected input source.
     ("sender.input", Own), ("sender.discard_input", Own), ("sender.render_poll", Own), ("sender.take_lost_images", Own),
     ("sender.images_reset_pending", Own), ("sender.software_adapter", Own), ("sender.pointer", Own),
-    ("sender.take_key_repeats", Own),
+    ("sender.take_key_repeats", Own), ("sender.selected_input_source", Own),
     ("sender.model_renderer_live", Own),
     // Other processes' frames: the render node and formats the input
     // bridge keeps from the render thread are read here; frame sockets
@@ -231,7 +235,11 @@ impl DisplayHost for Counted<Box<dyn DisplayHost>> {
         fn bind_external_surface(&mut self, stream: u64, producer: u64, id: u32) -> Result<(), String>;
         fn unbind_external_surface(&mut self, stream: u64, producer: u64);
         fn set_key_edges(&mut self, on: bool);
+        fn set_modifier_policy(&mut self, policies: romacs_display_protocol::modifier_policy::ModifierPolicies) -> bool;
+        fn decline_quit(&mut self) -> bool;
+        fn input_source(&mut self, request: romacs_display_protocol::input_source::InputSourceRequest) -> Option<romacs_display_protocol::input_source::InputSourceAnswer>;
         fn set_surface_pointers(&mut self, on: bool);
+        fn set_surface_ime(&mut self, wish: Option<romacs_display_protocol::surface_ime::SurfaceIme>);
         fn capture_pointer(&mut self, surface: u32, generation: u64) -> Result<Option<u64>, String>;
         fn release_pointer(&mut self, reason: romacs_display_protocol::surface_pointer::PointerResetReason);
     }
@@ -292,6 +300,7 @@ impl crate::BrowserHost for Counted<Box<dyn crate::BrowserHost>> {
         fn key(&mut self, page: u64, key: &crate::BrowserKey) -> Result<(), String>;
         fn mouse(&mut self, page: u64, mouse: &crate::BrowserMouse) -> Result<(), String>;
         fn text(&mut self, page: u64, text: &str) -> Result<(), String>;
+        fn ime(&mut self, page: u64, ime: &crate::browser_host::BrowserIme) -> Result<(), String>;
         fn close(&mut self, page: u64) -> Result<(), String>;
         fn page_state(&mut self, page: u64) -> Result<crate::BrowserPageState, String>;
         fn settled(&mut self, page: u64) -> Result<bool, String>;

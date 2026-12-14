@@ -2,15 +2,11 @@
 //! `FrameGlyphBuffer` owns both font tables; no evaluator or font handle crosses
 //! the native-thread boundary. Construct and run on the process main thread.
 
-use crate::render_thread::{self, InitialWindowSize};
-#[cfg(target_os = "linux")]
-use crate::render_thread::DisplaySelection;
+use crate::render_thread::{self, DisplaySelection, InitialWindowSize};
 use crate::thread_comm::{
-    ClipboardCommand, ClipboardSelection, FrameRef, LifecycleCommand, RenderCommand, RenderComms,
-    WindowCommand,
+    ClipboardCommand, ClipboardSelection, EmacsComms, FrameRef, LifecycleCommand, RenderCommand,
+    RenderComms, ThreadComms, WindowCommand,
 };
-#[cfg(target_os = "linux")]
-use crate::thread_comm::{EmacsComms, ThreadComms};
 use romacs_display_protocol::FrameGlyphBuffer;
 
 /// The id of the evaluator's initial frame, `F1`: the frame a session's
@@ -38,15 +34,19 @@ pub struct PaintSender {
     busy_completion_watch: std::sync::Arc<std::sync::atomic::AtomicBool>,
     input_cutoff: std::sync::Arc<crate::thread_comm::InputCutoff>,
     /// The (stream, producer)→surface bindings, the render thread's.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     external_bindings: std::sync::Arc<crate::external_frames::Shared>,
     /// The browser helper's stream, the same for every helper it starts.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     browser_stream: crate::external_frames::StreamId,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod external_surfaces;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+mod no_external_surfaces;
+mod mac_app;
+mod surface_ime;
 
 impl PaintHost {
     /// Connect to this exact compositor, never the user's ambient X11 display.
@@ -63,8 +63,8 @@ impl PaintHost {
 
     /// A server's host: no window until [`PaintSender::realize`] asks
     /// for one, and the session outlives each window it shows. The GPU
-    /// starts with the first window and stays for the next.
-    #[cfg(target_os = "linux")]
+    /// starts with the first window and stays for the next. Off Linux no
+    /// other process's frames are imported (`crate::external_frames`).
     pub fn new(
         display: &DisplaySelection,
         width: u32,
@@ -96,8 +96,10 @@ impl PaintHost {
                 }))
                 .map_err(|error| error.to_string())?;
         }
-        let (busy_completion_watch, external_bindings) =
-            (render.busy_completion_watch.clone(), render.external_bindings.clone());
+        let busy_completion_watch = render.busy_completion_watch.clone();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let external_bindings = render.external_bindings.clone();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let browser_stream = external_bindings.new_stream();
         Ok((
             Self {
@@ -114,7 +116,9 @@ impl PaintHost {
                 requests: std::sync::atomic::AtomicU64::new(0),
                 busy_completion_watch,
                 input_cutoff,
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 external_bindings,
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 browser_stream,
             },
         ))
@@ -132,12 +136,17 @@ impl PaintHost {
         self.render.maximize_primary = true;
     }
 
-    pub fn run(self) -> Result<render_thread::RenderLoopExit, render_thread::RenderLoopError> {
+    /// Run the event loop until the session ends, then END the session
+    /// with how the loop ended. On macOS END may run inside `AppKit`'s wait
+    /// on a request to quit, which the loop cannot return through
+    /// (`crate::app_quit`).
+    pub fn run(self, end: render_thread::SessionEnd) -> ! {
         render_thread::run_render_loop_current_thread(
             self.event_loop,
             self.render,
             self.size,
             self.title,
+            end,
         )
     }
 }
@@ -260,18 +269,29 @@ impl PaintSender {
         command: impl FnOnce(std::time::Instant, u64) -> ClipboardCommand,
         answer: fn(crate::thread_comm::Reply) -> Result<T, String>,
     ) -> Result<T, String> {
+        self.request_reply("clipboard", |expires_at, request| RenderCommand::Clipboard(command(expires_at, request)), answer)
+    }
+
+    /// A WHAT request by id, answered within a second: COMMAND made with
+    /// its deadline and id, its reply read by ANSWER.
+    fn request_reply<T: Send + 'static>(
+        &self,
+        what: &str,
+        command: impl FnOnce(std::time::Instant, u64) -> RenderCommand,
+        answer: fn(crate::thread_comm::Reply) -> Result<T, String>,
+    ) -> Result<T, String> {
         let expires_at = std::time::Instant::now() + std::time::Duration::from_secs(1);
         let (reply, response) = crossbeam_channel::bounded(1);
         let request = self.next_request();
         self.facts.expect(request, Box::new(move |done| { let _ = reply.send(answer(done)); }));
-        if let Err(error) = self.commands.try_send(RenderCommand::Clipboard(command(expires_at, request))) {
+        if let Err(error) = self.commands.try_send(command(expires_at, request)) {
             self.facts.forget(request);
-            return Err(format!("clipboard request could not be queued: {error}"));
+            return Err(format!("{what} request could not be queued: {error}"));
         }
         self.proxy.wake_up();
         response.recv_deadline(expires_at).map_err(|error| match error {
-            crossbeam_channel::RecvTimeoutError::Timeout => "clipboard request timed out".to_owned(),
-            crossbeam_channel::RecvTimeoutError::Disconnected => "clipboard reply channel closed".to_owned(),
+            crossbeam_channel::RecvTimeoutError::Timeout => format!("{what} request timed out"),
+            crossbeam_channel::RecvTimeoutError::Disconnected => format!("{what} reply channel closed"),
         })?
     }
 

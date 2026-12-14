@@ -145,7 +145,8 @@ fn pause(deadline: Instant, stop: &mut dyn FnMut() -> bool, failure: WaitError) 
 }
 
 /// A nonblocking connection to the listener at PATH, retried while its
-/// backlog is full.
+/// backlog is full; on macOS, which refuses that connect, not retried
+/// ([`crate::address::connect_nonblocking`]).
 fn dial(path: &Path, deadline: Instant, stop: &mut dyn FnMut() -> bool) -> Result<UnixStream, WaitError> {
     loop {
         match crate::address::connect_nonblocking(path) {

@@ -3425,6 +3425,10 @@ dependencies = [
  "image",
  "kurbo",
  "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-foundation",
  "png",
  "pollster",
  "raw-window-handle",
@@ -3596,6 +3600,7 @@ dependencies = [
 name = "romacs-keeper"
 version = "0.2.0"
 dependencies = [
+ "getrandom 0.4.3",
  "libc",
  "romacs-record",
  "rustix",
@@ -3655,6 +3660,8 @@ name = "romacs-mcp"
 version = "0.2.0"
 dependencies = [
  "romacs-json",
+ "romacs-keeper",
+ "rustix",
  "serde_json",
 ]
 
@@ -3831,6 +3838,7 @@ dependencies = [
  "flate2",
  "foldhash",
  "fsrs",
+ "getrandom 0.4.3",
  "icu_casemap",
  "icu_locale_core",
  "icu_normalizer",

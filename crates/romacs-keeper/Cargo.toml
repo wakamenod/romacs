@@ -37,5 +37,8 @@ libc.workspace = true
 romacs-record = { path = "../romacs-record" }
 rustix = { workspace = true, features = ["fs", "net", "pipe", "process", "pty", "rand", "stdio", "termios"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+getrandom.workspace = true
+
 [lints]
 workspace = true

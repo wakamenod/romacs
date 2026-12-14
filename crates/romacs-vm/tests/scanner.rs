@@ -69,6 +69,8 @@ fn a_scan_stays_within_the_accessible_text_and_a_sound_table() {
 /// native compiler spends on the same machine written as an inlined loop
 /// (147 instructions a character, measured on pinned GNU at speed 2): the
 /// reason to write a scanner as a step function.
+// Linux's: it counts instructions, which macOS gives no thread (`romacs-instructions` is nil there).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_scan_costs_a_tenth_of_the_loop_in_gnus_native_code() {
     let mut vm = vm();

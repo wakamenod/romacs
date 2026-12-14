@@ -32,7 +32,8 @@ fn batch(script: &str, cwd: &Path) -> (bool, String, String) {
 /// a frozen copy of the tree that is no git checkout.
 fn fixture_project(name: &str) -> (PathBuf, PathBuf) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-    let scratch = std::env::temp_dir().join(format!("romacs-isolates-gnu-{}-{name}", std::process::id()));
+    // By its true name: a session's directory is (macOS's /var is a symlink).
+    let scratch = std::env::temp_dir().canonicalize().unwrap().join(format!("romacs-isolates-gnu-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     let project = scratch.join("project");
     copy_tree(&root.join("lisp"), &project);
@@ -70,6 +71,7 @@ const PREAMBLE: &str = "(setq isolate-boot 'source isolate-pool-size 1)";
 
 /// The key of the world `--world-build` with LAUNCH prepares in STORE, run
 /// by EXE from HOME: the batch world's when BATCH, else the GUI's.
+#[cfg(target_os = "linux")]
 fn prepared_world(exe: &Path, store: &Path, home: &Path, launch: &str, batch: bool) -> String {
     let prepared = Command::new(exe).arg("--world-store").arg(store).args(["--world-build", launch])
         .env("HOME", home).env("XDG_CACHE_HOME", home.join("cache"))
@@ -84,8 +86,18 @@ fn prepared_world(exe: &Path, store: &Path, home: &Path, launch: &str, batch: bo
         .unwrap_or_else(|| panic!("no prepared world ({launch}): {report}"))
 }
 
+/// Whether PID runs: a process that is no zombie. /proc on Linux, the
+/// kernel's record of the process on macOS.
+#[cfg(target_os = "linux")]
 fn process_exists(pid: i64) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
+}
+
+/// Whether PID runs: a process that is no zombie. /proc on Linux, the
+/// kernel's record of the process on macOS.
+#[cfg(target_os = "macos")]
+fn process_exists(pid: i64) -> bool {
+    i32::try_from(pid).ok().and_then(romacs_vm::host::process_record).is_some_and(|record| record.state.first() != Some(&b'Z'))
 }
 
 #[test]
@@ -435,6 +447,8 @@ fn an_idle_worker_ends_on_sigterm_without_waiting_for_sigkill() {
 /// zygote refuses and its waiting job runs from source. The store is a
 /// linked copy of the installation's, so the worker takes the path of any
 /// store (`world::adopt`), not the installation's.
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_worker_handed_the_batch_world_refuses_it_and_the_next_boots_from_source() {
     let exe = Path::new(installed::romacs());
@@ -483,6 +497,8 @@ fn a_worker_handed_the_batch_world_refuses_it_and_the_next_boots_from_source() {
 /// read only (0500) and locked by another process, changing nothing there;
 /// then the same file holds a byte more, as another build's would differ,
 /// and is refused.
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_worker_whose_executable_was_replaced_refuses_its_spawners_world() {
     let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("isolates-gnu-{}-replaced", std::process::id()));

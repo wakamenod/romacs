@@ -111,7 +111,12 @@ impl RenderApp {
         let frames = &mut self.external_frames;
         frames.generation += 1;
         let (device, queue) = ((*gpu.device).clone(), (*gpu.queue).clone());
+        #[cfg(target_os = "linux")]
         let display = romacs_dmabuf::display(&device).map(|display| (display.render_node, display.formats));
+        // macOS: render node 0 and no format: the helper paints in
+        // shared memory, which any device uploads.
+        #[cfg(target_os = "macos")]
+        let display = Some((0, Vec::new()));
         frames.shared.set_gpu(Some(Gpu { device, queue, generation: frames.generation }));
         self.comms.tell(crate::thread_comm::Fact::BrowserDisplay(display));
     }

@@ -60,6 +60,8 @@ pub enum HostEvent {
     KeyEdge(romacs_display_protocol::key_edge::KeyEdge),
     /// The pointer over a surface, read as `(romacs-surface-pointer ID KIND ...)` (`display_host/surface_pointer.rs`).
     SurfacePointer(romacs_display_protocol::surface_pointer::SurfacePointerEvent),
+    /// A step of the input method's composition, read as `(romacs-surface-ime KIND TEXT START END BUFFER)` (`display_host/surface_ime.rs`).
+    SurfaceIme(romacs_display_protocol::surface_ime::SurfaceImeStep),
     /// A surface stream's end, read as `(romacs-surface-stream-ended ID REASON)` (`display_host/surface_streams.rs`).
     SurfaceStreamEnded { stream_id: u64, reason: romacs_display_protocol::SurfaceStreamEnd },
 }
@@ -793,12 +795,8 @@ fn finish(vm: &mut Vm, (waited, out): (Result<()>, Out<'_>)) -> Result<()> {
             let frame = frame.and_then(|id| vm.frame_of_id(id).ok()).unwrap_or_else(|| vm.frame_value_peek());
             vm.list_value(&[kind, frame])
         }
-        // A native model's event: the special event `(romacs-model ID TYPE PLIST)`.
-        HostEvent::Model { id, event } => vm.model_event_value(id, &event),
-        HostEvent::Document { id, event } => vm.document_event_value(id, &event),
-        HostEvent::KeyEdge(edge) => vm.key_edge_value(edge),
-        HostEvent::SurfaceStreamEnded { stream_id, reason } => vm.surface_stream_ended_value(stream_id, reason)?,
-        HostEvent::SurfacePointer(pointer) => vm.take_surface_pointer(pointer)?,
+        event @ (HostEvent::Model { .. } | HostEvent::Document { .. } | HostEvent::KeyEdge(_) | HostEvent::SurfacePointer(_)
+                 | HostEvent::SurfaceIme(_) | HostEvent::SurfaceStreamEnded { .. }) => vm.display_event_value(event)?,
         HostEvent::Resize { .. } | HostEvent::Background | HostEvent::Process => unreachable!("background events are consumed by the wait"),
         // A window of one of several visible top-level frames closed:
         // GNU's `(delete-frame (FRAME))' special event, which
@@ -847,12 +845,14 @@ mod tests {
     }
 
     /// `romacs--redisplay-since-mark' answers the first redisplay after its
-    /// mark, not a later one, and nil after a new mark until one runs.
+    /// mark, not a later one, and nil after a new mark until one runs. The
+    /// first paints for 100 ms and the second at once, so an answer of 100
+    /// ms or more is the first's.
     #[test]
     fn the_first_redisplay_after_a_mark_is_timed() {
         let mut vm = Vm::new();
         vm.set_frame_geometry(800, 600, 20, 10).unwrap();
-        vm.set_host_input(Some(Box::new(SlowPaint(vec![120, 121], vec![5, 40]))));
+        vm.set_host_input(Some(Box::new(SlowPaint(vec![120, 121], vec![100, 0]))));
         let got = vm
             .eval_source("(list (romacs--redisplay-since-mark t) (romacs--redisplay-since-mark)
                                 (progn (romacs--read-host-event) (romacs--read-host-event) (romacs--redisplay-since-mark t))
@@ -862,7 +862,7 @@ mod tests {
         let words: Vec<&str> = got.trim_matches(|c| c == '(' || c == ')').split(' ').collect();
         assert_eq!((words[0], words[1], words[3]), ("nil", "nil", "nil"), "{got}");
         let first: u64 = words[2].parse().expect(&got);
-        assert!((5_000..40_000).contains(&first), "{got}");
+        assert!(first >= 100_000, "{got}");
     }
 
     /// A read that waits for input redisplays inside the bracket

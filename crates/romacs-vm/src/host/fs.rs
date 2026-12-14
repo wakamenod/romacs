@@ -1,5 +1,5 @@
 //! Filesystem queries, reads (`Input`), directory listings (`ReadDir`),
-//! file write effects, and Linux inotify watches.
+//! and file write effects.
 use serde_json::{Value as Json, json};
 use std::ffi::{CStr, OsStr, OsString};
 use std::fs::{File, FileType, Metadata, OpenOptions};
@@ -452,7 +452,7 @@ pub enum Ids {
 // HOST(pure): a stat, a listing or a path query
 pub fn access(path: &CStr, mode: i32, ids: Ids) -> io::Result<()> {
     let flags = match ids { Ids::Effective => rustix::fs::AtFlags::EACCESS, Ids::Real => rustix::fs::AtFlags::empty() };
-    let access = || rustix::fs::accessat(rustix::fs::CWD, path, rustix::fs::Access::from_bits_retain(mode as u32), flags).map_err(os);
+    let access = || rustix::fs::accessat(rustix::fs::CWD, path, rustix::fs::Access::from_bits_retain(mode as _), flags).map_err(os);
     let result = crate::host_calls::counted("access", access);
     if building() {
         let observed = match &result { Ok(()) => json!("ok"), Err(e) => errno(e) };
@@ -492,6 +492,7 @@ pub fn statvfs(path: &CStr) -> io::Result<FsUsage> {
 /// The type of the filesystem holding PATH: statfs's `f_type`, a magic
 /// number of linux/magic.h. A keyed probe.
 // HOST(pure): a stat, a listing or a path query
+#[cfg(target_os = "linux")]
 pub fn filesystem_type(path: &Path) -> io::Result<u32> {
     // f_type is a signed word; the magic numbers are 32 bits.
     let result = crate::host_calls::counted("fs-type", || path_c_string(path).and_then(|name| rustix::fs::statfs(&*name).map_err(os).map(|s| s.f_type as u32)));
@@ -501,9 +502,22 @@ pub fn filesystem_type(path: &Path) -> io::Result<u32> {
     result
 }
 
+/// Whether the filesystem holding DIRECTORY tells names apart by case
+/// (macOS's pathconf `_PC_CASE_SENSITIVE`, as GNU asks there).
+// HOST(pure): a stat, a listing or a path query
+#[cfg(target_os = "macos")]
+pub fn case_sensitive(directory: &Path) -> io::Result<bool> {
+    let result = crate::host_calls::counted("case-sensitive", || path_c_string(directory).and_then(|name| sys::case_sensitive(&name)));
+    if building() {
+        probed("case-sensitive", directory, result.as_ref().map_or_else(errno, |f| json!(f)));
+    }
+    result
+}
+
 /// The inode flags of DIRECTORY, opened without following a symlink
 /// (FS_IOC_GETFLAGS, linux/fs.h). A keyed probe.
 // HOST(pure): a stat, a listing or a path query
+#[cfg(target_os = "linux")]
 pub fn directory_flags(directory: &Path) -> io::Result<u32> {
     let result = crate::host_calls::counted("dir-flags", || read_directory_flags(directory));
     if building() {
@@ -542,6 +556,7 @@ pub fn posix_acl(path: &Path) -> io::Result<Option<Vec<u8>>> {
     crate::host_calls::counted("acl", || result)
 }
 
+#[cfg(target_os = "linux")]
 fn read_directory_flags(directory: &Path) -> io::Result<u32> {
     use rustix::fs::OFlags;
     let name = path_c_string(directory)?;
@@ -583,12 +598,21 @@ pub fn open_output(path: impl AsRef<Path>, options: &OpenOptions) -> io::Result<
 /// GNU copy-file's fast paths: share SOURCE's extents with DEST, else
 /// copy_file_range until it stops. False leaves the rest to read+write.
 // HOST(escape): changes an output file's content
+#[cfg(target_os = "linux")]
 pub fn clone_file(dest: &File, source: &Input) -> bool {
     if rustix::fs::ioctl_ficlone(dest, &source.0).is_ok() {
         return true;
     }
     const COPY_MAX: usize = (isize::MAX as usize) >> 30 << 30;
     while rustix::fs::copy_file_range(&source.0, None, dest, None, COPY_MAX).is_ok_and(|n| n > 0) {}
+    false
+}
+
+/// macOS has neither fast path for an open DEST (clonefile makes a new
+/// file): false leaves the whole copy to read+write.
+// HOST(escape): changes an output file's content
+#[cfg(target_os = "macos")]
+pub fn clone_file(_: &File, _: &Input) -> bool {
     false
 }
 
@@ -724,45 +748,6 @@ pub fn temp_file(template: &Path) -> io::Result<(PathBuf, File)> {
 // HOST(escape): closes a descriptor, with no inverse (the closing rule)
 pub fn close_file(file: File) -> io::Result<()> {
     sys::close_owned(file.into())
-}
-
-// File notification (`prim/leaf/inotify.rs`): GNU inotify.c's one
-// instance per Emacs, whose descriptor the keyboard waits poll.
-
-/// inotify_init1(2), close-on-exec and nonblocking.
-// HOST(acquisition): a file-notify descriptor or watch
-pub fn inotify_init() -> io::Result<OwnedFd> {
-    use rustix::fs::inotify::CreateFlags;
-    gate(|| "inotify".into())?;
-    rustix::fs::inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).map_err(os)
-}
-
-/// inotify_add_watch(2): PATH's watch descriptor on FD with MASK.
-// HOST(acquisition): a file-notify descriptor or watch
-pub fn inotify_add_watch(fd: std::os::fd::BorrowedFd<'_>, path: &CStr, mask: u32) -> io::Result<i32> {
-    gate(|| format!("inotify watch {}", path.to_string_lossy()))?;
-    rustix::fs::inotify::add_watch(fd, path, rustix::fs::inotify::WatchFlags::from_bits_retain(mask)).map_err(os)
-}
-
-/// inotify_rm_watch(2).
-// HOST(escape): drops a watch: no inverse
-pub fn inotify_rm_watch(fd: std::os::fd::BorrowedFd<'_>, wd: i32) -> io::Result<()> {
-    rustix::fs::inotify::remove_watch(fd, wd).map_err(os)
-}
-
-/// The `struct inotify_event' records queued on FD, as their bytes; none
-/// when nothing is queued (FD is nonblocking).
-// HOST(take): the queued file-notify events, nonblocking, consumed
-pub fn inotify_read(fd: std::os::fd::BorrowedFd<'_>) -> io::Result<Vec<u8>> {
-    let queued = rustix::io::ioctl_fionread(fd).map_err(os)?;
-    // One record at least, whatever FIONREAD said, so a read never fails
-    // with EINVAL for a buffer too small for the next record.
-    let mut buffer = vec![0u8; (queued as usize).max(std::mem::size_of::<libc::inotify_event>() + 256)];
-    match rustix::io::read(fd, &mut buffer[..]) {
-        Ok(n) => { buffer.truncate(n); Ok(buffer) }
-        Err(rustix::io::Errno::AGAIN) => Ok(Vec::new()),
-        Err(e) => Err(os(e)),
-    }
 }
 
 #[cfg(test)]

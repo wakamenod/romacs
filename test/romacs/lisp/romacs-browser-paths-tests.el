@@ -14,6 +14,7 @@
 
 (require 'ert)
 (require 'cl-lib)
+(require 'romacs-test-cef (expand-file-name "romacs-test-cef" (file-name-directory (or load-file-name buffer-file-name))))
 (require 'org)
 (require 'help-mode)
 (require 'shr)
@@ -308,10 +309,13 @@ a split runtime placed there."
                    (paths (eval expr t)))
               (should (equal paths (list "/usr/lib/cef" "/usr/lib64/cef" "/usr/local/lib/cef"
                                          (expand-file-name "romacs/cef" "~/.local/share"))))))
-          (make-directory (expand-file-name "Release" user-cef) t)
-          (make-directory (expand-file-name "Resources" user-cef) t)
-          (write-region "" nil (expand-file-name "Release/libcef.so" user-cef) nil 'silent)
-          (write-region "" nil (expand-file-name "Resources/icudtl.dat" user-cef) nil 'silent)
+          (if (eq system-type 'darwin)
+              ;; macOS's distribution keeps the whole framework in `Release/'.
+              (romacs-test-cef-runtime (expand-file-name "Release" user-cef))
+            (make-directory (expand-file-name "Release" user-cef) t)
+            (make-directory (expand-file-name "Resources" user-cef) t)
+            (write-region "" nil (expand-file-name "Release/libcef.so" user-cef) nil 'silent)
+            (write-region "" nil (expand-file-name "Resources/icudtl.dat" user-cef) nil 'silent))
           (let ((romacs-browser-cef-path (list (expand-file-name "missing" dir) user-cef)))
             (should (equal (romacs-browser-cef-runtime) (expand-file-name "Release" user-cef)))))
       (delete-directory dir t))))

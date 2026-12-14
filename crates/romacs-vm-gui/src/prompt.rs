@@ -211,6 +211,7 @@ fn classify(event: &InputEvent, painted: Option<&romacs_layout_input::FrameSnaps
         &InputEvent::KeyEdge(edge) => Some(HostEvent::KeyEdge(edge)),
         &InputEvent::SurfaceStreamEnded { stream_id, reason } => Some(HostEvent::SurfaceStreamEnded { stream_id, reason }),
         &InputEvent::SurfacePointer(pointer) => Some(HostEvent::SurfacePointer(pointer)),
+        InputEvent::SurfaceIme(ime) => Some(HostEvent::SurfaceIme(ime.clone())),
         &InputEvent::WindowResize { width, height, scale_factor, .. } if width > 0 && height > 0 => {
             Some(HostEvent::Resize { width, height, scale: device_scale(scale_factor) })
         }
@@ -237,12 +238,13 @@ fn special(event: &InputEvent) -> bool {
 }
 
 /// Whether EVENT is one [`run_special`] runs: a model's, document view's,
-/// key edge's, surface pointer's or surface stream end's.
+/// key edge's, surface pointer's, composition step's or surface stream end's.
 pub fn surface_special(event: &InputEvent) -> bool {
-    matches!(event, InputEvent::Model { .. } | InputEvent::Document { .. } | InputEvent::KeyEdge(_) | InputEvent::SurfacePointer(_) | InputEvent::SurfaceStreamEnded { .. })
+    matches!(event, InputEvent::Model { .. } | InputEvent::Document { .. } | InputEvent::KeyEdge(_) | InputEvent::SurfacePointer(_) | InputEvent::SurfaceIme(_) | InputEvent::SurfaceStreamEnded { .. })
 }
 
-/// Run EVENT, a model's, document view's, key edge's, surface pointer's or
+/// Run EVENT, a model's, document view's, key edge's, surface pointer's,
+/// composition step's or
 /// surface stream end's, as the special event it is, between commands; any other event is
 /// not one.
 ///
@@ -255,6 +257,7 @@ pub fn run_special(vm: &mut romacs_vm::Vm, event: &InputEvent) -> Result<(), Str
         &InputEvent::KeyEdge(edge) => vm.run_key_edge(edge),
         &InputEvent::SurfaceStreamEnded { stream_id, reason } => vm.run_surface_stream_ended(stream_id, reason),
         &InputEvent::SurfacePointer(pointer) => vm.run_surface_pointer(pointer),
+        InputEvent::SurfaceIme(ime) => vm.run_surface_ime(ime),
         _ => Ok(()),
     }
 }
@@ -273,7 +276,8 @@ fn note(shared: &mut Shared, event: &HostEvent) {
         },
         HostEvent::WindowFailed | HostEvent::Key(_) | HostEvent::NativeKey(..) | HostEvent::Background
         | HostEvent::Process | HostEvent::Timeout | HostEvent::Focus(_)
-        | HostEvent::Model { .. } | HostEvent::Document { .. } | HostEvent::KeyEdge(_) | HostEvent::SurfacePointer(_) | HostEvent::SurfaceStreamEnded { .. } => {}
+        | HostEvent::Model { .. } | HostEvent::Document { .. } | HostEvent::KeyEdge(_) | HostEvent::SurfacePointer(_) | HostEvent::SurfaceIme(_)
+        | HostEvent::SurfaceStreamEnded { .. } => {}
     }
 }
 

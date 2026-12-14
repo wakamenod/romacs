@@ -5,8 +5,10 @@
 //! `skipped:` otherwise; a framed helper needs a GPU Vulkan samples
 //! DMA-BUFs on as well, and its X11 run the private Xvfb of
 //! `romacs_infra::display` (its tools from `ROMACS_DISPLAY_TOOLS` or `PATH`).
-//! The ABI and loader refusals run everywhere: their libcef is the
-//! build's stub, or none.
+//! The ABI and loader refusals need no CEF: their libcef is the build's
+//! stub, or none. The file is Linux's alone: its runtime is Linux's layout
+//! and its framed helper Linux's (macOS's: `crates/romacs-browser/tests/macos_helper.rs`).
+#![cfg(target_os = "linux")]
 
 #[path = "support/formats.rs"]
 mod formats;

@@ -115,6 +115,13 @@ mod tests {
     use std::os::fd::AsFd;
 
     #[test]
+    fn a_send_to_a_peer_that_hung_up_is_a_broken_pipe() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        drop(theirs);
+        assert_eq!(send_all(&ours, b"x", &[]).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    #[test]
     fn records_and_a_region_cross_a_socket() {
         let (ours, theirs) = UnixStream::pair().unwrap();
         let mut writer = RegionWriter::create(4096).unwrap();

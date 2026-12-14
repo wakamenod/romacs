@@ -2,6 +2,11 @@
 //! The proxy forwards the worker's hello as it is (it names the build,
 //! which the launcher's worker shares), then replaces the frozen payload in
 //! a selected local test frame.
+
+// Linux's: its relay is a Python `SOCK_SEQPACKET` pair, which macOS lacks, and it counts
+// descriptors under /proc/self/fd.
+#![cfg(target_os = "linux")]
+
 #[path = "support/own_test.rs"]
 mod own_test;
 

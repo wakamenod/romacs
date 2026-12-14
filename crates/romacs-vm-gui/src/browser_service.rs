@@ -59,8 +59,7 @@ impl Shared {
 
 /// A descriptor its waiter blocks on, and the mirror's copy that wakes it.
 fn eventfd() -> Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd), String> {
-    use rustix::event::EventfdFlags;
-    let ours = rustix::event::eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).map_err(|e| e.to_string())?;
+    let ours = romacs_vm::host::eventfd().map_err(|e| e.to_string())?;
     let theirs = ours.try_clone().map_err(|e| e.to_string())?;
     Ok((ours, theirs))
 }
@@ -258,7 +257,7 @@ fn start(open: &BrowserOpen, shared: &Shared, owned: &Arc<Mutex<Owned>>, generat
     let headless = frames.is_some() && display.is_none();
     let attach = |stream| frames.ok_or_else(|| "no display".to_owned())?.attach(stream);
     let painting = display.map(|(render_node, formats)| Framed { render_node, formats, attach: &attach });
-    let mut helper = browser_start::start(&Start { cef_path: &open.cef_path, helper: &helper, profile: &profile, temporary_profile: open.profile.is_none(),
+    let mut helper = browser_start::start(&Start { cef_path: &open.cef_path, helper: &helper, profile: &profile, temporary_profile: open.profile.is_none(), switches: &open.switches,
                                                    stage_root: &place.root.join("stage"), temporary: &temporary, waiting: &waiting, wanted: &wanted,
                                                    framed: painting, log: &place.log })?;
     if headless {
@@ -357,8 +356,17 @@ fn connect(enqueue: &Weak<Sender<Job>>, shared: &Arc<Shared>, owned: &Arc<Mutex<
 }
 
 /// `romacs-browser` beside the running executable.
-fn default_helper() -> PathBuf {
-    std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)).unwrap_or_default().join(proto::stage::HELPER)
+fn default_helper() -> PathBuf { std::env::current_exe().map_or_else(|_| PathBuf::from(proto::stage::HELPER), |exe| helper_beside(&exe)) }
+
+/// `romacs-browser` beside the executable EXE. On macOS EXE is taken by its
+/// true name, as the runtime tree is (`romacs_vm::host::runtime_root`):
+/// macOS names a process by the link it was started through, where Linux's
+/// `/proc/self/exe` names the file, and the links to the app's executable
+/// (its `Resources/bin`, `~/.local/bin`) have no helper beside them; the
+/// helper is in the app's `Contents/MacOS` (`tools/make-macos-app`).
+fn helper_beside(exe: &Path) -> PathBuf {
+    let canonical = if cfg!(target_os = "macos") { std::fs::canonicalize(exe).ok() } else { None };
+    canonical.as_deref().unwrap_or(exe).parent().unwrap_or(Path::new("")).join(proto::stage::HELPER)
 }
 
 /// The session's browser files that live as long as it: under the user's
@@ -485,6 +493,16 @@ impl BrowserHost for Service {
     }
 
     fn text(&mut self, page: u64, text: &str) -> Result<(), String> { self.send(&Request::Text { page: self.page(page)?, text: text.to_owned() }) }
+
+    fn ime(&mut self, page: u64, ime: &romacs_vm::BrowserIme) -> Result<(), String> {
+        let ime = match ime {
+            romacs_vm::BrowserIme::Compose { text, start, end } => romacs_browser_proto::Ime::Compose { text: text.clone(), start: *start, end: *end },
+            romacs_vm::BrowserIme::Commit(text) => romacs_browser_proto::Ime::Commit { text: text.clone() },
+            romacs_vm::BrowserIme::Finish => romacs_browser_proto::Ime::Finish,
+            romacs_vm::BrowserIme::Cancel => romacs_browser_proto::Ime::Cancel,
+        };
+        self.send(&Request::Ime { page: self.page(page)?, ime })
+    }
 
     fn mouse(&mut self, page: u64, mouse: &romacs_vm::BrowserMouse) -> Result<(), String> {
         self.send(&crate::browser_mouse::request(self.page(page)?, mouse))
@@ -623,7 +641,26 @@ mod tests {
     use std::time::Instant;
     mod turns;
     fn open() -> BrowserOpen {
-        BrowserOpen { url: "about:blank".into(), width: 8, height: 8, scale: 1.0, hidden: false, cef_path: vec![], profile: None, helper: None }
+        BrowserOpen { url: "about:blank".into(), width: 8, height: 8, scale: 1.0, hidden: false, cef_path: vec![], profile: None, helper: None, switches: vec![] }
+    }
+
+    /// The helper is beside the executable a link names on macOS, where
+    /// a process is named by the link; beside the link elsewhere, where the
+    /// kernel names the file.
+    #[test]
+    fn the_helper_is_beside_the_executable_a_link_names() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let root = std::fs::canonicalize(dir.path()).expect("its true name");
+        let (code, bin) = (root.join("Romacs.app/Contents/MacOS"), root.join("Romacs.app/Contents/Resources/bin"));
+        std::fs::create_dir_all(&code).and_then(|()| std::fs::create_dir_all(&bin)).expect("the bundle's directories");
+        std::fs::write(code.join("romacs-vm-gui"), b"").expect("the executable");
+        std::os::unix::fs::symlink("../../MacOS/romacs-vm-gui", bin.join("romacs-vm-gui")).expect("the bundle's link");
+        std::os::unix::fs::symlink(bin.join("romacs-vm-gui"), root.join("romacs-vm-gui")).expect("a link on PATH");
+        assert_eq!(super::helper_beside(&code.join("romacs-vm-gui")), code.join("romacs-browser"));
+        for link in [bin.join("romacs-vm-gui"), root.join("romacs-vm-gui")] {
+            let expected = if cfg!(target_os = "macos") { code.join("romacs-browser") } else { link.with_file_name("romacs-browser") };
+            assert_eq!(super::helper_beside(&link), expected, "started through {}", link.display());
+        }
     }
 
     /// A start the service thread cannot take fails as a start does: the
@@ -672,9 +709,18 @@ mod tests {
     fn scratch(name: &str) -> (PathBuf, PathBuf) {
         let dir = std::env::temp_dir().join(format!("romacs-browser-service-{}-{name}", std::process::id()));
         let cef = dir.join("cef");
-        std::fs::create_dir_all(&cef).expect("the runtime's directory");
-        for file in ["libcef.so", "icudtl.dat"] { std::fs::write(cef.join(file), "").expect("the runtime's file"); }
+        let files: &[&str] = if cfg!(target_os = "macos") { &["Resources/icudtl.dat"] } else { &["libcef.so", "icudtl.dat"] };
+        for file in files.iter().map(|file| marks(&cef).join(file)) {
+            std::fs::create_dir_all(file.parent().expect("a file's directory")).expect("the runtime's directory");
+            std::fs::write(file, "").expect("the runtime's file");
+        }
         (dir, cef)
+    }
+
+    /// Where the runtime CEF keeps its files, which the stub reads its
+    /// marks from once staged: CEF itself, on macOS its framework.
+    fn marks(cef: &Path) -> PathBuf {
+        if cfg!(target_os = "macos") { cef.join(romacs_browser_proto::stage::FRAMEWORK) } else { cef.to_path_buf() }
     }
 
     /// A service whose helpers stage under DIR, painting for FRAMES.
@@ -715,9 +761,12 @@ mod tests {
     }
 
     /// The display side of a window, as the render thread runs it: its
-    /// import thread reads each frame socket handed over.
+    /// import thread reads each frame socket handed over. DMA-BUF frames,
+    /// and so the import thread, are Linux's.
+    #[cfg(target_os = "linux")]
     struct Importing(romacs_display_runtime::browser_testing::Import);
 
+    #[cfg(target_os = "linux")]
     impl Frames for Importing {
         fn display(&self) -> Option<(u64, Vec<(u32, u64)>)> { Some(self.0.display()) }
 
@@ -730,6 +779,7 @@ mod tests {
     /// Run the test NAME again as a child whose environment names no
     /// display: the helper inherits this process's, and a test's must never
     /// reach the session's display. True in the child.
+    #[cfg(target_os = "linux")]
     fn in_child_without_a_display(name: &str) -> bool {
         const CHILD: &str = "ROMACS_BROWSER_SERVICE_TEST_CHILD";
         if std::env::var_os(CHILD).is_some() { return true; }
@@ -752,7 +802,8 @@ mod tests {
     /// opened lands in the surface it is bound to. Skipped, saying so,
     /// without a CEF at /usr/lib/cef, the helper built beside this test
     /// (`cargo build -p romacs-browser`, or `ROMACS_BROWSER_HELPER`), or a GPU
-    /// that imports DMA-BUFs.
+    /// that imports DMA-BUFs, which only Linux has.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_window_helper_paints_its_page_into_the_import_thread() {
         use romacs_display_runtime::browser_testing::{Import, helper_binary};
@@ -831,7 +882,7 @@ mod tests {
     #[test]
     fn shutdown_during_start_handoff_tracks_and_ends_the_child() {
         let (dir, cef) = scratch("handoff");
-        std::fs::write(cef.join("STUB-SLOW"), b"").expect("slow marker");
+        std::fs::write(marks(&cef).join("STUB-SLOW"), b"").expect("slow marker");
         let mut svc = service(&dir, None);
         let open = BrowserOpen { url: "about:blank".into(), cef_path: vec![cef], helper: Some(STUB.into()), profile: None, ..open() };
         let _page = svc.open(&open).expect("open");
@@ -852,7 +903,7 @@ mod tests {
     #[test]
     fn explicit_shutdown_during_startup_then_final_exit_cleans_after_exit() {
         let (dir, cef) = scratch("explicit-startup");
-        std::fs::write(cef.join("STUB-SLOW"), b"").expect("slow marker");
+        std::fs::write(marks(&cef).join("STUB-SLOW"), b"").expect("slow marker");
         let mut svc = service(&dir, None);
         let open = BrowserOpen { url: "about:blank".into(), cef_path: vec![cef], helper: Some(STUB.into()), profile: None, ..open() };
         let _page = svc.open(&open).expect("open");

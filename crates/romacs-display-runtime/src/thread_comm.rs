@@ -138,6 +138,9 @@ pub enum InputEvent {
     SurfaceStreamEnded { stream_id: u64, reason: romacs_display_protocol::SurfaceStreamEnd },
     /// The pointer over a surface the evaluator subscribed to, or captured.
     SurfacePointer(romacs_display_protocol::surface_pointer::SurfacePointerEvent),
+    /// A step of the input method's composition, for the buffer that
+    /// composes itself (`ConfigCommand::SurfaceIme`).
+    SurfaceIme(romacs_display_protocol::surface_ime::SurfaceImeStep),
     /// Renderer installed this presentation as its drawing and hit-test source.
     /// This editor-snapshot lifetime event is neither GPU submission nor native
     /// display confirmation. Ingestion emits it independently of frame pacing.
@@ -154,6 +157,8 @@ pub enum Reply {
     Done(Result<(), String>),
     /// Clipboard text, its absence, or why it could not be read.
     Text(Result<Option<String>, String>),
+    /// What macOS's input sources answered (`ConfigCommand::InputSource`).
+    InputSource(romacs_display_protocol::input_source::InputSourceAnswer),
 }
 
 /// What the render thread tells the evaluator's input bridge on its own
@@ -203,6 +208,11 @@ pub enum Fact {
     /// The monitors as the window system last reported them, each with
     /// the native root frames on it (`render_thread::monitors`).
     Monitors(Vec<romacs_display_protocol::Monitor>),
+    /// macOS's selected keyboard input source now: at the display's
+    /// start, after a selection Lisp asked for, and on each change macOS
+    /// reports (`crate::macos_input_source`).
+    #[cfg(target_os = "macos")]
+    InputSource(romacs_display_protocol::input_source::SelectedSource),
 }
 
 /// Frame reference in commands flowing from Emacs to the render thread.
@@ -327,10 +337,10 @@ pub(crate) enum AssetCommand {
     DebugSimulateDeviceLoss,
     /// Stream `stream_id`'s socket (`crate::external_frames`); it replaces
     /// the stream's last.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     ExternalFramesAttach { stream_id: u64, stream: std::os::unix::net::UnixStream },
     /// Stream `stream_id` is detached: its import thread ends.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     ExternalFramesDetach { stream_id: u64 },
 }
 
@@ -349,6 +359,21 @@ pub(crate) enum ConfigCommand {
     KeyEdges(bool),
     /// Surface pointer subscription and capture (`render_thread::surface_pointer`).
     Pointer(crate::render_thread::PointerCommand),
+    /// Whether the selected buffer composes the input method's text itself,
+    /// and where (`render_thread::surface_ime`).
+    SurfaceIme(Option<romacs_display_protocol::surface_ime::SurfaceIme>),
+    /// What each modifier key of a Mac keyboard is to Emacs, for each kind
+    /// of event, from GNU's NS modifier variables.
+    #[cfg(target_os = "macos")]
+    ModifierPolicy(romacs_display_protocol::modifier_policy::ModifierPolicies),
+    /// Lisp ended the platform's request to quit without ending the
+    /// session (`crate::app_quit`).
+    #[cfg(target_os = "macos")]
+    DeclineQuit,
+    /// Lisp's request about macOS's keyboard input sources, answered on
+    /// the main thread as `Reply::InputSource` to `request`.
+    #[cfg(target_os = "macos")]
+    InputSource { query: romacs_display_protocol::input_source::InputSourceRequest, request: u64 },
 }
 
 /// Clipboard requests routed through the display owner to its serialized worker.
@@ -469,7 +494,7 @@ impl ThreadComms {
             input_interrupt: None,
             busy_completion_watch: Arc::default(),
             monitors_wanted: true,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             external_bindings: Arc::default(),
             keep_alive_without_frames: false,
             pixel_policy: crate::render_thread::PixelPolicy::Physical,
@@ -525,7 +550,7 @@ pub(crate) struct RenderComms {
     pub(crate) monitors_wanted: bool,
     /// The (stream, producer)→surface bindings, which the session's
     /// sender sets as it binds (`PaintSender::bind_external_surface`).
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) external_bindings: Arc<crate::external_frames::Shared>,
     /// Daemon root, rather than the primary native frame, owns display lifetime.
     pub keep_alive_without_frames: bool,
@@ -587,6 +612,7 @@ impl RenderComms {
             InputEvent::KeyEdge(_) => "key-edge",
             InputEvent::SurfaceStreamEnded { .. } => "surface-stream-ended",
             InputEvent::SurfacePointer(_) => "surface-pointer",
+            InputEvent::SurfaceIme(_) => "surface-ime",
             InputEvent::PresentationActivated { .. } => "presentation-activated",
         }
     }

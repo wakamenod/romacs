@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# package-release -- assemble and archive a relocatable Linux release.
+# package-release -- assemble and archive a relocatable Linux or macOS release.
 #
 #   tools/package-release NAME BIN_DIR OUT_DIR
 #
@@ -13,6 +13,11 @@
 # The binary finds share/romacs beside its bin/ (host::runtime_root), so the
 # tree works wherever it is unpacked. tools/ci/smoke-release checks the
 # archive itself.
+#
+# Run on macOS, NAME/ holds Romacs.app (tools/make-macos-app), with
+# romacs-browser in it, a README on installing it, COPYING and NOTICE, and
+# GNU tar (gtar) makes the archive. Neither release holds CEF: install.sh
+# --with-cef installs it.
 set -euo pipefail
 
 if (($# != 3)); then
@@ -29,6 +34,53 @@ stage=$out_dir/$name
 if [ -e "$stage" ] || [ -e "$stage.tar.gz" ]; then
     echo "package-release: $stage or its archive already exists" >&2
     exit 1
+fi
+
+# The macOS release's README: what a downloader of the archive needs.
+macos_readme() {
+    cat <<'EOF'
+Romacs for Apple silicon Macs
+
+Drag Romacs.app to /Applications and open it from Finder, Launchpad or
+Spotlight. It needs Homebrew's fontconfig and freetype:
+
+    brew install fontconfig freetype
+
+Romacs.app is signed ad hoc and not notarized. Opened from a download, macOS
+refuses it the first time ("Apple could not verify ..."): choose Done, then
+Open Anyway in System Settings > Privacy & Security. Or clear the download's
+quarantine before the first launch:
+
+    xattr -dr com.apple.quarantine /Applications/Romacs.app
+
+The command-line programs (romacs, romacs-mcp, ...) are inside the app:
+
+    export PATH="/Applications/Romacs.app/Contents/Resources/bin:$PATH"
+
+Started from Finder, Romacs has the system's PATH (/usr/bin:/bin:/usr/sbin:
+/sbin), not your shell's: set exec-path in your init file to find programs
+elsewhere, such as Homebrew's.
+
+The built-in browser runs on CEF, which the app does not hold. The
+installer (install.sh --with-cef) puts the pinned build in
+~/.local/share/romacs/cef, or add an unpacked CEF macOS distribution to
+romacs-browser-cef-path in your init file.
+
+A Romacs.app built from source on your Mac opens with no warning: see
+"Build and run" in the repository's README.md.
+EOF
+}
+
+if [ "$(uname -s)" = Darwin ]; then
+    mkdir -p "$stage"
+    bash "$repo/tools/make-macos-app" "$bin_dir" "$stage"
+    macos_readme >"$stage/README"
+    cp "$repo/COPYING" "$repo/NOTICE" "$stage/"
+    # macOS's own tar cannot sort its members.
+    gtar -C "$out_dir" --sort=name --owner=0 --group=0 --numeric-owner \
+        -czf "$stage.tar.gz" "$name"
+    echo "package-release: wrote $stage.tar.gz"
+    exit 0
 fi
 
 while read -ra binaries; do

@@ -15,6 +15,10 @@ fn every_request_reads_back() {
         Request::Close { page: 8 },
         Request::Shutdown,
         Request::PopupIds { base: 3 << 32 },
+        Request::Ime { page: 1, ime: Ime::Compose { text: "にほんご".into(), start: 4, end: 4 } },
+        Request::Ime { page: 1, ime: Ime::Commit { text: "日本語".into() } },
+        Request::Ime { page: 1, ime: Ime::Finish },
+        Request::Ime { page: 1, ime: Ime::Cancel },
         Request::Display { render_node: 0xe280, formats: vec![(0x3432_5241, 0), (0x3432_5258, 0x0200_0000_1876_7b03)] },
         Request::Key { page: 9, key: 0x41, mods: modifier::SHIFT | modifier::CONTROL, text: String::new(), commands: vec![] },
         Request::Key { page: 9, key: 0x41, mods: modifier::CONTROL, text: String::new(), commands: vec!["moveToBeginningOfLine".into()] },
@@ -58,6 +62,8 @@ fn every_push_reads_back() {
         Push::PopupOpened { opener: POPUP_BASE + 1, page: POPUP_BASE + 2, url: String::new(), disposition: PopupDisposition::ForegroundTab },
         Push::PopupOpened { opener: 2, page: POPUP_BASE + 3, url: "about:blank".into(), disposition: PopupDisposition::BackgroundTab },
         Push::PopupOpened { opener: 2, page: POPUP_BASE + 4, url: "x".into(), disposition: PopupDisposition::NewWindow },
+        Push::ImeBounds { page: 1, bounds: Some(ime::Bounds { x: -3, y: 40, width: 2, height: 24 }) },
+        Push::ImeBounds { page: 1, bounds: None },
     ];
     for push in pushes {
         let (kind, payload) = push.encode();
@@ -133,6 +139,8 @@ fn a_popup_is_clipped_to_its_view() {
     assert_eq!(clip((i32::MIN, i32::MIN), (u32::MAX, u32::MAX)), Some(frame::Clip { source: (1 << 31, 1 << 31), target: (0, 0), size: (800, 600) }));
 }
 
+// These lay out Linux runtimes (`libcef.so`); `macos_stage` macOS's.
+#[cfg(not(target_os = "macos"))]
 mod stage {
     use crate::stage::{HELPER, Runtime, find, stage};
     use std::path::Path;
@@ -223,4 +231,174 @@ fn a_prompts_text_is_bounded_at_a_character() {
     let cut = prompt::bounded(&long);
     assert!(cut.len() <= prompt::MAX_TEXT && cut.chars().all(|c| c == 'é'));
     assert_eq!(prompt::bounded("short"), "short");
+}
+
+#[test]
+fn character_offsets_become_utf16_units() {
+    assert_eq!(ime::utf16_range("日本語", 1, 3), (1, 3));
+    assert_eq!(ime::utf16_range("a😀b", 2, 3), (3, 4));
+    assert_eq!(ime::utf16_range("ab", 5, 9), (2, 2));
+}
+
+#[test]
+fn a_shared_memory_view_and_popup_read_back() {
+    use romacs_record::surface::{PixelFormat, ShmPaint};
+    let paint = ShmPaint { producer: 3, seq: 9, region: 1, offset: 64, width: 10, height: 4, stride: 40, format: PixelFormat::Bgra8Srgb };
+    let view = shm::ShmView { x: 5, y: 6, view: (15, 10), starts: false, paint };
+    assert_eq!(shm::ShmView::decode(&view.encode()), Ok(view));
+    assert_eq!(shm::ShmView::decode(&shm::ShmView { starts: true, ..view }.encode()), Ok(shm::ShmView { starts: true, ..view }));
+    assert!(view.inside() && !view.whole());
+    assert!(!shm::ShmView { x: 6, ..view }.inside(), "a rectangle past the view's edge");
+    assert!(shm::ShmView { x: 0, y: 0, view: (10, 4), starts: false, paint }.whole());
+    assert!(shm::ShmView { x: 0, y: 0, view: (10, 9), starts: true, paint }.begins(), "the first band of a whole view");
+    assert!(!shm::ShmView { x: 0, y: 0, view: (10, 9), starts: false, paint }.begins(), "a rectangle at the top");
+    assert!(!shm::ShmView { x: 0, y: 4, view: (10, 9), starts: true, paint }.begins(), "a later band");
+    let popup = shm::ShmPopup { x: -2, y: 7, paint };
+    assert_eq!(shm::ShmPopup::decode(&popup.encode()), Ok(popup));
+    assert_eq!(shm::read_whole(&shm::whole(3)), Ok(3));
+}
+
+#[test]
+fn damage_is_the_bounding_box_clipped_to_the_view() {
+    assert_eq!(shm::damage(&[], (100, 50)), Some((0, 0, 100, 50)), "no rect: the whole view");
+    assert_eq!(shm::damage(&[(10, 5, 4, 4), (30, 20, 10, 2)], (100, 50)), Some((10, 5, 30, 17)));
+    assert_eq!(shm::damage(&[(-5, -5, 10, 10), (95, 45, 10, 10)], (100, 50)), Some((0, 0, 100, 50)));
+    assert_eq!(shm::damage(&[(10, 10, 2, 2), (500, 10, 5, 5)], (100, 50)), Some((10, 10, 2, 2)), "a rect outside adds nothing");
+    assert_eq!(shm::damage(&[(500, 500, 5, 5)], (100, 50)), None);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_bundle_finds_its_helper_app_and_framework() {
+    use std::path::Path;
+    let program = Path::new("/s/romacs-browser.app/Contents/MacOS/romacs-browser");
+    let helper = stage::subprocess_program(program);
+    assert_eq!(helper, Path::new("/s/romacs-browser.app/Contents/Frameworks/romacs-browser Helper.app/Contents/MacOS/romacs-browser Helper"));
+    let frameworks = Path::new("/s/romacs-browser.app/Contents/Frameworks");
+    assert_eq!(normal(&stage::frameworks(program, false)), frameworks);
+    assert_eq!(normal(&stage::frameworks(&helper, true)), frameworks);
+    assert!(stage::info_plist("x", "org.example.x").contains("<key>LSUIElement</key><true/>"));
+}
+
+#[cfg(target_os = "macos")]
+/// PATH with each `..` taking the name before it.
+fn normal(path: &std::path::Path) -> std::path::PathBuf {
+    let mut out = std::path::PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::ParentDir => { out.pop(); }
+            part => out.push(part),
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "macos")]
+mod macos_stage {
+    use crate::stage::{self, FRAMEWORK, HELPER, Runtime, find};
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, SystemTime};
+
+    fn touch(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"x").unwrap();
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("romacs-browser-stage-macos-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A distribution under ROOT, as CEF's lays it out, and a helper.
+    fn distribution(root: &Path) -> (Runtime, PathBuf) {
+        let framework = root.join("cef/Release").join(FRAMEWORK);
+        for file in ["Chromium Embedded Framework", "Resources/icudtl.dat", "Resources/Info.plist", "Resources/resources.pak"] {
+            touch(&framework.join(file));
+        }
+        touch(&root.join("bin").join(HELPER));
+        (Runtime::at(&root.join("cef")).unwrap(), root.join("bin").join(HELPER))
+    }
+
+    #[test]
+    fn a_distribution_stages_as_a_bundle_with_the_framework_copied_whole() {
+        let root = scratch("bundle");
+        let (runtime, helper) = distribution(&root);
+        let release = root.join("cef/Release");
+        assert_eq!(find(&[root.join("nothing"), root.join("cef")]), vec![Runtime::Flat(release)], "a distribution's Release/");
+        let staged = stage::stage(&runtime, &helper, &root.join("stage")).unwrap();
+        let program = stage::program(&staged);
+        assert!(program.symlink_metadata().unwrap().file_type().is_file(), "the browser program is a copy");
+        assert!(stage::subprocess_program(&program).is_file(), "and so is its helper app's");
+        let framework = staged.join("romacs-browser.app/Contents/Frameworks").join(FRAMEWORK);
+        assert!(framework.symlink_metadata().unwrap().is_dir(), "the framework is a copy, inside the bundle");
+        assert_eq!(std::fs::read(framework.join("Resources/icudtl.dat")).unwrap(), b"x");
+        assert!(staged.join("romacs-browser.app/Contents/Info.plist").is_file());
+        assert_eq!(stage::lock_path(&program), staged.join(".lock"));
+        assert_eq!(stage::stage(&runtime, &helper, &root.join("stage")).unwrap(), staged, "reused");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A stage the system's cleaner thinned is left where it is, as a
+    /// helper may run from it, and a whole one is made beside it.
+    #[test]
+    fn a_thinned_stage_is_left_and_another_made() {
+        let root = scratch("thinned");
+        let (runtime, helper) = distribution(&root);
+        let staged = stage::stage(&runtime, &helper, &root.join("stage")).unwrap();
+        let pak = staged.join("romacs-browser.app/Contents/Frameworks").join(FRAMEWORK).join("Resources/resources.pak");
+        std::fs::remove_file(&pak).unwrap();
+        let again = stage::stage(&runtime, &helper, &root.join("stage")).unwrap();
+        assert_ne!(again, staged, "a new stage");
+        assert!(stage::program(&staged).is_file(), "the thinned one is left");
+        assert!(again.join("romacs-browser.app/Contents/Frameworks").join(FRAMEWORK).join("Resources/resources.pak").is_file());
+        std::fs::write(stage::program(&again), b"longer").unwrap();
+        assert_ne!(stage::stage(&runtime, &helper, &root.join("stage")).unwrap(), again, "a program of another size thins it too");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A framework rebuilt in place, its directory's entries unchanged,
+    /// gets a stage of its own.
+    #[test]
+    fn a_framework_upgraded_in_place_is_staged_again() {
+        let root = scratch("upgraded");
+        let (runtime, helper) = distribution(&root);
+        let before = stage::stage(&runtime, &helper, &root.join("stage")).unwrap();
+        let plist = root.join("cef/Release").join(FRAMEWORK).join("Resources/Info.plist");
+        std::fs::write(&plist, b"<string>161.0</string>").unwrap();
+        let after = stage::stage(&runtime, &helper, &root.join("stage")).unwrap();
+        assert_ne!(after, before);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Staging removes a stage no helper holds once it has been idle, and
+    /// a partial one; a stage a helper holds stays.
+    #[test]
+    fn stages_no_helper_uses_are_pruned() {
+        let root = scratch("pruned");
+        let (runtime, helper) = distribution(&root);
+        let stages = root.join("stage");
+        let [idle, held, fresh] = ["0123456789abcdef", "0123456789abcdee", "0123456789abcded"].map(|name| stages.join(name));
+        let long_ago = SystemTime::now() - Duration::from_hours(2);
+        for dir in [&idle, &held, &fresh] {
+            touch(&dir.join(".lock"));
+        }
+        for dir in [&idle, &held] {
+            std::fs::File::options().write(true).open(dir.join(".lock")).unwrap().set_modified(long_ago).unwrap();
+        }
+        let holder = std::fs::File::open(held.join(".lock")).unwrap();
+        holder.lock_shared().unwrap();
+        touch(&stages.join(".partial-1/file"));
+        touch(&stages.join("not-a-stage/file"));
+        let picked = stage::stage(&runtime, &helper, &stages).unwrap();
+        assert!(picked.is_dir());
+        assert!(!idle.exists(), "an idle stage no helper holds is removed");
+        assert!(held.exists(), "a held one stays");
+        assert!(fresh.exists(), "one picked lately stays");
+        assert!(!stages.join(".partial-1").exists(), "a partial one is removed");
+        assert!(stages.join("not-a-stage").exists(), "what is not a stage stays");
+        drop(holder);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

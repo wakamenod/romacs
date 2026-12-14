@@ -149,6 +149,16 @@ The installer links `romacs`, `romacs-mcp` (editor tools over stdio) and
 `romacs-relay` (remote agent sessions) in `~/.local/bin`. The editor finds
 `romacs-attach-tool` beside its binary. Installing starts no services.
 
+The same command installs Romacs on an Apple silicon Mac: Romacs.app in
+`~/Applications`, and the same programs linked into `~/.local/bin`.
+It asks before running `brew install fontconfig freetype` when they are
+missing.
+
+The built-in browser runs on CEF, which Romacs does not bundle. Where the
+system has none, the installer offers a pinned CEF build, on Linux and on
+a Mac alike, and puts it in `~/.local/share/romacs/cef`: `--with-cef` or
+`--yes` installs it without asking, and `--no-cef` skips it.
+
 Options go after `bash -s --`.  `--uninstall` removes Romacs and leaves
 your init and data:
 
@@ -199,5 +209,23 @@ If you already have a launcher at `~/.local/bin/romacs` for an unpacked
 build, `python3 tools/install-desktop --runtime DIR` registers its desktop
 entry and icon without replacing the launcher. Pass a stable symlink to
 the build as `DIR` to keep the icon in sync when switching builds.
+
+On an Apple silicon Mac, install the Rust toolchain and, from Homebrew,
+`pkgconf fontconfig freetype`. Build Romacs.app and drag it to
+/Applications:
+
+```sh
+tools/build-release
+tools/make-macos-app target/release dist
+open dist
+```
+
+An app built on your own Mac opens with no Gatekeeper warning. The
+command-line programs are inside it: put
+`/Applications/Romacs.app/Contents/Resources/bin` on your `PATH` to run
+`romacs`. Started from Finder, Romacs has the system's `PATH`, not your
+shell's; set `exec-path` in your init file for programs such as Homebrew's.
+For the built-in browser, add an unpacked CEF macOS distribution (the
+minimal build `tools/install.sh` pins) to `romacs-browser-cef-path`.
 
 See [NOTICE](NOTICE) for Romacs's relation to GNU Emacs.

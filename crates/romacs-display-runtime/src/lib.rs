@@ -12,17 +12,14 @@
 // parameters (geometry, handles, callbacks); folding them into structs is a
 // separate refactor, so this bulk category is allowed crate-wide.
 #![allow(clippy::too_many_arguments)]
-// Unsafe code lives in `wayland_guest` alone, behind safe functions.
+// Unsafe code lives in `wayland_guest`, `macos_app` and
+// `macos_input_source` alone, behind safe functions.
 #![deny(unsafe_code)]
-// Off Linux nothing makes a paint host yet (`paint_host::PaintHost::new`
-// needs a Wayland or X11 display), so what only it reaches is unused.
-#![cfg_attr(
-    not(target_os = "linux"),
-    expect(dead_code, reason = "no paint host off Linux until a macOS event loop lands")
-)]
 
+#[cfg(any(target_os = "macos", test))]
+mod app_quit;
 pub mod backend;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod external_frames;
 /// The browser import thread for tests outside this crate.
 #[cfg(all(target_os = "linux", feature = "browser-testing"))]
@@ -30,6 +27,11 @@ pub use external_frames::testing as browser_testing;
 pub(crate) mod clipboard;
 pub mod host_types;
 pub mod input_bridge;
+#[cfg(target_os = "macos")]
+mod macos_app;
+#[cfg(target_os = "macos")]
+#[expect(unsafe_code, reason = "HIToolbox's input sources have no safe binding")]
+mod macos_input_source;
 pub mod paint_host;
 mod presentation;
 mod presentation_feedback;
@@ -71,7 +73,7 @@ pub fn frame_metrics_snapshot() -> FrameSchedSnapshot {
 /// The paints other processes (the browser among them) made that were
 /// imported into their surfaces' textures and dropped since the process
 /// started, (IMPORTED, DROPPED), from any thread.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[must_use]
 pub fn browser_paint_counts() -> (u64, u64) {
     external_frames::paint_counts()
@@ -79,7 +81,7 @@ pub fn browser_paint_counts() -> (u64, u64) {
 
 /// No other process paints a surface off Linux (`external_frames` imports
 /// DMA-BUFs), so none was imported or dropped.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 #[must_use]
 pub fn browser_paint_counts() -> (u64, u64) {
     (0, 0)

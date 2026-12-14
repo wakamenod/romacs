@@ -15,6 +15,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 
 use romacs_browser_proto::frame::{self, Paint, PopupPaint};
+use romacs_browser_proto::shm::{ShmPopup, ShmView};
 use romacs_display_protocol::SurfaceStreamEnd;
 use romacs_browser_proto::{FRAME_CLASS, frame_class};
 use romacs_record::surface::{self, DmabufPaint, RegionMap, SURFACE_CLASS, ShmPaint, surface_class};
@@ -28,6 +29,10 @@ pub(super) enum Event {
     Popup(PopupPaint, Vec<OwnedFd>),
     /// The page's popup widget closed.
     Hide(u64),
+    /// A rectangle of a page's view in a mapped region.
+    ShmView(ShmView),
+    /// A page's popup widget in a mapped region.
+    ShmPopup(ShmPopup),
     /// A region to map, and its descriptor.
     Map(RegionMap, OwnedFd),
     /// A region to forget.
@@ -72,7 +77,7 @@ impl<'a> Reader<'a> {
                     continue;
                 }
                 match record.class {
-                    FRAME_CLASS if matches!(record.kind, frame::PAINT | frame::POPUP_PAINT | frame::POPUP_HIDE) => return self.browser(&record),
+                    FRAME_CLASS if matches!(record.kind, frame::PAINT | frame::POPUP_PAINT | frame::POPUP_HIDE | frame::SHM_VIEW | frame::SHM_POPUP) => return self.browser(&record),
                     SURFACE_CLASS if matches!(record.kind, surface::REGION_MAP | surface::REGION_UNMAP | surface::SHM_PAINT | surface::DMABUF_PAINT) => {
                         return self.surface(&record);
                     }
@@ -97,6 +102,8 @@ impl<'a> Reader<'a> {
                 let fds = self.take(popup.paint.planes.len())?;
                 Event::Popup(popup, fds)
             }
+            frame::SHM_VIEW => Event::ShmView(ShmView::decode(&record.payload).ok()?),
+            frame::SHM_POPUP => Event::ShmPopup(ShmPopup::decode(&record.payload).ok()?),
             _ => Event::Hide(frame::read_hide(&record.payload).ok()?),
         })
     }

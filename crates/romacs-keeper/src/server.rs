@@ -5,21 +5,21 @@
 //! stalls itself. The keeper never reads or writes a kept descriptor.
 //!
 //! Its system calls go through rustix, but for two that no crate in the
-//! lock file covers safely: the SIGCHLD signalfd with its blocked mask
-//! ([`child_signals`]), and the peer's credentials and pidfd ([`peer`]).
+//! lock file covers safely: the SIGCHLD signalfd with its blocked mask,
+//! and the peer's credentials and pidfd ([`crate::sys`]).
 
 use std::collections::VecDeque;
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 
 use romacs_record::{channel, hello, Decoder, Handle, Hello, Reader, Record, Writer};
 use rustix::event::{PollFd, PollFlags, Timespec};
-use rustix::io::FdFlags;
-use rustix::process::{Pid, PidfdFlags, Resource, Signal};
+
+use rustix::process::Resource;
 
 use crate::proto::{self, count, kind};
-use crate::spawn::{self, Spec, Status};
+use crate::spawn::{self, Pidfd, Spec, Status};
 use crate::table::{Attachment, Child, Entry, Table, TABLE_VERSION};
 
 /// How long a closed handle's child has after its signal, and a superseded
@@ -70,54 +70,18 @@ pub fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-fn os(result: libc::c_int) -> io::Result<libc::c_int> {
-    if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result) }
-}
-
-/// A descriptor that reads when SIGCHLD arrives; the signal stays blocked.
-/// Direct calls: rustix has no signalfd, and changes the signal mask and a
-/// disposition only through unsafe runtime functions.
-#[expect(unsafe_code, reason = "sigprocmask and signalfd: see the SAFETY comment")]
-fn child_signals() -> io::Result<OwnedFd> {
-    // SAFETY: the set is initialised by sigemptyset before use; the calls
-    // take it by pointer for their duration. signalfd returns a new
-    // descriptor owned here.
-    // UNSAFE(rustix has no signalfd, and changes the signal mask only unsafely)
-    unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&raw mut set);
-        libc::sigaddset(&raw mut set, libc::SIGCHLD);
-        libc::sigprocmask(libc::SIG_BLOCK, &raw const set, std::ptr::null_mut());
-        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
-        Ok(OwnedFd::from_raw_fd(os(libc::signalfd(-1, &raw const set, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK))?))
-    }
-}
-
 /// The process at the other end of SOCKET: its pid and a pidfd for it,
-/// the one the kernel made at connect, or else one opened on the pid it
-/// recorded then. Both options are read directly: rustix has no
-/// `SO_PEERPIDFD`, and its `SO_PEERCRED` holds the pid as non-zero, which
-/// a peer outside this keeper's pid namespace, reported as 0, would break.
-#[expect(unsafe_code, reason = "getsockopt: see the SAFETY comment")]
-fn peer(socket: &UnixStream) -> io::Result<(i32, OwnedFd)> {
-    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
-    let mut pidfd: RawFd = -1;
-    // SAFETY: each getsockopt writes at most the stated size into a local
-    // of that size. SO_PEERPIDFD's, on success, is a new descriptor owned
-    // here alone.
-    // UNSAFE(rustix has no SO_PEERPIDFD, and its SO_PEERCRED refuses pid 0)
-    let made = unsafe {
-        let mut len: libc::socklen_t = 12;
-        os(libc::getsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut cred).cast(), &raw mut len))?;
-        let mut len: libc::socklen_t = 4;
-        (libc::getsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERPIDFD, (&raw mut pidfd).cast(), &raw mut len) == 0)
-            .then(|| OwnedFd::from_raw_fd(pidfd))
-    };
-    if let Some(pidfd) = made {
-        return Ok((cred.pid, pidfd));
+/// the one the kernel made at connect (on macOS the queue the peer's audit
+/// token proved), or else one opened on the pid it recorded then
+/// ([`crate::sys::peer_pid`]).
+fn peer(socket: &UnixStream) -> io::Result<(i32, Pidfd)> {
+    let (pid, made) = crate::sys::peer_pid(socket.as_fd())?;
+    match made {
+        Some(fd) => Ok((pid, Pidfd::adopt(pid, fd))),
+        // A peer outside the pid namespace, with no pidfd, cannot be named.
+        None if pid == 0 => Err(io::Error::from_raw_os_error(libc::EINVAL)),
+        None => Ok((pid, Pidfd::open(pid)?)),
     }
-    let pid = Pid::from_raw(cred.pid).ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
-    Ok((cred.pid, rustix::process::pidfd_open(pid, PidfdFlags::empty())?))
 }
 
 fn timeout(ms: i32) -> Timespec { Timespec { tv_sec: i64::from(ms / 1000), tv_nsec: i64::from(ms % 1000) * 1_000_000 } }
@@ -126,7 +90,9 @@ fn readable(fd: BorrowedFd<'_>, timeout_ms: i32) -> bool {
     rustix::event::poll(&mut [PollFd::new(&fd, PollFlags::IN)], Some(&timeout(timeout_ms))).is_ok_and(|ready| ready > 0)
 }
 
+#[cfg(target_os = "linux")]
 fn set_cloexec(fd: BorrowedFd<'_>, on: bool) {
+    use rustix::io::FdFlags;
     let _ = rustix::io::fcntl_setfd(fd, if on { FdFlags::CLOEXEC } else { FdFlags::empty() });
 }
 
@@ -151,13 +117,13 @@ impl Keeper {
         let listener = UnixListener::from(table.listener.take().ok_or(io::ErrorKind::InvalidInput)?);
         listener.set_nonblocking(true)?;
         // Orphaned descendants are reparented to this process, which reaps them.
-        let _ = rustix::process::set_child_subreaper(Some(rustix::process::getpid()));
+        crate::sys::become_subreaper();
         let mut limit = rustix::process::getrlimit(Resource::Nofile);
         limit.current = limit.maximum;
         let _ = rustix::process::setrlimit(Resource::Nofile, limit);
         if table.idle_ms == 0 { table.idle_ms = DEFAULT_IDLE_MS; }
-        let mut keeper = Self { table, listener, conns: Vec::new(), signals: child_signals()?, build,
-                                exe_hash: executable_hash(std::path::Path::new("/proc/self/exe")), idle_since: now_ms(), stop: false };
+        let mut keeper = Self { table, listener, conns: Vec::new(), signals: crate::sys::child_signals()?, build,
+                                exe_hash: executable_hash(&crate::sys::own_executable()), idle_since: now_ms(), stop: false };
         // Changes that arrived while no keeper was looking (across an exec).
         keeper.reap();
         Ok(keeper)
@@ -196,8 +162,7 @@ impl Keeper {
             if !revents[2 + index].difference(PollFlags::OUT).is_empty() && !self.conns[index].dead { self.read(index); }
         }
         if ready(1) {
-            let mut buffer = [0u8; 512];
-            while rustix::io::read(&self.signals, &mut buffer).is_ok_and(|read| read > 0) {}
+            crate::sys::drain_child_signals(&self.signals);
             self.reap();
         }
         if ready(0) { self.accept(); }
@@ -479,7 +444,7 @@ impl Keeper {
             if *pid != supersedes {
                 return Err(format!("handle {handle} is owned by session {pid}, which is alive"));
             }
-            let _ = rustix::process::pidfd_send_signal(pidfd, Signal::KILL);
+            let _ = spawn::signal(pidfd, None, libc::SIGKILL);
             if !readable(pidfd.as_fd(), GRACE) {
                 return Err(format!("session {pid}, which owns handle {handle}, did not die"));
             }
@@ -583,11 +548,11 @@ impl Keeper {
 pub fn fresh(path: &std::path::Path) -> io::Result<Table> {
     let _ = std::fs::remove_file(path);
     let listener = crate::address::bind(path)?;
-    let mut entropy = [0u8; 8];
-    let _ = rustix::rand::getrandom(&mut entropy, rustix::rand::GetRandomFlags::empty());
-    Ok(Table { epoch: u64::from_ne_bytes(entropy) | 1, listener: Some(listener.into()), socket_path: path.as_os_str().as_encoded_bytes().to_vec(),
+    Ok(Table { epoch: u64::from_ne_bytes(crate::sys::entropy()) | 1, listener: Some(listener.into()), socket_path: path.as_os_str().as_encoded_bytes().to_vec(),
                idle_ms: DEFAULT_IDLE_MS, ..Table::default() })
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) fn clear_cloexec(fds: &[BorrowedFd<'_>]) { for fd in fds { set_cloexec(*fd, false); } }
+#[cfg(target_os = "linux")]
 pub(crate) fn restore_cloexec(fds: &[BorrowedFd<'_>]) { for fd in fds { set_cloexec(*fd, true); } }

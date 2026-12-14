@@ -60,6 +60,8 @@ impl RenderApp {
     /// a frame the render thread draws again on its own (effects, video)
     /// renders nothing new.
     fn report_rendered(&mut self, frame: u64, presentation: u64, presented: romacs_display_protocol::frame_time::EventTime) {
+        #[cfg(target_os = "macos")]
+        romacs_browser_proto::trace::note("present");
         if let Some(window) = self.frame_windows.get_mut(frame)
             && window.render.reported_presentation < presentation
             && let Some(atlas) = window.render.compositor.glyph_atlas.as_ref()

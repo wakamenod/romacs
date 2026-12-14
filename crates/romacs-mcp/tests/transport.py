@@ -3,6 +3,7 @@ Run: python3 transport.py /absolute/path/to/romacs-mcp
 (cargo test -p romacs-mcp runs it, against that build, from transport.rs.)
 """
 import concurrent.futures
+import errno
 import io
 import json
 import os
@@ -59,6 +60,16 @@ class Lines:
 
     def send(self, message):
         self.write(json.dumps(message).encode() + b"\n")
+
+
+def half_close(peer):
+    """End PEER's writing.  The relay may have closed its end first, which
+    macOS answers with ENOTCONN and Linux does not."""
+    try:
+        peer.shutdown(socket.SHUT_WR)
+    except OSError as e:
+        if e.errno != errno.ENOTCONN:
+            raise
 
 
 def editor_end(peer):
@@ -170,7 +181,7 @@ class Transport(unittest.TestCase):
                 # Deliberately split UTF8 sequences and framing both ways.
                 for byte in data:
                     peer.sendall(bytes([byte]))
-            peer.shutdown(socket.SHUT_WR)
+            half_close(peer)
         self.thread(server)
         for chunk in [payload[:1], payload[1:8], payload[8:]]:
             p.stdin.write(chunk)
@@ -186,7 +197,7 @@ class Transport(unittest.TestCase):
         def server():
             while data := peer.recv(16384):
                 peer.sendall(data)
-            peer.shutdown(socket.SHUT_WR)
+            half_close(peer)
         self.thread(server)
         out, err = p.communicate(payload, timeout=6)
         self.assertEqual(p.returncode, 0)
@@ -347,12 +358,33 @@ class Transport(unittest.TestCase):
         self.listener = socket.socket(socket.AF_UNIX)
         self.listener.bind(self.path)
         self.listener.listen(0)
+        if sys.platform == "darwin":
+            # macOS gives listen(0) the full backlog, and refuses a connect
+            # to a full one at once: the relay's connect fails without
+            # waiting for its deadline.
+            while self.fill_backlog():
+                pass
+            p = self.launch()
+            self.assertEqual(self.finish(p, False, b"connect:"), b"")
+        else:
+            filler = socket.socket(socket.AF_UNIX)
+            self.sockets.append(filler)
+            filler.connect(self.path)
+            p = self.launch()
+            self.assertEqual(self.finish(p, False, b"connect deadline/worker"), b"")
+        self.assertTrue(pathlib.Path(self.path).exists())
+
+    def fill_backlog(self):
+        """Queue one more connection on the listener; false once its
+        backlog refuses it."""
         filler = socket.socket(socket.AF_UNIX)
         self.sockets.append(filler)
-        filler.connect(self.path)
-        p = self.launch()
-        self.assertEqual(self.finish(p, False, b"connect deadline/worker"), b"")
-        self.assertTrue(pathlib.Path(self.path).exists())
+        filler.setblocking(False)
+        try:
+            filler.connect(self.path)
+        except (ConnectionRefusedError, BlockingIOError):
+            return False
+        return True
 
     # The reconnect relay, against a session that accepts and goes silent.
     def relay(self, timeout="30"):

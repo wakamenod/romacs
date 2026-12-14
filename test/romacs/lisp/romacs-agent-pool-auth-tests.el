@@ -228,7 +228,8 @@ OTHER-ERROR replaces the structured code while keeping the error wording."
              (lambda (program &rest _)
                (pcase program
                  ("systemd-run" 1)
-                 ("setsid" 0)
+                 ;; Detached, by the supervisor itself.
+                 ("romacs-agent-host" 0)
                  (_ (ert-fail (list "Unexpected launch program" program)))))))
     (apply launch session argv args))
   (romacs-agent-pool-auth-tests--run-note session))

@@ -39,6 +39,8 @@ romacs-display-protocol.workspace = true
 romacs-logo.workspace = true
 romacs-renderer-wgpu.workspace = true
 romacs-documents = { path = "../romacs-documents" }
+romacs-browser-proto = { path = "../romacs-browser-proto" }
+romacs-record = { path = "../romacs-record" }
 romacs-scene.workspace = true
 kurbo.workspace = true
 
@@ -54,15 +56,19 @@ png.workspace = true
 tracing-subscriber.workspace = true
 romacs-dmabuf = { workspace = true, features = ["testing"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = ["NSArray", "NSData", "NSLocale", "NSString"] }
+objc2-core-foundation = { workspace = true, features = ["CFArray", "CFDictionary", "CFNotificationCenter", "CFNumber", "CFString"] }
+objc2-app-kit = { workspace = true, features = ["NSApplication", "NSImage", "NSMenu", "NSMenuItem", "NSResponder", "NSTextInputClient", "NSTextInputContext"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-clipboard.workspace = true
 rustix = { workspace = true, features = ["fs", "time"] }
 wayland-backend.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
-romacs-browser-proto = { path = "../romacs-browser-proto" }
 romacs-dmabuf.workspace = true
-romacs-record = { path = "../romacs-record" }
 x11rb = { version = "0.13.2", features = ["xinput"] }
 
 [lints]

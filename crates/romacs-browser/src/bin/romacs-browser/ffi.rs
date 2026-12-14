@@ -15,7 +15,8 @@ use std::os::fd::{FromRawFd, OwnedFd};
 // directory of each `-lNAME` it resolves to the rpath (nixpkgs' bintools
 // wrapper, with NIX_STORE unset) would otherwise point the binary at the
 // stub.
-#[link(name = "libcef.so", kind = "dylib", modifiers = "+verbatim")]
+// On macOS it is one of the build's trampolines (`loader.rs`).
+#[cfg_attr(target_os = "linux", link(name = "libcef.so", kind = "dylib", modifiers = "+verbatim"))]
 // SAFETY: UNSAFE(a libcef export the bindings leave out; no crate in Cargo.lock declares it)
 // the signature is `cef_version_info.h`'s.
 unsafe extern "C" {
@@ -58,7 +59,12 @@ pub fn version_info() -> [i32; 8] {
 pub fn adopt(fd: i32) -> std::io::Result<OwnedFd> {
     // HOST(/proc/self/fd, pure): asks whether the descriptor is open, before
     // anything owns it.
+    #[cfg(target_os = "linux")]
     std::fs::symlink_metadata(format!("/proc/self/fd/{fd}"))?;
+    // HOST(/dev/fd, pure): asks whether the descriptor is open, before
+    // anything owns it.
+    #[cfg(target_os = "macos")]
+    std::fs::metadata(format!("/dev/fd/{fd}"))?;
     // SAFETY: UNSAFE(adopting an inherited descriptor by number; no crate in Cargo.lock can)
     // FD is open, checked above before any thread ran, and the session
     // started the helper with its control socket there for this process

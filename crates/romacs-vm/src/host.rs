@@ -28,6 +28,14 @@ mod fs;
 mod inspect;
 mod isolate;
 mod process;
+#[cfg(target_os = "macos")]
+mod proc_table;
+#[cfg(target_os = "macos")]
+mod darwin;
+mod notify;
+#[cfg(target_os = "macos")]
+mod packet_stream;
+mod platform;
 mod quit_wake;
 mod record;
 pub(crate) mod runtime_epoch;
@@ -49,17 +57,22 @@ pub(crate) use clock::{live_run_time, note_collection_time, thread_instructions}
 
 pub use env::{
     BUILD_TREES, EnvList, LAUNCH_MARKERS, RUNTIME_RECORD, SOURCE_LINK, env_snapshot, getenv, has_marker, inherited_env, lisp_env,
-    one_test_process, own_arguments, per_process_env, runtime_lisp, runtime_root, source_directory, take_marker,
+    in_app_bundle, launch_services_argument, one_test_process, own_arguments, per_process_env, runtime_lisp, runtime_root, source_directory, take_marker,
 };
 pub(crate) use env::RUNTIME_EPOCH;
 
 pub use fs::{
     DirEntry, FsUsage, Ids, Input, Probe, ReadDir, absolute, access, canonicalize, chmod, clone_file, close_file, create_dir, create_dir_all,
-    directory_flags, entry_type, fchown, file_metadata, filesystem_type, hard_link, inotify_add_watch, inotify_init, inotify_read,
-    inotify_rm_watch, metadata, names_working_directory, open_child_input, open_input, open_output, posix_acl, probe, random_source, read_dir,
+    entry_type, fchown, file_metadata, hard_link, metadata, names_working_directory, open_child_input, open_input, open_output, posix_acl, probe, random_source, read_dir,
     read_file, read_link, read_to_string, remove_dir, remove_file, rename, rename_noreplace, set_posix_acl, set_times, statvfs, symlink,
     symlink_metadata, sync_all, sync_dir, temp_file, truncate, write,
 };
+#[cfg(target_os = "macos")]
+pub use fs::case_sensitive;
+#[cfg(target_os = "linux")]
+pub use fs::{directory_flags, filesystem_type};
+
+pub use notify::{inotify_add_watch, inotify_init, inotify_possible, inotify_read, inotify_rm_watch};
 
 pub use inspect::{
     InspectAnswer, inspect_answer_since, inspect_enabled, inspect_generation, inspect_listen, inspect_pending, inspect_publish, inspect_raise,
@@ -71,13 +84,13 @@ pub use inspect::{inspect_answer, inspect_enable, inspect_request, inspect_targe
 
 #[cfg(any(test, feature = "test-hooks"))]
 pub use isolate::test_block;
-pub(crate) use isolate::fork_threaded;
+pub(crate) use isolate::{SPAWNER_LOOK, end_if_orphaned, end_with_spawner, fork_threaded};
 pub use isolate::{
     USER_SIGNAL_NAMES, await_gate, catch_isolate_signals, catch_user_signals, clear_user_signal_arrival, drain_isolate_wake, exit_at_once,
     fork_isolate, forked_child, forked_child_reset, interrupt_pending, isolate_wake_fd, limit_termination, open_gate, other_threads, parent_pid,
-    pidfd_send_signal, process_pss, recv_packet, safepoint_pending, send_packet, set_nonblocking, set_parent_death_signal,
-    socketpair, spawn_isolate, take_interrupt, take_terminate_quit, take_user_signal, take_user_signals, terminate_pending, thread_affinity,
-    thread_id, user_signal_waiting,
+    pidfd_passable, pidfd_received, pidfd_send_signal, process_pss, release_inherited_pidfd, recv_packet, safepoint_pending, send_packet,
+    set_nonblocking, set_parent_death_signal, socketpair, spawn_isolate, take_interrupt, take_terminate_quit, take_user_signal,
+    take_user_signals, terminate_pending, thread_affinity, thread_id, user_signal_waiting,
 };
 
 pub use quit_wake::{QuitWake, forget_quit_wake, made_quit_wake, quit_wake};
@@ -92,6 +105,9 @@ pub use process::{
     termination_signal, uid, umask, user_by_name, user_by_uid, with_signals_blocked,
 };
 
+#[cfg(target_os = "macos")]
+pub use proc_table::{ProcessRecord, Task, Usage, process_ids, process_record, process_state};
+
 pub use record::{
     Fact, FactClass, Mode, P_ENV, Pinned, Site, SiteGuard, begin_recipe, class, encoded, end_at_dump_point, enter_build, enter_record, form_site,
     keyed, leave_build, leave_record, mode, replay, same_fact, unrecorded,
@@ -102,7 +118,8 @@ pub(crate) use record::{
 
 pub use store::{
     Flock, StoreOpen, agent_log_gate, close_on_exec, lock, make_store_private, open_store_dir, open_store_file, open_store_file_at,
-    open_world_file, read_sealed, read_store_file, sealed_memfd, store_dir_is_empty, write_store_file,
+    open_own_executable, open_world_file, read_sealed, read_store_file, sealed_memfd, store_dir_is_empty, world_images_possible,
+    write_store_file,
 };
 
 /// rustix's error, as std's.

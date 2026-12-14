@@ -14,6 +14,7 @@
 
 (require 'ert)
 (require 'cl-lib)
+(require 'romacs-test-cef (expand-file-name "romacs-test-cef" (file-name-directory (or load-file-name buffer-file-name))))
 (require 'romacs-browser-mode)
 
 (defconst romacs-browser-log-tests--stub
@@ -172,9 +173,7 @@ is `xdg', unsets `ROMACS_BROWSER_LOG' and binds `XDG_STATE_HOME' inside `dir'."
   (romacs-browser-log-tests--with-temp-log override
     (let* ((cef (expand-file-name "cef" dir))
            (page-file (expand-file-name "index.html" dir)))
-      (make-directory cef t)
-      (write-region "" nil (expand-file-name "libcef.so" cef) nil 'silent)
-      (write-region "" nil (expand-file-name "icudtl.dat" cef) nil 'silent)
+      (romacs-test-cef-runtime cef)
       (write-region "<!doctype html><title>StubLog</title>" nil page-file nil 'silent)
       (romacs-browser-log-tests--run-child
        log-file

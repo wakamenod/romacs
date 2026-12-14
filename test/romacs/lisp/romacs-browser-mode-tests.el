@@ -12,6 +12,7 @@
 
 (require 'ert)
 (require 'cl-lib)
+(require 'romacs-test-cef (expand-file-name "romacs-test-cef" (file-name-directory (or load-file-name buffer-file-name))))
 (require 'seq)
 (require 'romacs-browser-mode)
 
@@ -598,9 +599,8 @@ set in, and the ruler shows over a derived float and gives it back."
           (romacs-browser-helper-program romacs-browser-tests--stub)
           (romacs-browser-cef-path (list cef))
           (romacs-browser-history-file (expand-file-name "history" dir)))
-     (make-directory cef)
-     (dolist (file '("libcef.so" "icudtl.dat")) (write-region "" nil (expand-file-name file cef) nil 'silent))
-     (write-region log nil (expand-file-name "STUB-LOG" cef) nil 'silent)
+     (romacs-test-cef-runtime cef)
+     (write-region log nil (expand-file-name "STUB-LOG" (romacs-test-cef-home cef)) nil 'silent)
      (romacs-browser-shutdown)
      (unwind-protect (progn ,@body)
        (romacs-browser-shutdown)
@@ -761,8 +761,7 @@ tries again."
     (let* ((freed nil) (surfaces 6)
            (url (romacs-browser-tests--file dir "a.html" "<title>A</title>"))
            (bad (expand-file-name "bad-cef" dir)))
-      (make-directory bad)
-      (dolist (file '("libcef.so" "icudtl.dat" "STUB-ABI")) (write-region "" nil (expand-file-name file bad) nil 'silent))
+      (romacs-test-cef-runtime bad "STUB-ABI")
       (cl-letf (((symbol-function 'romacs-browser--bind-surface) (lambda (_page) (setq surfaces (1+ surfaces))))
                 ((symbol-function 'romacs-browser--unbind-surface) (lambda (page surface) (push (cons page surface) freed))))
         (save-window-excursion

@@ -6,6 +6,10 @@
 //! any of it. Failed builds are recorded and retried with a backoff,
 //! refusals kept until their inputs change or a reset, and concurrent
 //! launches share one builder.
+//!
+//! Linux's: world images map at a fixed address and key on ELF, and the
+//! arena refuses them elsewhere (src/world/arena.rs).
+#![cfg(target_os = "linux")]
 use romacs_vm::Vm;
 use romacs_vm::world::arena::{self, Arena};
 use romacs_vm::world::store::{Launch, World};

@@ -190,12 +190,13 @@ mod pbkdf2_tests {
         assert_eq!(pbkdf2_hmac("sha1", &long, b"salt", 2), pbkdf2_hmac("sha1", &{ use sha2::Digest; sha1::Sha1::digest(long).to_vec() }, b"salt", 2));
     }
 
-    // The largest count SCRAM accepts (`sasl-scram-max-iterations').
+    // The largest count SCRAM accepts (`sasl-scram-max-iterations'), in
+    // the thread's CPU time: a loaded machine's wall clock counts others'.
     #[test]
     fn the_largest_count_stays_a_fraction_of_a_second() {
-        let start = std::time::Instant::now();
+        let start = crate::host::thread_cpu_time();
         pbkdf2_hmac("sha1", b"password", b"salt", 100_000).unwrap();
-        let took = start.elapsed();
+        let took = crate::host::thread_cpu_time().saturating_sub(start);
         eprintln!("pbkdf2 sha1 100000 iterations: {took:?}");
         assert!(took.as_millis() < 1000, "{took:?}");
     }

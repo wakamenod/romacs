@@ -85,6 +85,8 @@ use std::time::{Duration, Instant};
 
 pub struct Config {
     pub socket: PathBuf,
+    /// Whether `--server` named SOCKET: then it is checked ([`crate::connect`]).
+    pub named: bool,
     pub session: String,
     pub reply_timeout: Duration,
     /// The record a restart of the server keeps while it is under way.
@@ -347,7 +349,7 @@ impl Relay {
         let (done, answer) = std::sync::mpsc::channel();
         let relay = self.clone();
         std::thread::spawn(move || {
-            let result = crate::inspect_answer(&relay.config.socket);
+            let result = crate::inspect_answer(&relay.config.socket, relay.config.named);
             relay.inspections.fetch_sub(1, Ordering::SeqCst);
             let _ = done.send(result);
         });
@@ -707,7 +709,7 @@ impl Relay {
     /// Connect, say hello and replay the handshake; the connection's
     /// reader runs until it ends.
     fn connect(self: &Arc<Self>) -> bool {
-        let Ok(stream) = UnixStream::connect(&self.config.socket) else { return false };
+        let Ok(stream) = crate::connect(&self.config.socket, self.config.named) else { return false };
         let Ok(reading) = stream.try_clone() else { return false };
         let Ok(control) = stream.try_clone() else { return false };
         let mut state = self.lock();

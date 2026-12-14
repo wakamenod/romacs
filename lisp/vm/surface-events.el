@@ -11,7 +11,9 @@
 ;; VM that skipped it.  The special events a surface's buffer reads, which
 ;; `special-event-map' binds (keymap.rs): each key's edges
 ;; (display_host/key_edges.rs), the pointer over surfaces and its capture
-;; (display_host/surface_pointer.rs), and a surface stream's end
+;; (display_host/surface_pointer.rs), the input method's composition for a
+;; buffer that composes itself (display_host/surface_ime.rs), and a
+;; surface stream's end
 ;; (display_host/surface_streams.rs).  The Rust reads the variables below
 ;; by name.
 
@@ -119,6 +121,57 @@ is `romacs-surface-pointer-function' of the buffer
   (interactive "e")
   (romacs--buffer-call (romacs--surface-pointer-buffer (nth 1 event) (nth 2 event))
                        'romacs-surface-pointer-function (cdr event)))
+
+(defvar romacs-surface-ime-function nil
+  "Function the buffer composes the input method's text with, or nil.
+Non-nil says the buffer composes its text itself, as a web page does:
+while the selected window shows it, the display draws no composition
+of its own, and each step comes as the special event (romacs-surface-ime
+KIND TEXT START END BUFFER), whose global binding in `special-event-map'
+calls the function with the buffer current, as (FUNCTION KIND TEXT START
+END).  A step that comes after its buffer stopped composing goes to
+`romacs-surface-ime-unrouted' instead.
+KIND is `preedit', TEXT the composition and START and END its selection
+in characters (nil without one; an empty TEXT ends the composition
+uncommitted), or `commit', TEXT the text committed.  See
+`romacs-surface-ime-anchor' for where the input method's candidate
+window goes.")
+(make-variable-buffer-local 'romacs-surface-ime-function)
+
+(defvar romacs-surface-ime-anchor nil
+  "Where the buffer's composition stands, or nil while it does not know.
+A list (X Y WIDTH HEIGHT) in the frame's units from its top left: the
+input method's candidate window goes below that rectangle while the
+buffer composes itself (`romacs-surface-ime-function').  A redisplay
+tells the display of a change.")
+(make-variable-buffer-local 'romacs-surface-ime-anchor)
+
+(defvar romacs--surface-ime-asked nil
+  "Non-nil once a buffer set `romacs-surface-ime-function' non-nil.
+Until then a redisplay reads only this, not the selected buffer's values.")
+(add-variable-watcher 'romacs-surface-ime-function
+                      (lambda (_symbol value _operation _where)
+                        (when value (setq romacs--surface-ime-asked t))))
+
+(defun romacs-surface-ime-unrouted (kind text)
+  "Keep TEXT, committed by the input method when no buffer took it, in the
+kill ring and say so.  KIND is the step's kind: a `commit' with text is
+kept, and a `preedit' is dropped, as the composition it showed has ended
+\(its buffer kept the text it showed)."
+  (when (and (eq kind 'commit) (not (string-empty-p text)))
+    (kill-new text)
+    (message "Input method: no buffer took %S; it is in the kill ring" text)))
+
+(defun romacs--surface-ime-dispatch (event)
+  "Call the composing buffer's `romacs-surface-ime-function' with EVENT's fields.
+EVENT is (romacs-surface-ime KIND TEXT START END BUFFER).  BUFFER, the
+buffer the display routed the step to, is nil when it no longer composes
+in the selected window; then `romacs-surface-ime-unrouted' has the step."
+  (interactive "e")
+  (let ((buffer (nth 5 event)))
+    (if (buffer-live-p buffer)
+        (romacs--buffer-call buffer 'romacs-surface-ime-function (take 4 (cdr event)))
+      (romacs-surface-ime-unrouted (nth 1 event) (nth 2 event)))))
 
 (defvar romacs-surface-stream-ended-functions nil
   "Functions called with STREAM-ID and REASON when a surface stream ends.

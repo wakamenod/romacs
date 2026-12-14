@@ -17,6 +17,33 @@ pub fn open_world_file(path: impl AsRef<Path>) -> io::Result<File> {
     blocking("open", "block", || File::open(path))
 }
 
+/// This process's executable, opened for reading, for a world's key.
+///
+/// # Errors
+///
+/// The open's error, as `open_world_file` gives it.
+// HOST(block): a bare open by path, with no O_NONBLOCK: a FIFO there blocks; a regular file is pure
+#[cfg(target_os = "linux")]
+pub fn open_own_executable() -> io::Result<File> { open_world_file("/proc/self/exe") }
+
+/// A world's key names this process's executable by /proc, which macOS
+/// lacks: world images are not available there, and a world says so.
+///
+/// # Errors
+///
+/// Always `Unsupported`.
+// HOST(pure): refuses, touching nothing
+#[cfg(target_os = "macos")]
+pub fn open_own_executable() -> io::Result<File> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "world images are not available on this system"))
+}
+
+/// Whether this system can key a world, and so build or restore one: where
+/// `open_own_executable` opens this process's executable.
+// HOST(pure): which system calls this build makes
+#[must_use]
+pub fn world_images_possible() -> bool { cfg!(target_os = "linux") }
+
 /// How `open_store_file` opens a world store's file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StoreOpen {
@@ -167,12 +194,28 @@ pub fn open_store_dir(path: &Path, create: bool) -> io::Result<OwnedFd> {
 
 /// Whether the directory DIR holds nothing.
 // HOST(pure): reads a world store's regular file or directory, never blocking on what is no file
+#[cfg(target_os = "linux")]
 pub fn store_dir_is_empty(dir: BorrowedFd<'_>) -> io::Result<bool> {
     // A copy shares DIR's offset, as the stream fdopendir made of one did.
     let copy = rustix::io::fcntl_dupfd_cloexec(dir, 0).map_err(os)?;
     let mut buffer = Vec::with_capacity(8192);
     let mut entries = rustix::fs::RawDir::new(&copy, buffer.spare_capacity_mut());
     while let Some(Ok(entry)) = entries.next() {
+        let name = entry.file_name().to_bytes();
+        if name != b"." && name != b".." {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the directory DIR holds nothing. macOS has no getdents: this
+/// reads a stream of DIR reopened, from its first entry.
+// HOST(pure): reads a world store's regular file or directory, never blocking on what is no file
+#[cfg(target_os = "macos")]
+pub fn store_dir_is_empty(dir: BorrowedFd<'_>) -> io::Result<bool> {
+    for entry in rustix::fs::Dir::read_from(dir).map_err(os)? {
+        let entry = entry.map_err(os)?;
         let name = entry.file_name().to_bytes();
         if name != b"." && name != b".." {
             return Ok(false);
@@ -233,6 +276,7 @@ pub fn write_store_file(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::
 /// another process may map or read knowing the bytes cannot change.
 /// Private until sent; a build refuses it.
 // HOST(acquisition, internal): a private memfd, which leaves the process only through a frame's send
+#[cfg(target_os = "linux")]
 pub fn sealed_memfd(bytes: &[u8]) -> io::Result<File> {
     use rustix::fs::MemfdFlags;
     use std::io::Write;
@@ -243,21 +287,66 @@ pub fn sealed_memfd(bytes: &[u8]) -> io::Result<File> {
     Ok(file)
 }
 
+/// BYTES in a file no name reaches and no descriptor writes: macOS has no
+/// memfd and no file seals, so the file is made in the temporary directory
+/// (mode 0600, the user's own `$TMPDIR` by default), opened again
+/// read-only, unlinked, and written through the first descriptor, which is
+/// then closed. The read-only one is returned (`read_sealed`). A process
+/// that dies between the creation and the unlink leaves the name behind,
+/// `romacs-frozen-` and six characters, on an empty file: nothing is
+/// written until no name reaches it, and macOS's own cleaning of the
+/// per-user `$TMPDIR` removes it after three days unread.
+///
+/// # Errors
+/// The file's creation, opening or write.
+// HOST(acquisition, internal): a private file in $TMPDIR, unlinked at once and held read-only, which leaves the process only through a frame's send
+#[cfg(target_os = "macos")]
+pub fn sealed_memfd(bytes: &[u8]) -> io::Result<File> {
+    use std::io::Write;
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    gate(|| "memfd".into())?;
+    let template = std::env::temp_dir().join("romacs-frozen-XXXXXX");
+    let (name, mut writable) = super::sys::temp_file(template.as_os_str().as_bytes())?;
+    let path = PathBuf::from(std::ffi::OsString::from_vec(name));
+    let read_only = File::open(&path);
+    std::fs::remove_file(&path)?;
+    let read_only = read_only?;
+    writable.write_all(bytes)?;
+    Ok(read_only)
+}
+
+#[cfg(target_os = "linux")]
 const SEALS: rustix::fs::SealFlags = rustix::fs::SealFlags::WRITE.union(rustix::fs::SealFlags::SHRINK).union(rustix::fs::SealFlags::GROW);
 
 /// FILE's bytes, when `sealed_memfd`'s seals are on it; a descriptor another
 /// process sent is refused otherwise, since its bytes could change under
-/// the reader.
+/// the reader. macOS has no seals: there FILE must be as `sealed_memfd`
+/// makes it, a regular file of this user's that no name reaches, held
+/// read-only. Its maker could have kept a writable descriptor, which the
+/// seals rule out and this cannot (ledger/divergences/VM2-FROZEN-MACOS-FILE.md).
 // HOST(pure): reads a world store's regular file or directory, never blocking on what is no file
 pub fn read_sealed(file: &File) -> io::Result<Vec<u8>> {
     use std::os::unix::fs::FileExt;
-    if !rustix::fs::fcntl_get_seals(file).is_ok_and(|seals| seals.contains(SEALS)) {
+    #[cfg(target_os = "linux")]
+    let sealed = rustix::fs::fcntl_get_seals(file).is_ok_and(|seals| seals.contains(SEALS));
+    #[cfg(target_os = "macos")]
+    let sealed = read_only_unlinked(file);
+    if !sealed {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "frozen region descriptor is not sealed"));
     }
     let len = usize::try_from(file.metadata()?.len()).map_err(|_| io::Error::other("frozen region too large"))?;
     let mut bytes = vec![0; len];
     file.read_exact_at(&mut bytes, 0)?;
     Ok(bytes)
+}
+
+/// Whether FILE is as macOS's `sealed_memfd` makes it: a regular file of
+/// this user's, linked nowhere, and this descriptor read-only.
+#[cfg(target_os = "macos")]
+fn read_only_unlinked(file: &File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let read_only = rustix::fs::fcntl_getfl(file).is_ok_and(|flags| flags & rustix::fs::OFlags::RWMODE == rustix::fs::OFlags::RDONLY);
+    file.metadata().is_ok_and(|meta| meta.is_file() && meta.nlink() == 0 && meta.uid() == rustix::process::geteuid().as_raw()) && read_only
 }
 
 /// Whether harness logs may be read (`prim/leaf/agent_log.rs`):
@@ -270,4 +359,16 @@ pub fn read_sealed(file: &File) -> io::Result<Vec<u8>> {
 // HOST(acquisition): stands for the crate's opens of harness logs: descriptors made
 pub fn agent_log_gate() -> io::Result<()> {
     gate(|| "agent log".into())
+}
+
+#[cfg(test)]
+mod tests {
+    /// A world's key reads the executable by /proc: macOS refuses it,
+    /// saying world images are not available, rather than a missing file.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_world_key_is_refused_without_proc() {
+        let error = super::open_own_executable().unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+    }
 }

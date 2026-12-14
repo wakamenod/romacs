@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# make-macos-app -- assemble Romacs.app from a release build, on macOS.
+#
+#   tools/make-macos-app BIN_DIR OUT_DIR
+#
+# BIN_DIR holds macOS builds of the programs tools/lib/release-binaries
+# names (tools/build-release: target/release). Writes OUT_DIR/Romacs.app,
+# ad-hoc signed:
+#
+#   Contents/Info.plist
+#   Contents/MacOS/romacs-vm-gui, the app's executable, the other programs,
+#     and romacs-browser, the browser's helper
+#   Contents/Resources/Romacs.icns, made here from macos-app-icon.svg, the
+#     icon the Dock shows for a binary run outside the app
+#   Contents/Resources/share/romacs/{lisp,etc,assets/fonts}
+#   Contents/Resources/bin/romacs, which runs romacs-vm-gui with GNU's Lisp,
+#     and a link to each program in MacOS/ but the helper: the release
+#     tarball's bin/
+#   Contents/Resources/{COPYING,NOTICE}
+#
+# Code is in MacOS/ and data in Resources/, where codesign seals each. The
+# executable finds its tree in the bundle's Resources/ (host::runtime_root),
+# and, started there with no mode argument (as Finder starts it), runs GNU's
+# Lisp. Put Contents/Resources/bin on PATH for the command line.
+#
+# A session finds romacs-browser beside its executable's true name
+# (browser_service.rs), so the helper needs no link in bin/. The app holds
+# no CEF, as Linux's release holds none: the session copies the user's CEF
+# framework (tools/install.sh --with-cef) into a helper bundle of its own
+# when the browser starts (romacs-browser-proto's stage.rs), and the app
+# has no Contents/Frameworks.
+#
+# tools/package-release calls this for the release tarball; a source build
+# calls it on its own target/release (README.md).
+set -euo pipefail
+
+if (($# != 2)); then
+    echo "usage: $0 BIN_DIR OUT_DIR" >&2
+    exit 2
+fi
+if [ "$(uname -s)" != Darwin ]; then
+    echo "make-macos-app: Romacs.app is made on macOS" >&2
+    exit 2
+fi
+bin_dir=$(cd "$1" && pwd)
+mkdir -p "$2"
+out_dir=$(cd "$2" && pwd)
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+app=$out_dir/Romacs.app
+contents=$app/Contents
+
+if [ -e "$app" ]; then
+    echo "make-macos-app: $app already exists" >&2
+    exit 1
+fi
+
+version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$repo/Cargo.toml")
+if [ -z "$version" ]; then
+    echo "make-macos-app: no workspace version in $repo/Cargo.toml" >&2
+    exit 1
+fi
+# The oldest macOS the executable runs on, as its linker recorded it.
+minimum=$(otool -l "$bin_dir/romacs-vm-gui" | awk '$1 == "minos" {print $2; exit}')
+if [ -z "$minimum" ]; then
+    echo "make-macos-app: $bin_dir/romacs-vm-gui records no minimum macOS (minos)" >&2
+    exit 1
+fi
+
+# The release's programs, romacs-vm-gui first: the app's executable.
+# romacs-keeper is beside it, where a session looks for its keeper
+# (romacs-keeper.el). romacs-browser, the helper, is installed apart: it
+# gets no link in bin/.
+programs=()
+while read -ra binaries; do
+    for binary in "${binaries[@]:1}"; do
+        if [ "$binary" != romacs-browser ]; then
+            programs+=("$binary")
+        fi
+    done
+done < "$repo/tools/lib/release-binaries"
+if [ "${programs[0]}" != romacs-vm-gui ]; then
+    echo "make-macos-app: tools/lib/release-binaries does not name romacs-vm-gui first" >&2
+    exit 1
+fi
+mkdir -p "$contents/MacOS" "$contents/Resources/bin" "$contents/Resources/share/romacs/assets"
+for program in "${programs[@]}"; do
+    install -m 0755 "$bin_dir/$program" "$contents/MacOS/$program"
+    ln -s "../../MacOS/$program" "$contents/Resources/bin/$program"
+done
+install -m 0755 "$bin_dir/romacs-browser" "$contents/MacOS/romacs-browser"
+# A later mode argument overrides this one. It follows the links a user
+# makes to it with readlink alone: macOS before 12.3 has no readlink -f.
+cat >"$contents/Resources/bin/romacs" <<'EOF'
+#!/bin/sh
+self=$0
+while [ -L "$self" ]; do
+    link=$(readlink "$self")
+    case $link in
+        /*) self=$link ;;
+        *) self=$(dirname "$self")/$link ;;
+    esac
+done
+exec "$(dirname "$self")/../../MacOS/romacs-vm-gui" --loadup "$@"
+EOF
+chmod 0755 "$contents/Resources/bin/romacs"
+cp -r "$repo/lisp" "$repo/etc" "$contents/Resources/share/romacs/"
+cp -r "$repo/assets/fonts" "$contents/Resources/share/romacs/assets/"
+cp "$repo/COPYING" "$repo/NOTICE" "$contents/Resources/"
+
+# The icon at every size an .icns holds, from the one the Dock shows for a
+# binary run outside the app (crates/romacs-display-runtime/src/macos_app.rs):
+# the window icon on macOS's rounded app tile. sips renders SVG.
+iconset=$(mktemp -d)/Romacs.iconset
+trap 'rm -rf "$(dirname "$iconset")"' EXIT
+mkdir "$iconset"
+sips -s format png -z 1024 1024 "$repo/crates/romacs-display-runtime/assets/macos-app-icon.svg" \
+    --out "$iconset/icon_512x512@2x.png" >/dev/null
+if [ "$(sips -g pixelWidth "$iconset/icon_512x512@2x.png" | awk '/pixelWidth/ {print $2}')" != 1024 ]; then
+    echo "make-macos-app: sips did not render macos-app-icon.svg at 1024 pixels" >&2
+    exit 1
+fi
+for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" "$iconset/icon_512x512@2x.png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+    if [ "$size" != 512 ]; then
+        double=$((size * 2))
+        sips -z "$double" "$double" "$iconset/icon_512x512@2x.png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+    fi
+done
+iconutil -c icns -o "$contents/Resources/Romacs.icns" "$iconset"
+
+# No document types yet: Romacs opens what it is given on its command line.
+cat >"$contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Romacs</string>
+	<key>CFBundleExecutable</key>
+	<string>romacs-vm-gui</string>
+	<key>CFBundleIconFile</key>
+	<string>Romacs.icns</string>
+	<key>CFBundleIdentifier</key>
+	<string>org.romacs.Romacs</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Romacs</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$version</string>
+	<key>CFBundleVersion</key>
+	<string>$version</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>$minimum</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+</dict>
+</plist>
+EOF
+plutil -lint "$contents/Info.plist" >/dev/null
+
+# Ad-hoc: no identity, and not notarized. The programs that are not the
+# app's executable are nested code, signed before the bundle that seals
+# them (codesign's --deep signs in no defined order). Finder's metadata in
+# a bundle fails the signature.
+xattr -cr "$app"
+for program in "${programs[@]:1}"; do
+    codesign --force --sign - --identifier "org.romacs.Romacs.$program" "$contents/MacOS/$program"
+done
+# The helper runs as the bundle the session stages it in: its identifier
+# is that bundle's (stage.rs's BUNDLE_ID).
+codesign --force --sign - --identifier org.romacs.browser "$contents/MacOS/romacs-browser"
+codesign --force --sign - "$app"
+codesign --verify --deep --strict "$app"
+echo "make-macos-app: wrote $app ($version, macOS $minimum or later)"

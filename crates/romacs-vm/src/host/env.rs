@@ -140,6 +140,8 @@ fn located_runtime() -> Result<PathBuf, String> {
     let exe = current_exe().ok();
     let (root, from) = if let Some(dir) = getenv("ROMACS_RUNTIME_ROOT") {
         (PathBuf::from(dir), "ROMACS_RUNTIME_ROOT")
+    } else if let Some(root) = exe.as_deref().and_then(bundled_root) {
+        (root, "share/romacs in the app bundle's Resources")
     } else if let Some(root) = exe.as_deref().and_then(installed_root) {
         (root, "share/romacs beside the executable")
     } else if let Some(root) = exe.as_deref().and_then(Path::parent).filter(|dir| probe(Probe::IsDir, dir.join("lisp"))) {
@@ -161,6 +163,48 @@ fn located_runtime() -> Result<PathBuf, String> {
 fn installed_root(exe: &Path) -> Option<PathBuf> {
     let root = exe.parent()?.parent()?.join("share/romacs");
     probe(Probe::IsDir, root.join("lisp")).then_some(root)
+}
+
+/// `CONTENTS/Resources/share/romacs` for a macOS app bundle's executable
+/// `CONTENTS/MacOS/NAME`, when it holds a `lisp/` directory: a bundle keeps
+/// its code in `MacOS/` and its data in `Resources/` (`tools/make-macos-app`).
+/// EXE is taken by its true name: macOS names a process by the link it was
+/// started through, where Linux's `/proc/self/exe` names the file, and a
+/// link to the app's executable (in the bundle's `bin/`, or on PATH) is the app.
+/// Never on another system.
+fn bundled_root(exe: &Path) -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let root = bundle_contents(&canonicalize(exe).ok()?)?.join("Resources/share/romacs");
+    probe(Probe::IsDir, root.join("lisp")).then_some(root)
+}
+
+/// CONTENTS, for an executable `CONTENTS/MacOS/NAME` whose CONTENTS is a
+/// directory named `Contents`, as in an app bundle.
+fn bundle_contents(exe: &Path) -> Option<&Path> {
+    let code = exe.parent()?;
+    let contents = code.parent()?;
+    (code.file_name()? == "MacOS" && contents.file_name()? == "Contents").then_some(contents)
+}
+
+/// Whether this process is a macOS app bundle's executable
+/// (`Romacs.app/Contents/MacOS/romacs-vm-gui`, by its true name), which
+/// Finder starts with no arguments; never on another system.
+// HOST(pure): reads the executable's path: a query
+#[must_use]
+pub fn in_app_bundle() -> bool {
+    cfg!(target_os = "macos")
+        && current_exe().and_then(canonicalize).is_ok_and(|exe| bundle_contents(&exe).is_some())
+}
+
+/// Whether ARG is the process serial number (`-psn_0_1234`) Launch Services
+/// has passed an app it starts, on some versions of macOS: no argument of
+/// the person's, and dropped as GNU Emacs drops it. Never on another system.
+// HOST(pure): reads an argument it is given: a query
+#[must_use]
+pub fn launch_services_argument(arg: &str) -> bool {
+    cfg!(target_os = "macos") && arg.starts_with("-psn_")
 }
 
 /// The tree [`RUNTIME_RECORD`] beside EXE names, when there is such a file.
@@ -574,5 +618,29 @@ mod tests {
         std::fs::create_dir_all(prefix.join("share/romacs/lisp")).unwrap();
         assert_eq!(installed_root(&exe), Some(prefix.join("share/romacs")));
         std::fs::remove_dir_all(&prefix).unwrap();
+    }
+
+    /// A macOS app bundle finds its runtime tree in its `Resources/`, also
+    /// through a link to its executable; any other system, or a `MacOS/`
+    /// outside a `Contents/`, has none there.
+    #[test]
+    fn bundled_root_is_in_the_bundle_resources() {
+        let dir = std::env::temp_dir().join(format!("romacs-bundled-root-{}", std::process::id()));
+        let bundle = dir.join("Romacs.app");
+        let exe = bundle.join("Contents/MacOS/romacs-vm-gui");
+        assert_eq!(bundle_contents(&exe), Some(bundle.join("Contents").as_path()));
+        assert_eq!(bundle_contents(&bundle.join("MacOS/romacs-vm-gui")), None);
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"").unwrap();
+        assert_eq!(bundled_root(&exe), None);
+        std::fs::create_dir_all(bundle.join("Contents/Resources/share/romacs/lisp")).unwrap();
+        let found = cfg!(target_os = "macos")
+            .then(|| std::fs::canonicalize(bundle.join("Contents/Resources/share/romacs")).unwrap());
+        assert_eq!(bundled_root(&exe), found);
+        assert_eq!(installed_root(&exe), None);
+        let link = dir.join("romacs-vm-gui");
+        std::os::unix::fs::symlink(&exe, &link).unwrap();
+        assert_eq!(bundled_root(&link), found);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

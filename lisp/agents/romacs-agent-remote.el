@@ -600,7 +600,7 @@ of a name wins."
 (defun romacs-agent-remote--socket (name)
   "The local socket `romacs-relay connect' listens on for the machine NAME:
 in a directory of its own, which the relay makes the user's alone (the
-editor makes `romacs-agent--runtime-root' 0755)."
+editor may make `romacs-agent--runtime-root' 0755)."
   (expand-file-name (format "remote/%s.sock" (substring (secure-hash 'sha256 name) 0 16))
                     (romacs-agent--runtime-root)))
 
@@ -613,9 +613,7 @@ temporary name, 17, after it), or when ssh would read its name otherwise
   (let ((dir (expand-file-name "ssh" (romacs-agent--runtime-root))))
     (when (and (<= (+ (string-bytes dir) 1 40 17) romacs-agent-remote--socket-path-most)
                (not (string-match-p "[[:space:]%\"'$\\]" dir)))
-      (make-directory dir t)
-      (set-file-modes dir #o700)
-      dir)))
+      (romacs-agent--private-directory dir))))
 
 (defconst romacs-agent-remote--owner-socket
   "\"$XDG_RUNTIME_DIR\"/romacs/agents/service/service-relay.sock"

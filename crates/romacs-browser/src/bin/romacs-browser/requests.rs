@@ -27,7 +27,12 @@ const END_GRACE_MS: i64 = 5000;
 
 /// The most paints a second a framed page makes: a display's rate, and
 /// what the frame socket is measured at.
+#[cfg(not(target_os = "macos"))]
 const FRAME_RATE: i32 = 120;
+/// On macOS a page paints in memory and each paint is copied on the CPU:
+/// 60 a second, most displays' rate, which halves an animation's work.
+#[cfg(target_os = "macos")]
+const FRAME_RATE: i32 = 60;
 
 /// Fallback bound before launching a bootstrapped page if its `DevTools`
 /// registration acks never arrive.
@@ -85,7 +90,7 @@ fn host(page: u64) -> Option<BrowserHost> { browser(page)?.host() }
 fn carry(request: Request) {
     match request {
         Request::Key { page, .. } | Request::Text { page, .. } | Request::Mouse { page, .. } | Request::Navigate { page, .. }
-        | Request::Go { page, .. } => match state::with(|helper| helper.offer(page, request)) {
+        | Request::Go { page, .. } | Request::Ime { page, .. } => match state::with(|helper| helper.offer(page, request)) {
             Some(Offer::Now(request)) => perform(request),
             Some(Offer::Held(Some(hold))) => arm(page, hold),
             _ => {}
@@ -138,7 +143,7 @@ fn perform(request: Request) {
         // A display arrives only before CEF starts, from a session that
         // gave a frame socket; once pages run it changes nothing.
         Request::Display { .. } | Request::Hidden { .. } => {}
-        Request::Key { page, .. } | Request::Text { page, .. } | Request::Mouse { page, .. } => give(page, &request),
+        Request::Key { page, .. } | Request::Text { page, .. } | Request::Mouse { page, .. } | Request::Ime { page, .. } => give(page, &request),
         Request::PromptReply { prompt, ok, values } => crate::prompts::reply(prompt, ok, &values),
         Request::Download { download, action } => crate::downloads::act(download, action),
         Request::PopupIds { base } => { state::with(|helper| helper.popup_ids(base)); }
@@ -170,6 +175,7 @@ fn give(page: u64, input: &Request) {
         }
         Request::Key { key, mods, text, .. } => crate::keys::press(page, &host, *key, *mods, text),
         Request::Text { text, .. } => crate::keys::commit(page, &host, text),
+        Request::Ime { ime, .. } => crate::ime::step(&host, ime),
         Request::Mouse { action, x, y, mods, .. } => {
             let held = state::with(|helper| helper.buttons(page, *action)).unwrap_or(0);
             crate::pointer::act(&host, *action, (*x, *y), *mods, held);
@@ -358,8 +364,17 @@ fn windowless(framed: bool) -> (WindowInfo, BrowserSettings) {
 
 /// Make WINDOW and SETTINGS a page's, as [`windowless`] says.
 pub fn make_windowless(window: &mut WindowInfo, settings: &mut BrowserSettings, framed: bool) {
-    *window = window.clone().set_as_windowless(0);
-    window.shared_texture_enabled = i32::from(framed);
+    #[cfg(target_os = "linux")]
+    {
+        *window = window.clone().set_as_windowless(0);
+        window.shared_texture_enabled = i32::from(framed);
+    }
+    // macOS: no parent view, and pixels rather than shared textures (`paint.rs`).
+    #[cfg(target_os = "macos")]
+    {
+        *window = window.clone().set_as_windowless(std::ptr::null_mut());
+        window.shared_texture_enabled = 0;
+    }
     if framed {
         settings.windowless_frame_rate = FRAME_RATE;
     }

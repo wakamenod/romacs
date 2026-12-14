@@ -1,0 +1,1 @@
+romacs--isolate-signal: a signal by name as signal-process takes it, so isolate.el names SIGUSR1 rather than its Linux number

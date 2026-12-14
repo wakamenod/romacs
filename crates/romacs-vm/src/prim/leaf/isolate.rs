@@ -67,8 +67,8 @@ impl Leaf<'_> {
         self.vm.isolate_take(id).map_err(Fault::Error)
     }
 
-    pub(crate) fn isolate_signal(&mut self, id: u64, signal: i64) -> Out {
-        self.vm.isolate_signal(id, signal as i32).map_err(Fault::Error)?;
+    pub(crate) fn isolate_signal(&mut self, id: u64, signal: i32) -> Out {
+        self.vm.isolate_signal(id, signal).map_err(Fault::Error)?;
         Ok(Value::NIL)
     }
 

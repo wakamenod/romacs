@@ -36,9 +36,11 @@ mod popup;
 mod reader;
 mod regions;
 mod shared;
+#[cfg(target_os = "macos")]
+mod staging;
 
 pub(crate) use shared::{Binding, Gpu, Install, Key, Shared, StreamId};
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 use shared::lock;
 
 use std::os::unix::net::UnixStream;
@@ -62,9 +64,9 @@ static DROPPED: AtomicU64 = AtomicU64::new(0);
 pub fn paint_counts() -> (u64, u64) { (IMPORTED.load(Ordering::Relaxed), DROPPED.load(Ordering::Relaxed)) }
 
 /// The stream the tests' peers paint on, and their producer KEY.
-#[cfg(any(test, feature = "browser-testing"))]
+#[cfg(all(any(test, feature = "browser-testing"), target_os = "linux"))]
 const STREAM: StreamId = StreamId(1);
-#[cfg(any(test, feature = "browser-testing"))]
+#[cfg(all(any(test, feature = "browser-testing"), target_os = "linux"))]
 fn key(producer: u64) -> Key { Key { stream: STREAM, producer } }
 
 /// The ack a paint gets, in its class.
@@ -74,14 +76,23 @@ enum Ack {
     Browser(u64, u64),
     /// A `surface-frames` paint of (producer, seq).
     Surface(u64, u64),
+    /// A `browser-frames` rectangle of (page, seq) that could not be
+    /// placed: the helper is asked for the whole view first.
+    Whole(u64, u64),
 }
 
 impl Ack {
-    /// The ack's record, as SEQ of this side's records.
-    fn encode(self, seq: u64, out: &mut Vec<u8>) {
+    /// The ack's records, numbered from SEQ of this side's records on.
+    fn encode(self, seq: &mut u64, out: &mut Vec<u8>) {
+        *seq += 1;
         match self {
-            Ack::Browser(page, painted) => romacs_record::record::encode(seq, FRAME_CLASS, frame::ACK, &frame::ack(page, painted), out),
-            Ack::Surface(producer, painted) => romacs_record::record::encode(seq, SURFACE_CLASS, surface::ACK, &surface::ack(producer, painted), out),
+            Ack::Browser(page, painted) => romacs_record::record::encode(*seq, FRAME_CLASS, frame::ACK, &frame::ack(page, painted), out),
+            Ack::Whole(page, painted) => {
+                romacs_record::record::encode(*seq, FRAME_CLASS, frame::WHOLE, &romacs_browser_proto::shm::whole(page), out);
+                *seq += 1;
+                romacs_record::record::encode(*seq, FRAME_CLASS, frame::ACK, &frame::ack(page, painted), out);
+            }
+            Ack::Surface(producer, painted) => romacs_record::record::encode(*seq, SURFACE_CLASS, surface::ACK, &surface::ack(producer, painted), out),
         }
     }
 }
@@ -117,9 +128,8 @@ fn serve(id: StreamId, stream: &UnixStream, shared: Arc<Shared>, wake: impl Fn()
                 return SurfaceStreamEnd::Error;
             }
         };
-        seq += 1;
         let mut bytes = Vec::new();
-        ack.encode(seq, &mut bytes);
+        ack.encode(&mut seq, &mut bytes);
         if let Err(error) = romacs_record::channel::send_all(stream, &bytes, &[]) {
             return reader::end_of(&error);
         }
@@ -146,6 +156,8 @@ fn ack_of(event: &Event) -> Option<Ack> {
     match event {
         Event::Paint(paint, _) => Some(Ack::Browser(paint.page, paint.seq)),
         Event::Popup(popup, _) => Some(Ack::Browser(popup.paint.page, popup.paint.seq)),
+        Event::ShmView(view) => Some(Ack::Browser(view.paint.producer, view.paint.seq)),
+        Event::ShmPopup(popup) => Some(Ack::Browser(popup.paint.producer, popup.paint.seq)),
         Event::Shm(paint) => Some(Ack::Surface(paint.producer, paint.seq)),
         Event::Dmabuf(paint, _) => Some(Ack::Surface(paint.producer, paint.seq)),
         Event::Invalid(id, _) => id.map(|(producer, seq)| Ack::Surface(producer, seq)),
@@ -153,11 +165,12 @@ fn ack_of(event: &Event) -> Option<Ack> {
     }
 }
 
-#[cfg(test)]
+// These tests import DMA-BUFs: Linux's.
+#[cfg(all(test, target_os = "linux"))]
 mod tests;
 #[cfg(test)]
 mod shm_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) mod helper_tests;
-#[cfg(any(test, feature = "browser-testing"))]
+#[cfg(all(any(test, feature = "browser-testing"), target_os = "linux"))]
 pub mod testing;

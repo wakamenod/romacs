@@ -7,7 +7,6 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
-use super::os;
 use super::record::{Fact, building, capturing, gate, p_read, pinned_clock, pinned_seed};
 use super::sys;
 
@@ -155,11 +154,16 @@ pub fn collection_time() -> Duration {
 }
 
 /// The time since boot, suspended time included (`CLOCK_BOOTTIME`), as
-/// GNU's get_host_uptime reads it; None where the clock is missing.
+/// GNU's `get_host_uptime` reads it; None where the clock is missing. macOS's
+/// `CLOCK_MONOTONIC` is that clock: it counts from boot, through sleep.
 // HOST(pure): a clock, a meter or entropy: a query
 pub fn boot_clock() -> Option<Duration> {
+    #[cfg(target_os = "linux")]
+    const BOOT: rustix::time::DynamicClockId<'static> = rustix::time::DynamicClockId::Boottime;
+    #[cfg(target_os = "macos")]
+    const BOOT: rustix::time::DynamicClockId<'static> = rustix::time::DynamicClockId::Known(rustix::time::ClockId::Monotonic);
     crate::host_calls::counted("boot-clock", || {
-        let t = rustix::time::clock_gettime_dynamic(rustix::time::DynamicClockId::Boottime).ok()?;
+        let t = rustix::time::clock_gettime_dynamic(BOOT).ok()?;
         Some(Duration::new(t.tv_sec as u64, t.tv_nsec as u32))
     })
 }
@@ -169,11 +173,7 @@ pub fn boot_clock() -> Option<Duration> {
 // HOST(pure): a clock, a meter or entropy: a query
 pub fn memory_info() -> Option<[u64; 4]> {
     p_read(Fact::Machine, "memory-info".into());
-    crate::host_calls::counted("memory-info", || {
-        let si = rustix::system::sysinfo();
-        let unit = u64::from(si.mem_unit);
-        Some([si.totalram as u64 * unit, si.freeram as u64 * unit, si.totalswap as u64 * unit, si.freeswap as u64 * unit])
-    })
+    crate::host_calls::counted("memory-info", sys::memory_info)
 }
 
 /// getloadavg(3): the 1, 5 and 15 minute averages, as glibc derives them
@@ -181,9 +181,7 @@ pub fn memory_info() -> Option<[u64; 4]> {
 // HOST(pure): a clock, a meter or entropy: a query
 pub fn load_average() -> Option<Vec<f64>> {
     p_read(Fact::Machine, "load-average".into());
-    crate::host_calls::counted("load-average", || {
-        Some(rustix::system::sysinfo().loads.iter().map(|&load| load as f64 / 65536.0).collect())
-    })
+    crate::host_calls::counted("load-average", sys::load_average)
 }
 
 /// The memory page size in bytes (`getpagesize`).
@@ -285,23 +283,7 @@ pub fn random_seed() -> io::Result<[u8; 4]> {
 pub fn cpu_sampler(interval: u64, ticks: std::sync::Arc<std::sync::atomic::AtomicU64>) -> io::Result<std::sync::mpsc::Sender<()>> {
     gate(|| "cpu profiler sampler".into())?;
     let clock = sys::ThreadCpuClock::of_this_thread()?;
-    let cpu_time = move || clock.now();
-    // A thread allowed only one CPU shares it with the sampler, which
-    // never sees it there: for it, runnable has to stand for running.
-    // Read once: an affinity changed later takes a profiler restart.
-    let alone = rustix::thread::sched_getaffinity(None).map_err(os)?.count() == 1;
-    let stat = File::open("/proc/thread-self/stat")?;
-    // stat's third field, after the parenthesized command name.
-    let runnable = move || {
-        use std::os::unix::fs::FileExt;
-        let mut text = [0u8; 512];
-        let n = stat.read_at(&mut text, 0).ok()?;
-        let close = text[..n].iter().rposition(|&b| b == b')')?;
-        Some(text.get(close + 2) == Some(&b'R'))
-    };
-    // A clock read is a system call, so a thread on a CPU has run between
-    // two of them; a waiting one has not.
-    let running = move || Some(cpu_time()? < cpu_time()? || alone && runnable()?);
+    let running = running_check(clock)?;
     running().ok_or_else(|| io::Error::other("unreadable thread CPU clock"))?;
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
     let period = Duration::from_nanos(interval.max(100_000));
@@ -317,6 +299,38 @@ pub fn cpu_sampler(interval: u64, ticks: std::sync::Arc<std::sync::atomic::Atomi
         }
     })?;
     Ok(stop)
+}
+
+/// Whether the thread CLOCK reads is on a CPU, as `cpu_sampler` asks.
+#[cfg(target_os = "linux")]
+fn running_check(clock: sys::ThreadCpuClock) -> io::Result<impl Fn() -> Option<bool> + Send + 'static> {
+    let cpu_time = move || clock.now();
+    // A thread allowed only one CPU shares it with the sampler, which
+    // never sees it there: for it, runnable has to stand for running.
+    // Read once: an affinity changed later takes a profiler restart.
+    let alone = rustix::thread::sched_getaffinity(None).map_err(super::os)?.count() == 1;
+    let stat = File::open("/proc/thread-self/stat")?;
+    // stat's third field, after the parenthesized command name.
+    let runnable = move || {
+        use std::os::unix::fs::FileExt;
+        let mut text = [0u8; 512];
+        let n = stat.read_at(&mut text, 0).ok()?;
+        let close = text[..n].iter().rposition(|&b| b == b')')?;
+        Some(text.get(close + 2) == Some(&b'R'))
+    };
+    // A clock read is a system call, so a thread on a CPU has run between
+    // two of them; a waiting one has not.
+    Ok(move || Some(cpu_time()? < cpu_time()? || alone && runnable()?))
+}
+
+/// Whether the thread CLOCK reads is on a CPU, as `cpu_sampler` asks: its
+/// Mach run state, which says running for a thread on a CPU and for one
+/// waiting for a CPU, as Linux's `R' does. Its CPU clock counts
+/// microseconds, too coarse to tell two reads apart.
+#[cfg(target_os = "macos")]
+#[expect(clippy::unnecessary_wraps, reason = "Linux's twin opens /proc, which can fail")]
+fn running_check(clock: sys::ThreadCpuClock) -> io::Result<impl Fn() -> Option<bool> + Send + 'static> {
+    Ok(move || clock.running())
 }
 
 /// The first sampling deadline after NOW, on DUE's period: a late wake

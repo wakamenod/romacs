@@ -18,6 +18,19 @@ fn dimension(value: Value) -> R<u32> {
     value.integer_value().and_then(|n| u32::try_from(n).ok()).map(|n| n.max(1)).ok_or_else(|| Fault::Wrong("natnump", value))
 }
 
+/// What `romacs-browser--open`'s plist says beyond the page itself.
+struct OpenPlist {
+    cef_path: Vec<PathBuf>,
+    profile: Option<PathBuf>,
+    helper: Option<PathBuf>,
+    switches: Vec<String>,
+}
+
+/// VALUE as an offset into a composition's text, in characters.
+fn offset_of(value: Value) -> R<u32> {
+    value.integer_value().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", value))
+}
+
 /// VALUE as a pixel coordinate.
 fn coordinate(value: Value) -> R<i32> {
     value.integer_value().and_then(|n| i32::try_from(n).ok()).ok_or_else(|| Fault::Wrong("fixnump", value))
@@ -53,9 +66,12 @@ impl Leaf<'_> {
     }
 
     /// DIRS, a list of directory names.
-    fn browser_dirs(&mut self, dirs: Value) -> R<Vec<PathBuf>> {
-        let dirs = self.vm.list_values(dirs).map_err(|_| Fault::Wrong("listp", dirs))?;
-        dirs.into_iter().map(|dir| self.string_text(dir).map(PathBuf::from)).collect()
+    fn browser_dirs(&mut self, dirs: Value) -> R<Vec<PathBuf>> { Ok(self.browser_strings(dirs)?.into_iter().map(PathBuf::from).collect()) }
+
+    /// LIST, a list of strings, as their texts.
+    fn browser_strings(&mut self, list: Value) -> R<Vec<String>> {
+        let items = self.vm.list_values(list).map_err(|_| Fault::Wrong("listp", list))?;
+        items.into_iter().map(|item| self.string_text(item)).collect()
     }
 
     /// `romacs-browser--cef-runtime` DIRS: the directory of the first CEF
@@ -66,20 +82,22 @@ impl Leaf<'_> {
         Ok(found.map_or(Value::NIL, |dir| self.browser_text(&dir.to_string_lossy())))
     }
 
-    /// `romacs-browser--open`'s PLIST: `:cef-path`, `:profile`, `:helper`.
-    fn browser_open_plist(&mut self, plist: Value) -> R<(Vec<PathBuf>, Option<PathBuf>, Option<PathBuf>)> {
+    /// `romacs-browser--open`'s PLIST: `:cef-path`, `:profile`, `:helper`, `:switches`.
+    fn browser_open_plist(&mut self, plist: Value) -> R<OpenPlist> {
         let dirs = self.browser_plist_get(plist, ":cef-path")?;
         let cef_path = self.browser_dirs(dirs)?;
         let profile = self.browser_plist_get(plist, ":profile")?;
         let helper = self.browser_plist_get(plist, ":helper")?;
-        Ok((cef_path, self.browser_path(profile)?, self.browser_path(helper)?))
+        let switches = self.browser_plist_get(plist, ":switches")?;
+        let switches = self.browser_strings(switches)?;
+        Ok(OpenPlist { cef_path, profile: self.browser_path(profile)?, helper: self.browser_path(helper)?, switches })
     }
 
     /// `romacs-browser--open` URL WIDTH HEIGHT SCALE HIDDEN PLIST: the new page's id.
     pub(crate) fn browser_open(&mut self, url: Value, size: (Value, Value), scale: Value, hidden: Value, plist: Value) -> Out {
-        let (cef_path, profile, helper) = self.browser_open_plist(plist)?;
+        let OpenPlist { cef_path, profile, helper, switches } = self.browser_open_plist(plist)?;
         let open = BrowserOpen { url: self.string_text(url)?, width: dimension(size.0)?, height: dimension(size.1)?,
-                                 scale: self.browser_scale(scale)?, hidden: hidden != Value::NIL, cef_path, profile, helper };
+                                 scale: self.browser_scale(scale)?, hidden: hidden != Value::NIL, cef_path, profile, helper, switches };
         let id = self.vm.with_browser_host(|host| host.open(&open)).map_err(Fault::Error)?.map_err(Fault::Error)?;
         Value::integer(i64::try_from(id).map_err(|e| Fault::Error(e.to_string()))?).map_err(Fault::Error)
     }
@@ -198,6 +216,23 @@ impl Leaf<'_> {
     pub(crate) fn browser_type_text(&mut self, id: Value, text: Value) -> Out {
         let (page, text) = (page_id(id)?, self.string_text(text)?);
         self.browser_do(|host| host.text(page, &text))
+    }
+
+    pub(crate) fn browser_ime(&mut self, id: Value, action: Value, text: Value, (start, end): (Value, Value)) -> Out {
+        let page = page_id(id)?;
+        let ime = match self.symbol_name(action)?.as_str() {
+            "compose" => {
+                let text = self.string_text(text)?;
+                let length = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+                let offset = |value: Value| if value == Value::NIL { Ok(length) } else { offset_of(value) };
+                crate::BrowserIme::Compose { start: offset(start)?, end: offset(end)?, text }
+            }
+            "commit" => crate::BrowserIme::Commit(self.string_text(text)?),
+            "finish" => crate::BrowserIme::Finish,
+            "cancel" => crate::BrowserIme::Cancel,
+            _ => return Err(Fault::Error("IME step must be compose, commit, finish or cancel".into())),
+        };
+        self.browser_do(|host| host.ime(page, &ime))
     }
 
     pub(crate) fn browser_resize(&mut self, id: Value, width: Value, height: Value, scale: Value) -> Out {

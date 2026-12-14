@@ -1,4 +1,4 @@
-//! Isolate worker processes (`isolate.rs`): their seqpacket control sockets,
+//! Isolate worker processes (`isolate.rs`): their packet control sockets,
 //! passed descriptors, isolate and user signals, zygote/mark-twin forks, and
 //! thread/process inspection helpers.
 use std::ffi::OsString;
@@ -23,12 +23,16 @@ pub fn set_nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
 
 /// A connected pair of close-on-exec, nonblocking `SOCK_SEQPACKET` sockets:
 /// one packet per `send_packet`, received whole or not at all; a full
-/// buffer makes a send fail with `WouldBlock` rather than wait.
+/// buffer makes a send fail with `WouldBlock` rather than wait. macOS has
+/// no unix `SOCK_SEQPACKET`, so there a stream pair carries the same
+/// packets (`packet_stream::pair`).
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
 pub fn socketpair() -> io::Result<(OwnedFd, OwnedFd)> {
-    use rustix::net::{AddressFamily, SocketFlags, SocketType};
     gate(|| "socketpair".into())?;
-    rustix::net::socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None).map_err(os)
+    #[cfg(target_os = "linux")]
+    { super::platform::socketpair(rustix::net::SocketType::SEQPACKET, true).map_err(os) }
+    #[cfg(target_os = "macos")]
+    { super::packet_stream::pair() }
 }
 
 /// BYTES as one packet on SOCKET, with FD passed beside it (`SCM_RIGHTS`);
@@ -36,12 +40,16 @@ pub fn socketpair() -> io::Result<(OwnedFd, OwnedFd)> {
 // HOST(escape): a packet to an isolate worker: a send
 pub fn send_packet(socket: BorrowedFd<'_>, bytes: &[u8], fd: Option<BorrowedFd<'_>>) -> io::Result<()> {
     gate(|| "sendmsg".into())?;
-    sendmsg_packet(socket, bytes, fd)
+    #[cfg(target_os = "linux")]
+    { sendmsg_packet(socket, bytes, fd) }
+    #[cfg(target_os = "macos")]
+    { super::packet_stream::send(socket, bytes, fd) }
 }
 
 /// `send_packet`'s sendmsg.
+#[cfg(target_os = "linux")]
 fn sendmsg_packet(socket: BorrowedFd<'_>, bytes: &[u8], fd: Option<BorrowedFd<'_>>) -> io::Result<()> {
-    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage};
     let fds = fd.as_slice();
     let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut control = SendAncillaryBuffer::new(&mut space);
@@ -49,7 +57,7 @@ fn sendmsg_packet(socket: BorrowedFd<'_>, bytes: &[u8], fd: Option<BorrowedFd<'_
         control.push(SendAncillaryMessage::ScmRights(fds));
     }
     loop {
-        match rustix::net::sendmsg(socket, &[io::IoSlice::new(bytes)], &mut control, SendFlags::NOSIGNAL) {
+        match rustix::net::sendmsg(socket, &[io::IoSlice::new(bytes)], &mut control, rustix::net::SendFlags::NOSIGNAL) {
             Ok(_) => return Ok(()),
             Err(rustix::io::Errno::INTR) => {}
             Err(error) => return Err(os(error)),
@@ -63,12 +71,21 @@ fn sendmsg_packet(socket: BorrowedFd<'_>, bytes: &[u8], fd: Option<BorrowedFd<'_
 // HOST(block): one packet, consumed; an inherited socket whose O_NONBLOCK could not be set can wait
 // (rule 2); on socketpair's nonblocking sockets it never does: a take. SCM_RIGHTS fds are part of it
 pub fn recv_packet(socket: BorrowedFd<'_>, capacity: usize) -> io::Result<Option<(Vec<u8>, Vec<OwnedFd>)>> {
-    use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags};
+    #[cfg(target_os = "linux")]
+    { recvmsg_packet(socket, capacity) }
+    #[cfg(target_os = "macos")]
+    { super::packet_stream::recv(socket, capacity) }
+}
+
+/// `recv_packet`'s recvmsg.
+#[cfg(target_os = "linux")]
+fn recvmsg_packet(socket: BorrowedFd<'_>, capacity: usize) -> io::Result<Option<(Vec<u8>, Vec<OwnedFd>)>> {
+    use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, ReturnFlags};
     let mut bytes = vec![0u8; capacity];
     let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(8))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let received = loop {
-        match rustix::net::recvmsg(socket, &mut [io::IoSliceMut::new(&mut bytes)], &mut control, RecvFlags::CMSG_CLOEXEC) {
+        match rustix::net::recvmsg(socket, &mut [io::IoSliceMut::new(&mut bytes)], &mut control, rustix::net::RecvFlags::CMSG_CLOEXEC) {
             Ok(received) => break received,
             Err(rustix::io::Errno::INTR) => {}
             Err(error) => return Err(os(error)),
@@ -88,16 +105,78 @@ pub fn recv_packet(socket: BorrowedFd<'_>, capacity: usize) -> io::Result<Option
 
 /// `PIDFD_SIGNAL_PROCESS_GROUP` (linux/pidfd.h, Linux 6.9): SIGNAL goes to
 /// the process group of the process PIDFD names.
+#[cfg(target_os = "linux")]
 const PIDFD_SIGNAL_PROCESS_GROUP: libc::c_uint = 1 << 2;
 
-/// SIGNAL through PIDFD, to the process or, with GROUP, to its whole
-/// process group (Linux 6.9 and later; `EINVAL` before). A pidfd names one
-/// process for good, so this never reaches a reused pid: a reaped process
-/// gives `ESRCH`, while its group, still alive without it, is signalled.
+/// SIGNAL through PIDFD, to the process PID names or, with GROUP, to its
+/// whole process group (Linux 6.9 and later; `EINVAL` before). A pidfd
+/// names one process for good, so this never reaches a reused pid: a
+/// reaped process gives `ESRCH`, while its group, still alive without it,
+/// is signalled. PID is macOS's alone.
+///
+/// # Errors
+/// `ESRCH` once the process is reaped, `EINVAL` for a group before Linux
+/// 6.9, or the call's other errors.
+#[cfg(target_os = "linux")]
 // HOST(escape): a signal to a process
-pub fn pidfd_send_signal(pidfd: BorrowedFd<'_>, signal: i32, group: bool) -> io::Result<()> {
+pub fn pidfd_send_signal(pidfd: BorrowedFd<'_>, pid: i32, signal: i32, group: bool) -> io::Result<()> {
     gate(|| format!("pidfd signal {signal}"))?;
+    let _ = pid;
     sys::pidfd_send_signal(pidfd, signal, if group { PIDFD_SIGNAL_PROCESS_GROUP } else { 0 })
+}
+
+/// SIGNAL to PID or, with GROUP, to the process group PID leads, while
+/// PIDFD, a kqueue watching PID's exit (`pidfd_open`), says it has not
+/// exited; after, `ESRCH`. A worker this process spawned is its own child,
+/// unreaped until it is waited for, so its pid stays its own while it is
+/// signalled. A zygote's child is its zygote's to reap: between the queue's
+/// answer and the kill it could exit, be reaped and its pid be taken
+/// again. That window is a few instructions wide; closing it needs a
+/// signal by process identity, which macOS lacks.
+///
+/// # Errors
+/// `ESRCH` once the process has exited, or kill's error.
+#[cfg(target_os = "macos")]
+// HOST(escape): a signal to a process
+pub fn pidfd_send_signal(pidfd: BorrowedFd<'_>, pid: i32, signal: i32, group: bool) -> io::Result<()> {
+    use rustix::event::{PollFd, PollFlags, Timespec};
+    gate(|| format!("pidfd signal {signal}"))?;
+    let exited = rustix::event::poll(&mut [PollFd::new(&pidfd, PollFlags::IN)], Some(&Timespec { tv_sec: 0, tv_nsec: 0 })).map_err(os)? > 0;
+    if exited || pid <= 0 { return Err(io::Error::from_raw_os_error(libc::ESRCH)); }
+    sys::kill(if group { -pid } else { pid }, signal)
+}
+
+/// PIDFD as it may travel beside a packet to another process: none on
+/// macOS, where a kqueue cannot be sent (`EINVAL`, refusing the whole
+/// message); the receiver opens its own by pid (`pidfd_received`).
+// HOST(pure): which descriptor a send would pass: no host access
+#[must_use]
+pub fn pidfd_passable(pidfd: Option<&OwnedFd>) -> Option<BorrowedFd<'_>> {
+    use std::os::fd::AsFd;
+    pidfd.filter(|_| cfg!(target_os = "linux")).map(AsFd::as_fd)
+}
+
+/// The pidfd PASSED beside a report of process PID; on macOS, where none
+/// is passed (`pidfd_passable`), one this process opens by PID. The report
+/// is the reporter's while PID has not been reaped, so the pid is still
+/// PID's: a process reaped and its pid taken again in between would be
+/// watched in its place, a pid wrap within the report's flight.
+// HOST(acquisition): a pidfd: a descriptor made
+#[must_use]
+pub fn pidfd_received(pid: i32, passed: Option<OwnedFd>) -> Option<OwnedFd> {
+    if cfg!(target_os = "linux") || passed.is_some() { passed } else { super::process::pidfd_open(pid) }
+}
+
+/// Let go of PIDFD in a child forked from the process that opened it. On
+/// macOS a kqueue does not come through a fork: its number is already
+/// free in the child, and may name another descriptor by now, so it is
+/// forgotten, never closed. A pidfd is closed.
+// HOST(escape): closes an inherited descriptor (forgets it on macOS), with no inverse (the closing rule)
+pub fn release_inherited_pidfd(pidfd: OwnedFd) {
+    #[cfg(target_os = "linux")]
+    drop(pidfd);
+    #[cfg(target_os = "macos")]
+    let _ = std::os::fd::IntoRawFd::into_raw_fd(pidfd);
 }
 
 /// prctl(PR_SET_PDEATHSIG): SIGNAL once the thread that made this process
@@ -106,7 +185,105 @@ pub fn pidfd_send_signal(pidfd: BorrowedFd<'_>, signal: i32, group: bool) -> io:
 pub fn set_parent_death_signal(signal: i32) -> io::Result<()> {
     gate(|| "pdeathsig".into())?;
     let signal = rustix::process::Signal::from_named_raw(signal).ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
-    rustix::process::set_parent_process_death_signal(Some(signal)).map_err(os)
+    super::platform::parent_death_signal(signal).map_err(os)
+}
+
+/// SIGTERM to this worker once its spawner, the peer of SOCKET (its
+/// control socket), is gone. On Linux the parent-death signal: the spawner
+/// is the parent. macOS has none, so there SOCKET's hang-up is watched
+/// (`watch_spawner`), and, since another process could hold the
+/// spawner's end open, its parent too (`end_if_orphaned`).
+// HOST(escape): sets the kernel's death signal or a socket's signal owner: a process attribute the host keeps
+pub(crate) fn end_with_spawner(socket: BorrowedFd<'_>) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    { let _ = socket; set_parent_death_signal(libc::SIGTERM) }
+    #[cfg(target_os = "macos")]
+    { watch_spawner(socket) }
+}
+
+/// In a worker on macOS: its control socket, whose hang-up means its
+/// spawner is gone (`watch_spawner`), or -1. A raw number, as a signal
+/// handler reads it: the socket stays open while it is set, held by the
+/// worker's peer until the process ends, and a child forked from a zygote
+/// clears it (`forget_spawner`) before the zygote's socket is dropped.
+#[cfg(target_os = "macos")]
+static SPAWNER_SOCKET: AtomicI32 = AtomicI32::new(-1);
+
+/// SIGIO: a worker's control socket changed. Its hang-up, or its parent
+/// gone, is the spawner's end, met as Linux's death signal meets it:
+/// SIGTERM to this process. A frame arriving is no news here; the
+/// socket's own wait reads it.
+#[cfg(target_os = "macos")]
+extern "C" fn note_socket_change(_: libc::c_int) {
+    // The interrupted code's errno is put back: poll, getppid and kill may set it.
+    let errno = errno::errno();
+    let fd = SPAWNER_SOCKET.load(Ordering::SeqCst);
+    // Async-signal-safe: poll, getppid, getpid and kill.
+    if (fd >= 0 && sys::hung_up(fd)) || orphaned() { end_self(); }
+    errno::set_errno(errno);
+}
+
+/// Whether this process's parent is gone: macOS gives an orphan to
+/// launchd, pid 1. A worker's parent is its spawner, or for a child forked
+/// from a zygote its zygote, which itself ends with its spawner.
+/// Async-signal-safe.
+#[cfg(target_os = "macos")]
+fn orphaned() -> bool {
+    std::os::unix::process::parent_id() == 1
+}
+
+/// SIGTERM to this process, the worker's termination. Async-signal-safe.
+#[cfg(target_os = "macos")]
+fn end_self() {
+    let _ = sys::kill(rustix::process::getpid().as_raw_nonzero().get(), libc::SIGTERM);
+}
+
+/// How long a worker's wait on its sockets may go before it looks again
+/// for its spawner's end (`end_if_orphaned`). A socket's hang-up is the
+/// life line, and on macOS a program another thread of the spawner started
+/// between the socket's creation and its close-on-exec flag holds the
+/// spawner's end open, as a mark twin's child does until its alarm
+/// (twin.rs): there it looks each second. Linux's death signal needs no
+/// look.
+pub(crate) const SPAWNER_LOOK: Option<std::time::Duration> =
+    if cfg!(target_os = "linux") { None } else { Some(std::time::Duration::from_secs(1)) };
+
+/// SIGTERM to this worker if its parent is gone (on macOS; never on
+/// Linux, where the death signal ends it): whether it was sent.
+// HOST(escape): a signal to this process
+pub(crate) fn end_if_orphaned() -> bool {
+    #[cfg(target_os = "macos")]
+    if orphaned() {
+        end_self();
+        return true;
+    }
+    false
+}
+
+/// Watch SOCKET for its spawner's end: SIGIO (`O_ASYNC`, owned by this
+/// process) at each change of it, whose handler sends SIGTERM once it has
+/// hung up. No thread and no descriptor is added, so a worker that becomes
+/// a zygote still forks. A spawner gone before is seen at once, a SIGIO
+/// coming at a change and never for a state.
+#[cfg(target_os = "macos")]
+fn watch_spawner(socket: BorrowedFd<'_>) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    gate(|| "spawner watch".into())?;
+    sys::catch_signal(libc::SIGIO, note_socket_change, libc::SA_RESTART)?;
+    SPAWNER_SOCKET.store(socket.as_raw_fd(), Ordering::SeqCst);
+    sys::own_signals(socket)?;
+    rustix::fs::fcntl_setfl(socket, rustix::fs::fcntl_getfl(socket).map_err(os)? | rustix::fs::OFlags::ASYNC).map_err(os)?;
+    note_socket_change(libc::SIGIO);
+    Ok(())
+}
+
+/// In a child forked from a zygote, which adopts a socket of its own: its
+/// zygote's control socket is not its life line. Its own is watched once
+/// adopted (`end_with_spawner`), and its zygote's end is its spawner's to
+/// act on. On Linux the death signal names the zygote instead.
+#[cfg(target_os = "macos")]
+fn forget_spawner() {
+    SPAWNER_SOCKET.store(-1, Ordering::SeqCst);
 }
 
 // HOST(pure): a process, user or system query
@@ -189,10 +366,9 @@ pub fn limit_termination(seconds: u32) {
 // HOST(acquisition): installs the SIGUSR1 and SIGTERM handlers and makes the wake pipe
 pub fn catch_isolate_signals() -> io::Result<()> {
     if WAKE_READ.load(Ordering::SeqCst) < 0 {
-        use rustix::pipe::PipeFlags;
         use std::os::fd::IntoRawFd;
         gate(|| "isolate wake pipe".into())?;
-        let (read, write) = rustix::pipe::pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).map_err(os)?;
+        let (read, write) = super::platform::pipe(true).map_err(os)?;
         // For the process's life: a handler may write to it at any time.
         WAKE_WRITE.store(write.into_raw_fd(), Ordering::SeqCst);
         WAKE_READ.store(read.into_raw_fd(), Ordering::SeqCst);
@@ -341,16 +517,46 @@ pub fn exit_at_once(code: i32) -> ! {
 static FORKED: AtomicBool = AtomicBool::new(false);
 
 /// The threads of this process other than its main thread and the
-/// caller (/proc/self/task): those a fork from the caller would lose.
-// HOST(pure): reads /proc/self/task
+/// caller: those a fork from the caller would lose. A thread the system
+/// started for a framework counts: a `CoreFoundation` call that left one
+/// makes a zygote refuse to fork, rightly. A thread just joined stays
+/// listed while the kernel ends it, about 100 µs (`pthread_join` returns
+/// before Linux drops its /proc/self/task entry, and macOS its Mach
+/// port): one listed is asked again, up to 5 ms, before it is named.
+///
+/// # Errors
+/// Reading the thread list failed.
+// HOST(pure): a process, user or system query
 pub fn other_threads() -> io::Result<Vec<i32>> {
-    let (main, caller) = (std::process::id() as i32, rustix::thread::gettid().as_raw_nonzero().get());
+    let mut found = listed_threads()?;
+    for _ in 0..50 {
+        if found.is_empty() { break; }
+        std::thread::sleep(std::time::Duration::from_micros(100));
+        found = listed_threads()?;
+    }
+    Ok(found)
+}
+
+/// The threads /proc/self/task lists now, but the main thread and the
+/// caller.
+#[cfg(target_os = "linux")]
+fn listed_threads() -> io::Result<Vec<i32>> {
+    let (main, caller) = (std::process::id() as i32, sys::thread_id());
     let mut others = Vec::new();
     for entry in std::fs::read_dir("/proc/self/task")? {
         let tid = entry?.file_name().to_string_lossy().parse::<i32>().map_err(io::Error::other)?;
         if tid != main && tid != caller { others.push(tid); }
     }
     Ok(others)
+}
+
+/// The threads `task_threads` lists now, by Mach port as `thread_id`
+/// names them, but the main thread and the caller.
+#[cfg(target_os = "macos")]
+fn listed_threads() -> io::Result<Vec<i32>> {
+    let (main, caller) = (sys::main_thread(), sys::thread_id());
+    Ok(sys::threads()?.into_iter().filter(|&port| port != main).map(|port| i32::try_from(port).unwrap_or(i32::MAX))
+        .filter(|&port| port != caller).collect())
 }
 
 /// fork(2) from a zygote isolate, which checked that no thread but the
@@ -396,17 +602,23 @@ impl Drop for RestoreForkMask {
 /// the allocator's is held across the fork (`arena::across_fork`), and the
 /// child takes no other lock and ends with `exit_at_once`. It reads only
 /// what the forking thread itself wrote, which is what lets the fork be a
-/// lazy one where the heap is in a file (`romacs_allocator::file_heap`). It
-/// dies with the forking thread, even one that ends without unwinding
-/// (`_exit`), and ends at once if that thread was gone before it could ask.
+/// lazy one where the heap is in a file (`romacs_allocator::file_heap`). On
+/// Linux it dies with the forking thread, even one that ends without
+/// unwinding (`_exit`). macOS has no parent-death signal: there SIGALRM
+/// ends it LIFETIME after the fork, whose default action nothing here
+/// changes, and a write to its parent's pipe fails once the parent is gone.
+/// Either way it ends at once if its parent was gone before it could ask.
 // HOST(acquisition): starts a child process (a spawn)
-pub(crate) fn fork_threaded() -> io::Result<i32> {
+pub(crate) fn fork_threaded(lifetime: std::time::Duration) -> io::Result<i32> {
     let parent = std::process::id();
     let pid = crate::world::arena::across_fork(|| romacs_allocator::file_heap::lazily(fork))?;
-    if pid == 0 && (set_parent_death_signal(libc::SIGKILL).is_err() || std::os::unix::process::parent_id() != parent) {
-        exit_at_once(0);
-    }
-    Ok(pid)
+    if pid != 0 { return Ok(pid); }
+    #[cfg(target_os = "linux")]
+    let bounded = { let _ = lifetime; set_parent_death_signal(libc::SIGKILL).is_ok() };
+    #[cfg(target_os = "macos")]
+    let bounded = { sys::alarm(u32::try_from(lifetime.as_secs()).unwrap_or(u32::MAX).max(1)); true };
+    if !bounded || std::os::unix::process::parent_id() != parent { exit_at_once(0); }
+    Ok(0)
 }
 
 fn fork() -> io::Result<i32> {
@@ -423,8 +635,9 @@ pub fn forked_child() -> bool {
 
 /// In a child just forked from ZYGOTE: its process name, no signal noted
 /// yet, a wake pipe of its own (the zygote's would wake both), SIGTERM
-/// once the zygote is gone (fork clears it), and its own instruction
-/// counter (the inherited one counts the zygote's thread).
+/// once the zygote is gone (fork clears it; on macOS the spawner sends it,
+/// `forget_spawner`), and its own instruction counter (the inherited one
+/// counts the zygote's thread).
 // HOST(acquisition): in a forked child: its own wake pipe and handlers, then its name and death signal
 pub fn forked_child_reset(zygote: i32) -> io::Result<()> {
     // What was sent the child since the fork is its own: delivered once the
@@ -446,7 +659,10 @@ pub fn forked_child_reset(zygote: i32) -> io::Result<()> {
     }
     catch_isolate_signals()?;
     reset_instruction_counter();
+    #[cfg(target_os = "linux")]
     set_parent_death_signal(libc::SIGTERM)?;
+    #[cfg(target_os = "macos")]
+    forget_spawner();
     if parent_pid() != zygote {
         return Err(io::Error::other(format!("zygote {zygote} is gone")));
     }
@@ -456,11 +672,12 @@ pub fn forked_child_reset(zygote: i32) -> io::Result<()> {
 /// The calling thread's id.
 // HOST(pure): a process, user or system query
 pub fn thread_id() -> i32 {
-    crate::host_calls::counted("tid", || rustix::thread::gettid().as_raw_nonzero().get())
+    crate::host_calls::counted("tid", sys::thread_id)
 }
 
 /// The processors thread TID may run on: how many, and a digest of which;
 /// None once it is gone.
+#[cfg(target_os = "linux")]
 // HOST(pure): a process, user or system query
 pub fn thread_affinity(tid: i32) -> Option<(u32, u64)> {
     use std::hash::{Hash, Hasher};
@@ -474,12 +691,29 @@ pub fn thread_affinity(tid: i32) -> Option<(u32, u64)> {
     Some((count, digest.finish()))
 }
 
+/// None: macOS binds no thread to processors.
+#[cfg(target_os = "macos")]
+#[must_use]
+// HOST(pure): a process, user or system query
+pub fn thread_affinity(_tid: i32) -> Option<(u32, u64)> { None }
+
 /// PID's proportional set size, in kilobytes (/proc/PID/smaps_rollup);
 /// None once it is gone.
+#[cfg(target_os = "linux")]
 // HOST(pure): a process, user or system query
 pub fn process_pss(pid: i32) -> Option<u64> {
     let rollup = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).ok()?;
     rollup.lines().find_map(|line| line.strip_prefix("Pss:")?.split_whitespace().next()?.parse().ok())
+}
+
+/// PID's physical footprint, in kilobytes; None once it is gone. macOS
+/// has no proportional set size: a page a zygote's children share counts
+/// whole in each (ledger/divergences/VM2-ISOLATE-MACOS-FOOTPRINT.md).
+#[cfg(target_os = "macos")]
+// HOST(pure): a process, user or system query
+#[must_use]
+pub fn process_pss(pid: i32) -> Option<u64> {
+    sys::footprint(pid).map(|bytes| bytes / 1024)
 }
 
 /// Wait at GATE, a pipe's read end, until one byte arrives (true) or the
@@ -502,4 +736,18 @@ pub fn await_gate(gate: OwnedFd) -> bool {
 pub fn open_gate(gate: OwnedFd) -> io::Result<()> {
     self::gate(|| "gate".into())?;
     rustix::io::write(&gate, &[1u8]).map(drop).map_err(os)
+}
+
+#[cfg(test)]
+mod tests {
+    /// A thread just joined is no other thread: a fork right after the join
+    /// is not refused for it.
+    #[test]
+    fn a_joined_thread_is_not_another_thread() {
+        if !crate::alone_tests::in_child() { return; }
+        for _ in 0..200 {
+            std::thread::spawn(|| {}).join().unwrap();
+            assert_eq!(super::other_threads().unwrap(), Vec::<i32>::new());
+        }
+    }
 }

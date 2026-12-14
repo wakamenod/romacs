@@ -6,6 +6,8 @@
 //! makes records a path of it. A world or artifact that did went stale for
 //! every process once the checkout was gone, and the installation lost its
 //! compiled Lisp.
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#![cfg(target_os = "linux")]
 use std::path::Path;
 use std::process::Command;
 

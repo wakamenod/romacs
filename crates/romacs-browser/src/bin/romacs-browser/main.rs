@@ -21,7 +21,10 @@ mod dialogs;
 mod downloads;
 mod ffi;
 mod gui;
+mod ime;
 mod keys;
+#[cfg(target_os = "macos")]
+mod loader;
 mod paint;
 mod pointer;
 mod popups;
@@ -43,6 +46,11 @@ use romacs_browser::{abi, args, control, widevine};
 use romacs_browser_proto::{Push, Request, exit};
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    if let Err(error) = loader::load(&std::env::args_os().collect::<Vec<_>>()) {
+        eprintln!("romacs-browser: {error}");
+        std::process::exit(exit::LOADER);
+    }
     let hash = ffi::api_hash(abi::API, 0);
     if hash.as_deref() != Some(abi::HASH) {
         eprintln!("{}", abi::refusal(hash.as_deref(), ffi::version_info()).unwrap_or_default());
@@ -68,6 +76,7 @@ fn main() {
 /// its command line.
 fn browser(ours: &args::Args, mut cef_argv: Vec<OsString>) -> i32 {
     // The helper ends with the session that started it.
+    #[cfg(target_os = "linux")]
     let _ = rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::TERM));
     let channel = ffi::adopt(ours.control_fd).map(UnixStream::from).map_err(|error| format!("no control socket at {}: {error}", ours.control_fd))
         .and_then(control::hello);
@@ -94,12 +103,14 @@ fn browser(ours: &args::Args, mut cef_argv: Vec<OsString>) -> i32 {
     }
     let (frames, endpoint) = gui.map(|gui| (gui.frames, gui.endpoint)).unzip();
     widevine(&ours.profile);
+    let languages = args::accept_languages(&cef_argv);
     let main_args = CefArgs::new(cef_argv);
-    if cef::initialize(Some(main_args.get()), Some(&settings(&ours.profile)), Some(&mut HelperApp::new()), null_mut()) != 1 {
+    if cef::initialize(Some(main_args.get()), Some(&settings(&ours.profile, languages.as_deref())), Some(&mut HelperApp::new()), null_mut()) != 1 {
         eprintln!("{}", init_failure(cef::get_exit_code(), &ours.profile));
         return exit::INIT;
     }
     run(sender, frames, receiver);
+    #[cfg_attr(target_os = "macos", expect(clippy::drop_non_drop, reason = "a Mac has no endpoint; Linux's ends here, after the loop"))]
     drop(endpoint);
     0
 }
@@ -142,9 +153,15 @@ fn widevine(profile: &Path) {
     }
 }
 
-fn settings(profile: &Path) -> Settings {
+/// CEF's settings for PROFILE, its pages reading LANGUAGES (a stored
+/// preference would win: [`Process`] sets it again once CEF is up).
+fn settings(profile: &Path, languages: Option<&str>) -> Settings {
     let path = |path: &Path| CefString::from(path.to_string_lossy().as_ref());
-    Settings {
+    if let Some(languages) = languages {
+        let _ = LANGUAGES.set(languages.to_owned());
+    }
+    let settings = Settings {
+        accept_language_list: CefString::from(languages.unwrap_or_default()),
         windowless_rendering_enabled: 1,
         no_sandbox: 0,
         root_cache_path: path(profile),
@@ -152,6 +169,30 @@ fn settings(profile: &Path) -> Settings {
         log_file: path(&profile.join("cef.log")),
         log_severity: LogSeverity::WARNING,
         ..Settings::default()
+    };
+    #[cfg(target_os = "macos")]
+    let settings = macos_settings(settings);
+    settings
+}
+
+/// macOS: the staged bundle ([`romacs_browser_proto::stage`]): this
+/// program the browser's, its helper app every subprocess's, and the
+/// framework the one linked into it, by its real path. The sandbox runs
+/// unless the session passed `--no-sandbox` (`romacs-browser-sandbox`).
+#[cfg(target_os = "macos")]
+fn macos_settings(settings: Settings) -> Settings {
+    use romacs_browser_proto::stage;
+    let path = |path: &Path| CefString::from(path.to_string_lossy().as_ref());
+    let exe = std::env::current_exe().unwrap_or_default();
+    let frameworks = stage::frameworks(&exe, false);
+    let framework = frameworks.join(stage::FRAMEWORK);
+    let framework = std::fs::canonicalize(&framework).unwrap_or(framework);
+    let bundle = frameworks.parent().and_then(Path::parent).unwrap_or(Path::new("/"));
+    Settings {
+        browser_subprocess_path: path(&stage::subprocess_program(&exe)),
+        framework_dir_path: path(&framework),
+        main_bundle_path: path(bundle),
+        ..settings
     }
 }
 
@@ -219,6 +260,11 @@ wrap_app! {
                 for switch in ["disable-smooth-scrolling", "disable-chrome-login-prompt"] {
                     command_line.append_switch(Some(&CefString::from(switch)));
                 }
+                // macOS: no Keychain prompt for an unsigned helper, which
+                // asks again whenever its build changes; cookies are
+                // encrypted with a fixed key.
+                #[cfg(target_os = "macos")]
+                command_line.append_switch(Some(&CefString::from("use-mock-keychain")));
                 append_feature(command_line, "enable-features", "OverlayScrollbar:mode/overlay");
                 append_feature(command_line, "disable-features", "FedCm");
             }
@@ -228,9 +274,23 @@ wrap_app! {
     }
 }
 
+/// The languages the pages read, from `--lang` (`args::accept_languages`).
+static LANGUAGES: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 wrap_browser_process_handler! {
     struct Process;
     impl BrowserProcessHandler {
+        /// The profile keeps the pages' languages as first set; set them
+        /// again to this start's `--lang` (`intl.accept_languages`).
+        fn on_context_initialized(&self) {
+            let (Some(languages), Some(context), Some(mut value)) = (LANGUAGES.get(), cef::request_context_get_global_context(), cef::value_create()) else { return };
+            value.set_string(Some(&CefString::from(languages.as_str())));
+            let mut error = CefString::default();
+            if context.set_preference(Some(&CefString::from("intl.accept_languages")), Some(&mut value), Some(&mut error)) == 0 {
+                eprintln!("romacs-browser: the pages' languages stay as the profile has them: {error}");
+            }
+        }
+
         /// A second helper on this profile notified this one and exits;
         /// this one opens nothing for it.
         fn on_already_running_app_relaunch(&self, _command_line: Option<&mut CommandLine>,

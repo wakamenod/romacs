@@ -792,13 +792,12 @@ fn main() {
         Err(_) if exit::installed() => exit::panicked("main thread"),
         Err(payload) => std::panic::resume_unwind(payload),
     };
-    romacs_vm_gui::watchdog::flush();
     exit::finish(end)
 }
 /// The session's end, when this process ran one.
 fn run() -> Result<Option<exit::Exit>, String> {
     // `--server NAME': a client of that server (client.rs), not a session.
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let argv: Vec<String> = std::env::args().skip(1).filter(|arg| !romacs_vm::host::launch_services_argument(arg)).collect();
     if client::selected(&argv) { std::process::exit(client::main(&argv)); }
     if argv.first().map(String::as_str) == Some("--server-exited") { std::process::exit(client::exited(&argv)); }
     if argv.first().map(String::as_str) == Some("--restart-supervise") { std::process::exit(restart::supervise(&argv)); }
@@ -822,10 +821,10 @@ fn run() -> Result<Option<exit::Exit>, String> {
     let mut trace_scene = false;
     let mut load_user_init = true;
     let mut quick = false;
-    // Default: VM2's workspace. Running loadup.el by default was measured and
-    // reverted: launch-to-ready 0.13s -> 0.95s (median of 5) with zero journey steps gained
-    // and zero journey keys taken over by GNU (evidence/loadup/LOADUP.md).
-    let mut launch = startup::Launch::Workspace;
+    // Default: VM2's workspace, but Romacs.app's, started with no arguments, runs GNU's Lisp as bin/romacs does.
+    // Running loadup.el by default was measured and reverted: launch-to-ready 0.13s -> 0.95s (median of 5)
+    // with zero journey steps gained and zero journey keys taken over by GNU (evidence/loadup/LOADUP.md).
+    let mut launch = if romacs_vm::host::in_app_bundle() { startup::Launch::Loadup } else { startup::Launch::Workspace };
     let mut world_store = None;
     let mut world_reset = None;
     let mut world_build = false;
@@ -1089,22 +1088,22 @@ fn run() -> Result<Option<exit::Exit>, String> {
         drop(host);
         drop(sender);
     })?;
-    let host = host.run();
-    // An end the evaluator caused was sent before the loop could end; any
-    // other leaves it running. Native startup failure must not join an
-    // evaluator blocked in stdin; an ended one is joined, as its VM's drop
-    // kills its children.
+    host.run(Box::new(move |host| end_session(host, &result_rx, worker)))
+}
+
+/// End the session whose event loop ended as HOST. An end the evaluator
+/// caused was sent on RESULT_RX before the loop could end; any other leaves
+/// it running. Native startup failure must not join an evaluator blocked in
+/// stdin; an ended one, WORKER, is joined, as its VM's drop kills its children.
+fn end_session(host: exit::LoopEnd, result_rx: &std::sync::mpsc::Receiver<Ended>, worker: std::thread::JoinHandle<()>) -> std::convert::Infallible {
     let wait = if exit::evaluator_ended(&host) { std::time::Duration::from_secs(2) } else { std::time::Duration::ZERO };
     let verdict = match result_rx.recv_timeout(wait) {
         Ok(Ended { end, held: true }) => exit::Verdict::Ended(end),
-        Ok(Ended { end, held: false }) => match worker.join() {
-            Ok(()) => exit::Verdict::Ended(end),
-            Err(_) => exit::Verdict::Panicked,
-        },
+        Ok(Ended { end, held: false }) => worker.join().map_or(exit::Verdict::Panicked, |()| exit::Verdict::Ended(end)),
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => exit::Verdict::Panicked,
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => exit::Verdict::Running,
     };
-    Ok(Some(exit::session(host, verdict)))
+    exit::finish(exit::session(host, verdict))
 }
 
 /// The evaluator's end, as the main thread gets it.
@@ -2239,7 +2238,7 @@ fn run_surface_event(
     leave_evaluator_busy(vm, sender);
     if let Err(error) = result { echo::show(vm, &error)?; }
     if closed && close_window(vm, host, Lent { live, width, height })? { return Ok(true); }
-    if matches!(event, InputEvent::KeyEdge(_) | InputEvent::SurfacePointer(_)) {
+    if matches!(event, InputEvent::KeyEdge(_) | InputEvent::SurfacePointer(_) | InputEvent::SurfaceIme(_)) {
         if vm.echo_area_message_unshown() { echo::sync_current_message(vm)?; } // as after timers
         trigger.after_lisp(vm, false, live, previous, sender, host)?;
     } else { live.changed(); }

@@ -163,16 +163,27 @@ impl RenderApp {
         render.compositor.current_frame.as_ref().is_some_and(|frame| frame.cursor_blinked_off)
     }
 
-    /// Reconcile each window's cursor and IME anchor with its scene.
+    /// Reconcile each window's cursor and IME anchor with its scene. While
+    /// a buffer composes itself and knows where (`surface_ime`), the
+    /// primary window's input method stands at that anchor instead.
     pub(super) fn refresh_frame_state(&mut self) {
         self.frame_windows.tick_top_level_child_frames();
+        let anchored = self.surface_ime.anchored();
+        let primary = self.frame_windows.primary_window().map(|window| window.render.emacs_frame_id);
         for window in self.frame_windows.windows.values_mut() {
-            if let Some(sync) = Self::sync_render_cursor(&mut window.render) {
+            let sync = Self::sync_render_cursor(&mut window.render);
+            if anchored.is_some() && Some(window.render.emacs_frame_id) == primary {
+                continue;
+            }
+            if let Some(sync) = sync {
                 Self::update_frame_window_ime_cursor_area_if_needed(window, &sync.target);
             } else if !Self::cursor_blinked_off(&window.render) {
                 window.reset_ime_cursor_area();
                 window.render.clear_ime_preedit();
             }
+        }
+        if let Some(wish) = anchored {
+            self.place_surface_ime(wish);
         }
     }
 }

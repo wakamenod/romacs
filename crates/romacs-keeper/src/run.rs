@@ -12,12 +12,73 @@
 //! keeper's life, and a second keeper for the same path exits at once.
 
 use std::io::{Read, Write};
-use std::os::fd::{AsFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 
 use crate::server::{fresh, Build, Keeper};
 use crate::table::Table;
+
+/// The directory a session's sockets live under, as romacs-server.el
+/// names it: RUNTIME (`$XDG_RUNTIME_DIR`), else `romacsUID` under
+/// TEMPORARY (`$TMPDIR`), else under /tmp, as GNU's server.el falls back:
+/// on macOS a directory of the user's own.
+#[must_use]
+pub fn runtime_base(runtime: Option<PathBuf>, temporary: Option<PathBuf>, uid: u32) -> PathBuf {
+    runtime.unwrap_or_else(|| temporary.unwrap_or_else(|| PathBuf::from("/tmp")).join(format!("romacs{uid}")))
+}
+
+/// [`runtime_base`] from this process's own environment and effective
+/// uid, as `user-uid` gives it to `romacs-server-directory`: what a
+/// program outside the session finds the session's sockets under.
+#[must_use]
+pub fn runtime_dir() -> PathBuf {
+    let var = |name| std::env::var_os(name).map(PathBuf::from);
+    runtime_base(var("XDG_RUNTIME_DIR"), var("TMPDIR"), rustix::process::geteuid().as_raw())
+}
+
+/// The native socket of the Romacs server NAME, under [`runtime_dir`]
+/// (`romacs-server-directory`, lisp/session/romacs-server.el).
+#[must_use]
+pub fn server_socket(name: &str) -> PathBuf { runtime_dir().join("romacs").join(name).join("server.sock") }
+
+/// Refuse a server socket under a directory another user could have made
+/// or changed: without `$XDG_RUNTIME_DIR`, each directory from the
+/// runtime directory down to SOCKET's must be a real directory, the
+/// effective uid's, mode 700, as romacs-server.el makes them. One not
+/// there yet passes: nothing listens under it.
+///
+/// # Errors
+/// Which directory is not private, or why it could not be looked at.
+pub fn verify_private_dirs(socket: &Path) -> Result<(), String> {
+    if std::env::var_os("XDG_RUNTIME_DIR").is_some() { return Ok(()) }
+    let base = runtime_dir();
+    let uid = rustix::process::geteuid().as_raw();
+    for dir in [base.clone(), base.join("romacs"), socket.parent().map(Path::to_path_buf).unwrap_or_default()] {
+        let st = match rustix::fs::lstat(&dir) {
+            Ok(st) => st,
+            Err(rustix::io::Errno::NOENT) => return Ok(()),
+            Err(error) => return Err(format!("{}: {error}", dir.display())),
+        };
+        let directory = rustix::fs::FileType::from_raw_mode(st.st_mode) == rustix::fs::FileType::Directory;
+        if !directory || st.st_uid != uid || st.st_mode & 0o077 != 0 {
+            return Err(format!("{} is not a private directory of this user", dir.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse a server that runs as another user, where its socket is not
+/// under `$XDG_RUNTIME_DIR`, the system's own private directory. STREAM
+/// is the connection to it.
+///
+/// # Errors
+/// The server's uid, or why it could not be read.
+pub fn verify_peer(stream: BorrowedFd<'_>) -> Result<(), String> {
+    if std::env::var_os("XDG_RUNTIME_DIR").is_some() { return Ok(()) }
+    let uid = crate::sys::peer_uid(stream).map_err(|e| format!("server credentials: {e}"))?;
+    if uid == rustix::process::geteuid().as_raw() { Ok(()) } else { Err(format!("the server runs as uid {uid}")) }
+}
 
 /// Where the keeper of session NAME listens, under the runtime directory.
 /// Any depth will do: [`crate::address`] binds and connects to it.
@@ -39,7 +100,7 @@ fn lock(socket: &Path) -> std::io::Result<Option<OwnedFd>> {
 fn detach(args: &[String]) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
     let program = std::env::args_os().next().unwrap_or_else(|| "romacs-keeper".into());
-    let mut child = std::process::Command::new("/proc/self/exe").arg0(program).args(args).arg("--detached")
+    let mut child = std::process::Command::new(crate::sys::own_executable()).arg0(program).args(args).arg("--detached")
         .env_clear().current_dir("/").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
         .spawn().map_err(|e| format!("cannot start a detached keeper: {e}"))?;
     let mut answer = String::new();
@@ -116,5 +177,20 @@ pub fn main(build: Build) -> ExitCode {
             eprintln!("romacs-keeper: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    /// The runtime directory, else romacsUID under the temporary one, else
+    /// under /tmp, as GNU's server.el falls back.
+    #[test]
+    fn a_runtime_base_falls_back_as_gnus_server_does() {
+        let base = |runtime: Option<&str>, temporary: Option<&str>| super::runtime_base(runtime.map(PathBuf::from), temporary.map(PathBuf::from), 501);
+        assert_eq!(base(Some("/run/user/501"), Some("/var/t")), PathBuf::from("/run/user/501"));
+        assert_eq!(base(None, Some("/var/t/")), PathBuf::from("/var/t/romacs501"));
+        assert_eq!(base(None, None), PathBuf::from("/tmp/romacs501"));
     }
 }

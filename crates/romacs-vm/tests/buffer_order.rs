@@ -108,7 +108,8 @@ fn buffer_order_survives_a_world_image() {
         Ok(freed)
     }
 
-    let world = env!("CARGO_CRATE_NAME") == "gnu";
+    // macOS has no world images: there it boots from source, as the standalone target does.
+    let world = cfg!(target_os = "linux") && env!("CARGO_CRATE_NAME") == "gnu";
     let actual = in_thread(move || {
         let (mut vm, freed) = if world {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

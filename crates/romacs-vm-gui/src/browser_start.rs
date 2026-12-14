@@ -26,7 +26,17 @@ use crate::browser_log::{self, BrowserLog};
 /// How long a helper has to say it is ready.
 const READY_WITHIN: Duration = Duration::from_secs(20);
 /// What the user does when no runtime starts.
+#[cfg(not(target_os = "macos"))]
 const ADVICE: &str = "Install your distribution's cef package (Arch: pacman -S cef), or add its directory to `romacs-browser-cef-path'.";
+/// What the user does when no runtime starts.
+#[cfg(target_os = "macos")]
+const ADVICE: &str = "Unpack a CEF binary distribution for macOS, and add its directory to `romacs-browser-cef-path'.";
+/// What a runtime directory holds.
+#[cfg(not(target_os = "macos"))]
+const RUNTIME: &str = "libcef.so beside icudtl.dat";
+/// What a runtime directory holds.
+#[cfg(target_os = "macos")]
+const RUNTIME: &str = "Chromium Embedded Framework.framework";
 /// How the helper's stderr line begins when the profile is locked.
 const LOCKED: &str = "profile-locked: ";
 /// The most of the helper's stderr kept.
@@ -83,6 +93,8 @@ pub(crate) struct Start<'a> {
     pub(crate) helper: &'a Path,
     pub(crate) profile: &'a Path,
     pub(crate) temporary_profile: bool,
+    /// Chromium switches the helper starts with.
+    pub(crate) switches: &'a [String],
     pub(crate) stage_root: &'a Path,
     pub(crate) temporary: &'a dyn Fn() -> std::io::Result<PathBuf>,
     pub(crate) waiting: &'a dyn Fn(Option<&spawn::Child>),
@@ -121,7 +133,7 @@ pub(crate) fn start(start: &Start<'_>) -> Result<Helper, String> {
 /// one when that is locked.
 fn try_runtime(start: &Start<'_>, runtime: &stage::Runtime) -> Result<Helper, String> {
     let staged = stage::stage(runtime, start.helper, start.stage_root).map_err(|e| format!("cannot stage the helper: {e}"))?;
-    let program = staged.join(stage::HELPER);
+    let program = stage::program(&staged);
     match attempt(start, &program, start.profile, start.temporary_profile, runtime.library_dir()) {
         Ok(helper) => Ok(helper),
         Err(Failure::Locked(why)) => {
@@ -140,7 +152,7 @@ pub(crate) fn start_error(searched: &[PathBuf], tried: &[(PathBuf, String)]) -> 
     let lines: Vec<String> = if tried.is_empty() {
         let dirs: Vec<String> = searched.iter().map(|dir| dir.display().to_string()).collect();
         let dirs = if dirs.is_empty() { "no directory (romacs-browser-cef-path is empty)".to_owned() } else { dirs.join(", ") };
-        vec![format!("No CEF runtime (libcef.so beside icudtl.dat) in {dirs}.")]
+        vec![format!("No CEF runtime ({RUNTIME}) in {dirs}.")]
     } else {
         tried.iter().map(|(dir, why)| format!("{}: {why}", dir.display())).collect()
     };
@@ -167,7 +179,7 @@ pub(crate) fn classify(status: Option<Status>, stderr: &str) -> Failure {
 /// display, ready; a framed one's frame socket is the display's.
 fn attempt(start: &Start<'_>, program: &Path, profile: &Path, is_temporary: bool, cef_dir: &Path) -> Result<Helper, Failure> {
     let framed = start.framed.as_ref();
-    let mut child = spawn_helper(program, profile, framed.is_some()).map_err(|e| {
+    let mut child = spawn_helper(program, profile, framed.is_some(), start.switches).map_err(|e| {
         start.log.write("start", &format!("spawn-failed helper={} cef={} error={e}", start.helper.display(), cef_dir.display()));
         Failure::Other(format!("cannot start {}: {e}", program.display()))
     })?;
@@ -212,12 +224,12 @@ fn attempt(start: &Start<'_>, program: &Path, profile: &Path, is_temporary: bool
 }
 
 /// PROGRAM spawned on PROFILE with its control socket at 3, and framed
-/// with its frame socket at 4, else headless.
-fn spawn_helper(program: &Path, profile: &Path, framed: bool) -> std::io::Result<spawn::Child> {
+/// with its frame socket at 4, else headless; given SWITCHES.
+fn spawn_helper(program: &Path, profile: &Path, framed: bool, switches: &[String]) -> std::io::Result<spawn::Child> {
     use std::os::unix::ffi::OsStringExt;
     let env = helper_env(romacs_vm::host::inherited_env()).into_iter().map(|(name, value)| [name.into_vec(), b"=".to_vec(), value.into_vec()].concat()).collect();
     let cwd = program.parent().unwrap_or(Path::new("/")).as_os_str().as_bytes().to_vec();
-    let (argv, fds) = helper_argv(program, profile, framed);
+    let (argv, fds) = helper_argv(program, profile, framed, switches);
     let spec = Spec { argv, env, cwd, umask: 0o022, setsid: true, fds, ..Spec::default() };
     // A child another thread forked while the staged copy was open for
     // writing holds it until it execs: the first exec of a fresh stage can
@@ -258,8 +270,9 @@ fn endpoint_roots(env: &[(std::ffi::OsString, std::ffi::OsString)], uid: u32) ->
 }
 
 /// The helper's arguments and descriptors: its control socket at 3, and
-/// framed its frame socket at 4, else `--headless`.
-pub(crate) fn helper_argv(program: &Path, profile: &Path, framed: bool) -> (Vec<Vec<u8>>, Vec<(u32, End)>) {
+/// framed its frame socket at 4, else `--headless`; SWITCHES, Chromium's,
+/// last.
+pub(crate) fn helper_argv(program: &Path, profile: &Path, framed: bool, switches: &[String]) -> (Vec<Vec<u8>>, Vec<(u32, End)>) {
     let mut argv: Vec<Vec<u8>> = [program.as_os_str().as_bytes(), b"--control-fd", b"3", b"--profile", profile.as_os_str().as_bytes()].iter().map(|a| a.to_vec()).collect();
     let mut fds = vec![(0, End::Null), (1, End::Null), (2, End::Writes), (3, End::Socket)];
     if framed {
@@ -268,6 +281,7 @@ pub(crate) fn helper_argv(program: &Path, profile: &Path, framed: bool) -> (Vec<
     } else {
         argv.push(b"--headless".to_vec());
     }
+    argv.extend(switches.iter().map(|switch| switch.as_bytes().to_vec()));
     (argv, fds)
 }
 
@@ -378,7 +392,7 @@ pub(crate) fn end(child: &spawn::Child, grace: Duration) -> Option<Status> {
 fn exited_within(child: &spawn::Child, limit: Duration) -> bool { exits_within(&child.pidfd, limit) }
 
 /// Whether the process PIDFD names has exited within LIMIT, reaping nothing.
-pub(crate) fn exits_within(pidfd: &std::os::fd::OwnedFd, limit: Duration) -> bool {
+pub(crate) fn exits_within(pidfd: &spawn::Pidfd, limit: Duration) -> bool {
     let deadline = Instant::now() + limit;
     let mut fds = [rustix::event::PollFd::new(pidfd, rustix::event::PollFlags::IN)];
     loop {
@@ -435,6 +449,8 @@ mod tests {
     fn the_start_error_names_each_directory_and_what_to_do() {
         let searched = [PathBuf::from("/usr/lib/cef"), PathBuf::from("/opt/cef")];
         let none = start_error(&searched, &[]);
+        assert_eq!(none, format!("The browser could not start.\nNo CEF runtime ({RUNTIME}) in /usr/lib/cef, /opt/cef.\n{ADVICE}"));
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(none, "The browser could not start.\nNo CEF runtime (libcef.so beside icudtl.dat) in /usr/lib/cef, /opt/cef.\n\
                           Install your distribution's cef package (Arch: pacman -S cef), or add its directory to `romacs-browser-cef-path'.");
         let tried = [(PathBuf::from("/usr/lib/cef"), "this libcef does not serve the API the helper was built for: hash abc".to_owned()),

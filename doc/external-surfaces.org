@@ -285,7 +285,7 @@ refused.  Romacs's hello lists two classes:
 | id | name             | versions |
 |----+------------------+----------|
 |  5 | =surface-frames= | 1–1      |
-|  4 | =browser-frames= | 5–5      |
+|  4 | =browser-frames= | 6–6      |
 
 A peer lists the classes it speaks; a hello that shares neither ends the
 stream.  A general peer lists =surface-frames= 1 only.  =browser-frames=
@@ -386,6 +386,47 @@ ends the stream: how many descriptors belong to it is unknown.
 Romacs's answer to every =SHM_PAINT= and =DMABUF_PAINT=, in the order
 they came, once the GPU is done with the pixels (see Model for the one
 case with no ack).
+
+** =browser-frames= (class 4, version 6)
+
+The browser helper's own class (=crates/romacs-browser-proto/src/lib.rs=,
+module =frame=).  Its records' seqs and the paints' seqs share one count.
+
+| kind | name          | from   | descriptors | payload                     |
+|------+---------------+--------+-------------+-----------------------------|
+|    1 | =PAINT=       | helper | one a plane | a view's DMA-BUF (Linux)    |
+|    2 | =ACK=         | Romacs | 0           | page u64, seq u64           |
+|    3 | =POPUP_PAINT= | helper | one a plane | x i32, y i32, then a =PAINT= |
+|    4 | =POPUP_HIDE=  | helper | 0           | page u64                    |
+|    5 | =SHM_VIEW=    | helper | 0           | below                       |
+|    6 | =SHM_POPUP=   | helper | 0           | x i32, y i32, then a =SHM_PAINT= |
+|    7 | =WHOLE=       | Romacs | 0           | page u64                    |
+
+Where CEF paints into memory (macOS), the helper maps one region of 64
+MiB on =surface-frames= (=REGION_MAP=) and sends each paint as
+=SHM_VIEW=, the damaged rectangle of a page's view, or =SHM_POPUP=, its
+popup widget whole, at X, Y in the view.  Their =SHM_PAINT= names the
+page as its producer.  Romacs acks each as a paint, in order, once it has
+copied the pixels out: an ack of a seq answers every paint before it,
+so the helper reuses a span only after the ack of its paint or a later
+one, however late.
+
+*** =SHM_VIEW= (5)
+
+| offset | size | field                                         |
+|--------+------+-----------------------------------------------|
+|      0 |    4 | x: u32, the rectangle's left in the view      |
+|      4 |    4 | y: u32, its top                               |
+|      8 |    4 | view width: u32, device pixels                |
+|     12 |    4 | view height: u32                              |
+|     16 |    1 | starts: u8, 1 for a whole view's first band   |
+|     17 |   48 | an =SHM_PAINT=, the rectangle's pixels        |
+
+Romacs keeps each page's view.  A rectangle lands in the view it keeps
+at that size; when it keeps none, only a whole view, or the first band of
+one (=starts= 1, at 0, 0, the view's width), begins one, and any other
+rectangle is dropped, with =WHOLE= sent before its ack.  A whole view
+larger than half the region crosses in bands, top to bottom.
 
 ** Pixel formats
 

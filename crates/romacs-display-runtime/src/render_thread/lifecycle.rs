@@ -25,6 +25,15 @@ pub(super) fn primary_window_attributes(
 }
 
 impl RenderApp {
+    /// WINDOW, just made, takes the GUI frame's text input policy, and on
+    /// macOS the keyboard's modifier policy.
+    #[cfg_attr(not(target_os = "macos"), expect(clippy::unused_self, reason = "the keyboard's modifier policy is macOS's alone"))]
+    fn apply_window_input_policies(&mut self, window: &dyn winit::window::Window) {
+        NativeTextInputPolicy::for_gui_frame().apply_to_window(window);
+        #[cfg(target_os = "macos")]
+        self.apply_option_key_policy(window);
+    }
+
     /// Log the primary window's state the first time surfaces may be made.
     fn note_first_resume(&mut self) {
         if self.lifecycle_flags.resumed_seen {
@@ -73,7 +82,7 @@ impl RenderApp {
             match event_loop.create_window(attrs).map_err(|error| error.to_string()) {
                 Ok(window) => {
                     let window: Arc<dyn winit::window::Window> = Arc::from(window);
-                    NativeTextInputPolicy::for_gui_frame().apply_to_window(window.as_ref());
+                    self.apply_window_input_policies(window.as_ref());
 
                     if self.clipboard.is_err() {
                         self.clipboard = crate::clipboard::ClipboardService::for_display(
@@ -152,7 +161,7 @@ impl RenderApp {
     fn service_surfaces(&mut self, now: romacs_display_protocol::frame_time::EventTime) {
         self.service_models(now);
         self.render_dirty_documents(now.into_instant());
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.service_external_frames();
         self.redraw_written_surfaces();
     }
@@ -648,7 +657,7 @@ impl RenderApp {
         ));
 
         // The import threads end, and their textures go, before the device.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.shutdown_external_frames();
         drop(self.renderer.take());
         self.note_renderer_lost();

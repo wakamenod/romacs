@@ -25,6 +25,8 @@ rustix = { workspace = true, features = ["process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
 # The display's endpoint: the pure-Rust server backend, no libwayland.
 wayland-server = { version = "=0.31.14", default-features = false }
 wayland-protocols = { version = "=0.32.13", features = ["server"] }

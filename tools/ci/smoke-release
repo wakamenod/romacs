@@ -8,6 +8,12 @@
 # display: its runtime tree must match this checkout byte-for-byte and be the
 # one the binary resolves (check-installed-runtime.sh), a --batch session
 # must evaluate GNU Lisp from it, and the GUI world must build from it.
+#
+# On macOS the tarball holds Romacs.app (tools/make-macos-app), whose
+# Contents/Resources is the prefix checked: the bundle's layout, Info.plist
+# and signature are checked too, its executable must find the tree in the
+# bundle, and romacs-browser must be beside it. macOS has no world images,
+# so the GUI's loadup chain must run from the tree instead.
 set -euo pipefail
 
 if (($# != 2)); then
@@ -21,7 +27,9 @@ if [ -e "$2" ]; then
     exit 1
 fi
 mkdir -p "$2"
-work=$(cd "$2" && pwd)
+# The true name: the binary resolves its tree by it (host::runtime_root),
+# and macOS's /tmp and /var are links.
+work=$(cd "$2" && pwd -P)
 
 mkdir "$work/root" "$work/home" "$work/cache" "$work/config" "$work/data" "$work/tmp"
 mkdir -m 0700 "$work/run"
@@ -31,7 +39,17 @@ if [ "${#prefixes[@]}" -ne 1 ] || [ ! -d "${prefixes[0]}" ]; then
     echo "smoke-release: $tarball does not unpack to one directory" >&2
     exit 1
 fi
-prefix=${prefixes[0]}
+top=${prefixes[0]}
+os=$(uname -s)
+prefix=$top
+if [ "$os" = Darwin ]; then
+    app=$top/Romacs.app
+    prefix=$app/Contents/Resources
+    if [ ! -d "$prefix" ]; then
+        echo "smoke-release: FAIL $tarball has no Romacs.app/Contents/Resources" >&2
+        exit 1
+    fi
+fi
 
 export HOME=$work/home XDG_CACHE_HOME=$work/cache XDG_CONFIG_HOME=$work/config \
     XDG_STATE_HOME=$work/state XDG_DATA_HOME=$work/data XDG_RUNTIME_DIR=$work/run TMPDIR=$work/tmp
@@ -39,10 +57,16 @@ unset ROMACS_RUNTIME_ROOT ROMACS_LISP_DIR WAYLAND_DISPLAY DISPLAY
 
 bash "$repo/tools/check-installed-runtime.sh" "$prefix" "$repo"
 for notice in COPYING NOTICE; do
+    cmp "$repo/$notice" "$top/$notice"
     cmp "$repo/$notice" "$prefix/$notice"
 done
 
-for helper in romacs-vm-gui romacs-keeper romacs-mcp romacs-agent-host romacs-browser romacs-mail romacs-remote romacs-relay romacs-attach-tool; do
+helpers=(romacs-vm-gui romacs-keeper romacs-mcp romacs-agent-host romacs-mail romacs-remote romacs-relay romacs-attach-tool)
+# On macOS the browser's helper has no link in bin/ (checked below).
+if [ "$os" != Darwin ]; then
+    helpers+=(romacs-browser)
+fi
+for helper in "${helpers[@]}"; do
     if [ ! -f "$prefix/bin/$helper" ] || [ ! -x "$prefix/bin/$helper" ]; then
         echo "smoke-release: FAIL missing executable $prefix/bin/$helper" >&2
         exit 1
@@ -50,8 +74,83 @@ for helper in romacs-vm-gui romacs-keeper romacs-mcp romacs-agent-host romacs-br
 done
 echo "smoke-release: all release binaries are present in $prefix/bin"
 
-# The launcher and the Lisp runtime both identify the release being packaged.
 version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$repo/Cargo.toml")
+if [ "$os" = Darwin ]; then
+    # The programs are in MacOS/, and bin/ links each.
+    for helper in "${helpers[@]}"; do
+        if [ ! -f "$app/Contents/MacOS/$helper" ] || [ -L "$app/Contents/MacOS/$helper" ] \
+            || [ "$(readlink "$prefix/bin/$helper")" != "../../MacOS/$helper" ]; then
+            echo "smoke-release: FAIL $helper is not in Contents/MacOS with a link to it in $prefix/bin" >&2
+            exit 1
+        fi
+    done
+    plist=$app/Contents/Info.plist
+    if ! plutil -lint "$plist"; then
+        echo "smoke-release: FAIL $plist is not a property list" >&2
+        exit 1
+    fi
+    key() { plutil -extract "$1" raw -o - "$plist"; }
+    if [ "$(key CFBundleExecutable)" != romacs-vm-gui ] || [ "$(key CFBundlePackageType)" != APPL ] \
+        || [ "$(key CFBundleName)" != Romacs ] || [ "$(key CFBundleShortVersionString)" != "$version" ] \
+        || [ -z "$(key CFBundleIdentifier)" ] || [ -z "$(key LSMinimumSystemVersion)" ] \
+        || [ "$(key NSHighResolutionCapable)" != true ] \
+        || [ ! -s "$prefix/$(key CFBundleIconFile)" ]; then
+        echo "smoke-release: FAIL $plist does not name the app, its executable, version $version and its icon:" >&2
+        plutil -p "$plist" >&2
+        exit 1
+    fi
+    if ! codesign --verify --deep --strict --verbose=2 "$app"; then
+        echo "smoke-release: FAIL codesign does not verify $app" >&2
+        exit 1
+    fi
+    # The browser's helper is beside the executable, where a session looks
+    # for it, and is no program of bin/'s. Started outside a stage it finds
+    # no CEF framework, and says so with the status a session reads as
+    # that (romacs-browser-proto's lib.rs, LOADER).
+    browser=$app/Contents/MacOS/romacs-browser
+    if [ ! -f "$browser" ] || [ -L "$browser" ] || [ ! -x "$browser" ] || [ -e "$prefix/bin/romacs-browser" ] \
+        || [ "$(codesign -dv "$browser" 2>&1 | sed -n 's/^Identifier=//p')" != org.romacs.browser ]; then
+        echo "smoke-release: FAIL romacs-browser is not in Contents/MacOS alone, signed as org.romacs.browser" >&2
+        exit 1
+    fi
+    status=0
+    "$browser" 2>"$work/browser.err" || status=$?
+    if [ "$status" != 127 ] || ! grep -q "^romacs-browser: cannot load .*/Contents/MacOS/\.\./Frameworks/Chromium Embedded Framework\.framework/" "$work/browser.err"; then
+        echo "smoke-release: FAIL $browser exited $status, not 127 for its missing framework:" >&2
+        cat "$work/browser.err" >&2
+        exit 1
+    fi
+    # Finder starts the executable itself, not through bin/: it finds the
+    # tree in the bundle's Resources/.
+    resolved=$("$app/Contents/MacOS/romacs-vm-gui" -Q --batch --eval '(princ data-directory)' || true)
+    if [ "$resolved" != "$prefix/share/romacs/etc/" ]; then
+        echo "smoke-release: FAIL $app's executable resolves data-directory '$resolved', not $prefix/share/romacs/etc/" >&2
+        exit 1
+    fi
+    echo "smoke-release: Romacs.app is laid out, described, signed, holds the browser's helper, and finds its tree in Contents/Resources"
+fi
+
+# A macOS user has the system's libraries and, from Homebrew, the fontconfig
+# and freetype romacs-vm-gui links (release.yml); a binary needs no other.
+if [ "$os" = Darwin ]; then
+    for helper in "${helpers[@]}" romacs-browser; do
+        # otool succeeds on a file that is not Mach-O, listing nothing; every
+        # Mach-O binary links libSystem.
+        if ! links=$(otool -L "$app/Contents/MacOS/$helper" | tail -n +2 | awk '{print $1}') \
+            || ! grep -q '^/usr/lib/libSystem\.' <<<"$links"; then
+            echo "smoke-release: FAIL otool -L $helper listed no libSystem" >&2
+            exit 1
+        fi
+        foreign=$(grep -Ev '^(/usr/lib/|/System/Library/|/opt/homebrew/opt/(fontconfig|freetype)/lib/)' <<<"$links" || true)
+        if [ -n "$foreign" ]; then
+            echo "smoke-release: FAIL $helper links $foreign" >&2
+            exit 1
+        fi
+    done
+    echo "smoke-release: the binaries link only the system's libraries and Homebrew's fontconfig and freetype"
+fi
+
+# The launcher and the Lisp runtime both identify the release being packaged.
 actual=$("$prefix/bin/romacs" --version)
 if [ -z "$version" ] || [ "$actual" != "Romacs $version" ]; then
     echo "smoke-release: FAIL expected Romacs $version from --version" >&2
@@ -68,7 +167,12 @@ if [ "$actual" != "$expected" ]; then
 fi
 echo "smoke-release: --batch evaluates GNU Lisp from $prefix/share/romacs"
 
-timeout 120 python3 -B "$repo/tools/ci/smoke-companions.py" "$prefix"
+# macOS has no timeout(1): Homebrew's coreutils name it gtimeout (release.yml).
+bounded=timeout
+if [ "$os" = Darwin ]; then
+    bounded=gtimeout
+fi
+"$bounded" 120 python3 -B "$repo/tools/ci/smoke-companions.py" "$prefix"
 
 # The default face falls back to some system font without Iosevka; nothing
 # else says so.  (The icon font is in the binary: crates/romacs-icon-font.)
@@ -78,10 +182,33 @@ if ! python3 -B "$repo/tools/lib/bundled_fonts.py" check --root "$prefix/share/r
 fi
 echo "smoke-release: the bundled Iosevka is in $prefix/share/romacs/assets/fonts"
 
-"$prefix/bin/romacs" -Q --loadup --world-build
-if [ -z "$(ls -A "$XDG_CACHE_HOME/romacs/worlds")" ]; then
-    echo "smoke-release: FAIL --world-build left no world in $XDG_CACHE_HOME/romacs/worlds" >&2
-    exit 1
+if [ "$os" = Darwin ]; then
+    # No world: a launch runs the GUI's loadup chain from source, which
+    # --loadup-report runs with no window. Every load site must complete,
+    # with the macOS Lisp among them.
+    expected=$(printf 'eval\t(romacs-version)\t"%s"\neval\t(featurep %sromacs-macos)\tt' "$version" "'")
+    sites=' ([0-9]+) load sites; ([0-9]+) complete, .*; 0 top-level loadup forms signalled;'
+    if ! report=$("$prefix/bin/romacs" -Q --loadup-report "(romacs-version)" "(featurep 'romacs-macos)" 2>"$work/loadup-report.err") \
+        || [ "$(printf '%s\n' "$report" | tail -n 2)" != "$expected" ] \
+        || ! [[ $(<"$work/loadup-report.err") =~ $sites ]] \
+        || [ "${BASH_REMATCH[1]}" != "${BASH_REMATCH[2]}" ]; then
+        # A CI runner's work directory goes with it: show its stderr, and the
+        # report's header, unfinished sites and evaluations.
+        {
+            echo "smoke-release: FAIL --loadup-report did not complete the loadup chain; its stderr:"
+            cat "$work/loadup-report.err"
+            echo "smoke-release: its sites not COMPLETE, and its evaluations:"
+            printf '%s\n' "$report" | awk -F '\t' 'NR == 1 || $4 != "COMPLETE"'
+        } >&2
+        exit 1
+    fi
+    echo "smoke-release: ran the GUI's loadup chain from the unpacked tree"
+else
+    "$prefix/bin/romacs" -Q --loadup --world-build
+    if [ -z "$(ls -A "$XDG_CACHE_HOME/romacs/worlds")" ]; then
+        echo "smoke-release: FAIL --world-build left no world in $XDG_CACHE_HOME/romacs/worlds" >&2
+        exit 1
+    fi
+    echo "smoke-release: built the GUI world from the unpacked tree"
 fi
-echo "smoke-release: built the GUI world from the unpacked tree"
 echo "smoke-release: $tarball ok"

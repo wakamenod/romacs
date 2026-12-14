@@ -359,3 +359,29 @@ the launched run's own `run' note ends it."
          (should-not (romacs-agent--caught-up-p session))
          (write (romacs-mcp--object "seq" 4 "t" 4.0 "exit" 0))
          (should (romacs-agent--caught-up-p session)))))))
+
+(ert-deftest romacs-agent-launch-a-detached-host-s-start-is-the-one-lisp-reads ()
+  ;; A supervisor started as a detached launch starts it records its own
+  ;; start (`startTime') as `romacs-agent--process-start' reads it of its
+  ;; pid: the reaper tells a pid used again from it by that number.
+  (let ((host (romacs-agent--found-program "romacs-agent-host")))
+    (unless host (ert-skip "no romacs-agent-host"))
+    (let* ((root (romacs-test-socket-directory "rstart"))
+           (dir (expand-file-name "s" root))
+           (file (expand-file-name "host.json" dir))
+           (command (romacs-agent--detached (list host "--dir" dir "--socket" (expand-file-name "h.sock" root)
+                                                  "--" "sleep" "30")))
+           (end (+ (float-time) 10))
+           (meta nil))
+      (unwind-protect
+          (progn
+            (make-directory dir)
+            (should (eql 0 (apply #'call-process (car command) nil nil nil (cdr command))))
+            (while (and (not (setq meta (romacs-agent--read-json file))) (< (float-time) end))
+              (accept-process-output nil 0.05))
+            (should meta)
+            (should (integerp (gethash "startTime" meta)))
+            (should (eql (gethash "startTime" meta) (romacs-agent--process-start (gethash "pid" meta)))))
+        (dolist (key '("harness" "pid"))
+          (when-let* ((pid (and meta (gethash key meta)))) (signal-process pid 'KILL)))
+        (delete-directory root t)))))

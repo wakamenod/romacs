@@ -289,8 +289,8 @@ only forks a child per job (worker-vms design §2.2); a child's job may
 grow the heap by HEADROOM bytes.  Its preparation ran the warm functions,
 filling the caches the children inherit.  Refused when its preparation
 failed (`romacs--isolate-unprepared'), its children would lack the
-features, or left a subprocess, a timer or a thread behind, which a
-child would share or lose.  It makes the compile identity its children
+features, or left a subprocess, a worker of its own, a timer or a
+thread behind, which a child would share or lose.  It makes the compile identity its children
 would each make at their first compiled load (`romacs--compiled-lisp-identity').
 The files the preparation loaded (the warm functions' loads too), their
 stamp, and this thread, the one that forks."

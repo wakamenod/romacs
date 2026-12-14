@@ -14,7 +14,9 @@ Historical `emacs*` asset names remain because Lisp packages reference them.
 The splash retains its 333 × 233 native size.
 
 Linux packages install the source SVG as `romacs.svg`; the window runtime
-renders it with resvg.
+renders it with resvg. On macOS the Dock shows
+[`macos-app-icon.svg`](../crates/romacs-display-runtime/assets/macos-app-icon.svg),
+the mark on macOS's application icon tile, also rendered with resvg.
 
 [`wordmark.svg`](wordmark.svg) contains the hand-drawn geometric capitals of the landing screen.
 The banner and social preview compose Iosevka ExtraBold outlines with the source mark.

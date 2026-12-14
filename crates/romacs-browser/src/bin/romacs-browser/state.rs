@@ -76,6 +76,8 @@ pub struct Page {
     /// A page a page opened, from CEF's word that it will be made until
     /// it was: nothing of it is pushed before the session hears of it.
     pub opening: Option<crate::popups::Opening>,
+    /// Where the page last said it shows the input method's composition.
+    pub ime_bounds: Option<romacs_browser_proto::ime::Bounds>,
 }
 
 impl Page {
@@ -89,7 +91,7 @@ impl Page {
             requested: vec![(load, (!url.is_empty()).then(|| url.to_owned()))], latest: load, started: 0, error_end: None,
             started_url: None, failed: None, hold: Hold::new(hidden), buttons: 0, host, blocked_count,
             cosmetics: PageCosmetics::default(), bootstrap_blank: false, bootstrap_url: None, bootstrap_pending: 0,
-            closing: false, prompts: Vec::new(), popup: None, opening: None,
+            closing: false, prompts: Vec::new(), popup: None, opening: None, ime_bounds: None,
         }
     }
 

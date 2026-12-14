@@ -138,7 +138,18 @@ impl Mirror {
             }
             Push::Download { page, download } => self.download(page, download),
             Push::PopupOpened { opener, page, url, disposition } => self.popup(opener, page, &url, disposition),
+            Push::ImeBounds { page, bounds } => self.ime_moved(page, bounds),
         }
+    }
+
+    /// Where PAGE shows the input method's composition moved to BOUNDS:
+    /// Lisp hears `ime`, with them, or without once it shows none.
+    fn ime_moved(&mut self, page: u64, bounds: Option<romacs_browser_proto::ime::Bounds>) {
+        if !self.pages.contains_key(&page) { return }
+        let fields = bounds.map_or_else(Vec::new, |b| {
+            [(":x", b.x), (":y", b.y), (":width", b.width), (":height", b.height)].map(|(name, n)| (name, BrowserField::Int(i64::from(n)))).to_vec()
+        });
+        self.push_fields(page, BrowserEventKind::Ime, fields);
     }
 
     /// OPENER opened PAGE at URL, to be shown as DISPOSITION says: PAGE is
@@ -345,7 +356,7 @@ mod tests {
         Push::State { page: 1, state: PageState { url: "file:///a".into(), title: title.into(), loading, ..PageState::default() } }
     }
 
-    fn eventfd() -> OwnedFd { rustix::event::eventfd(0, rustix::event::EventfdFlags::CLOEXEC | rustix::event::EventfdFlags::NONBLOCK).unwrap() }
+    fn eventfd() -> OwnedFd { romacs_vm::host::eventfd().unwrap() }
 
     fn readable(fd: &OwnedFd) -> bool {
         let mut buf = [0_u8; 8];

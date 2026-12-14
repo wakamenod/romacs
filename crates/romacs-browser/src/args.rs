@@ -70,6 +70,27 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, Str
     Ok(Invocation { ours, cef })
 }
 
+/// The languages pages are told the user reads (`Accept-Language`,
+/// `navigator.languages`), for the last `--lang=LOCALE` among CEF's
+/// switches CEF: LOCALE, its language alone, then English, as Chrome
+/// lists them; None without one.
+#[must_use]
+pub fn accept_languages(cef: &[OsString]) -> Option<String> {
+    let locale = cef.iter().rev().find_map(|arg| arg.to_str()?.strip_prefix("--lang="))?.trim();
+    if locale.is_empty() || locale.contains([',', ' ']) {
+        return None;
+    }
+    let mut list = vec![locale];
+    if let Some((language, _)) = locale.split_once(['-', '_']) {
+        list.push(language);
+    }
+    if !list.contains(&"en") {
+        list.extend(["en-US", "en"]);
+    }
+    list.dedup();
+    Some(list.join(","))
+}
+
 /// The descriptor VALUE gives SWITCH.
 fn descriptor(switch: &str, value: Option<OsString>) -> Result<i32, String> {
     let value = value.ok_or_else(|| format!("{switch} needs a descriptor"))?;
@@ -99,6 +120,16 @@ mod tests {
         assert_eq!(invocation.cef, ["helper", "--lang=fr"]);
         let framed = split("helper --frames-fd 4 --control-fd 3 --profile /p").expect("parsed");
         assert_eq!(framed.ours, Some(Args { control_fd: 3, profile: "/p".into(), mode: Mode::Frames(4) }));
+    }
+
+    #[test]
+    fn the_pages_languages_follow_the_locale() {
+        let languages = |line: &str| accept_languages(&split(line).expect("parsed").cef);
+        assert_eq!(languages("helper --lang=ja-JP").as_deref(), Some("ja-JP,ja,en-US,en"));
+        assert_eq!(languages("helper --lang=fr --lang=en-GB").as_deref(), Some("en-GB,en"));
+        assert_eq!(languages("helper --lang=en").as_deref(), Some("en"));
+        assert_eq!(languages("helper --type=gpu"), None);
+        assert_eq!(languages("helper --lang="), None);
     }
 
     #[test]
