@@ -1291,7 +1291,10 @@ mod tests {
         let again = OpenOptions::new().write(true).open(dir.join("host.lock")).unwrap();
         assert!(matches!(again.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
         drop(held);
-        assert!(again.try_lock().is_ok());
+        // Waiting, as a second host does: a child another test is starting
+        // can hold a copy of the lock between its fork and its exec.
+        drop(again);
+        assert!(lock_session(&dir).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
