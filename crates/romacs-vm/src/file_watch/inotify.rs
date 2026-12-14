@@ -321,7 +321,8 @@ fn drain_eventfd(fd: &std::fs::File) {
     let _ = (&*fd).read(&mut [0u8; 8]);
 }
 
-#[cfg(test)]
+// Linux's: the watcher is inotify's.
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::file_watch::table::{Action, Client, Target};

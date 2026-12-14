@@ -33,7 +33,8 @@ fn attribute_time(cx: &mut Leaf<'_>, seconds: i64, nanos: i64) -> std::result::R
 
 fn file_mode_string(mode: u32) -> Vec<u8> {
     let mut out = b"----------".to_vec();
-    out[0] = match mode & libc::S_IFMT { libc::S_IFDIR => b'd', libc::S_IFLNK => b'l', libc::S_IFCHR => b'c', libc::S_IFBLK => b'b', libc::S_IFIFO => b'p', libc::S_IFSOCK => b's', _ => b'-' };
+    // POSIX's S_IF* values, the same on Linux and macOS (whose libc types them u16).
+    out[0] = match mode & 0o170_000 { 0o040_000 => b'd', 0o120_000 => b'l', 0o020_000 => b'c', 0o060_000 => b'b', 0o010_000 => b'p', 0o140_000 => b's', _ => b'-' };
     for (i, (mask, letter)) in [(0o400,b'r'),(0o200,b'w'),(0o100,b'x'),(0o040,b'r'),(0o020,b'w'),(0o010,b'x'),(0o004,b'r'),(0o002,b'w'),(0o001,b'x')].into_iter().enumerate() {
         if mode & mask != 0 { out[i + 1] = letter; }
     }
@@ -289,14 +290,14 @@ fn folds_case(path: &std::path::Path) -> bool {
     classify_case(crate::host::filesystem_type(&directory), || crate::host::directory_flags(&directory))
 }
 
-#[cfg(not(target_os = "linux"))]
-fn folds_case(_: &std::path::Path) -> bool {
-    cfg!(windows)
+// macOS asks the filesystem, as GNU does there (fileio.c, DARWIN_OS).
+#[cfg(target_os = "macos")]
+fn folds_case(path: &std::path::Path) -> bool {
+    containing_directory(path).is_some_and(|directory| crate::host::case_sensitive(&directory).is_ok_and(|sensitive| !sensitive))
 }
 
 /// PATH when it is a directory, else the directory its name is in: the
 /// nearest that exists, as GNU's walk up the tree finds on trouble.
-#[cfg(target_os = "linux")]
 fn containing_directory(mut path: &std::path::Path) -> Option<std::path::PathBuf> {
     loop {
         match crate::host::entry_type(path) {
@@ -307,32 +308,39 @@ fn containing_directory(mut path: &std::path::Path) -> Option<std::path::PathBuf
     }
 }
 
-// Filesystem magic numbers (statfs(2); linux/magic.h, else the driver).
-const MSDOS_SUPER_MAGIC: u32 = 0x4d44; // vfat and msdos
-const EXFAT_SUPER_MAGIC: u32 = 0x2011_bab0;
-const NTFS_SB_MAGIC: u32 = 0x5346_544e; // fs/ntfs, case-insensitive unless case_sensitive=yes
-const HFS_SUPER_MAGIC: u32 = 0x4244;
-const HFSPLUS_SUPER_MAGIC: u32 = 0x482b;
-const EXT4_SUPER_MAGIC: u32 = 0xef53; // ext2, ext3 and ext4
-const F2FS_SUPER_MAGIC: u32 = 0xf2f5_2010;
-const TMPFS_MAGIC: u32 = 0x0102_1994; // casefold since Linux 6.13
-/// linux/fs.h: "case-insensitive name lookup" on this directory.
-const FS_CASEFOLD_FL: u32 = 0x4000_0000;
+/// Linux's answer: by the filesystem's type, and for some types by the
+/// directory's casefold flag.
+#[cfg(target_os = "linux")]
+mod case_magic {
+    // Filesystem magic numbers (statfs(2); linux/magic.h, else the driver).
+    pub(super) const MSDOS_SUPER_MAGIC: u32 = 0x4d44; // vfat and msdos
+    pub(super) const EXFAT_SUPER_MAGIC: u32 = 0x2011_bab0;
+    pub(super) const NTFS_SB_MAGIC: u32 = 0x5346_544e; // fs/ntfs, case-insensitive unless case_sensitive=yes
+    pub(super) const HFS_SUPER_MAGIC: u32 = 0x4244;
+    pub(super) const HFSPLUS_SUPER_MAGIC: u32 = 0x482b;
+    pub(super) const EXT4_SUPER_MAGIC: u32 = 0xef53; // ext2, ext3 and ext4
+    pub(super) const F2FS_SUPER_MAGIC: u32 = 0xf2f5_2010;
+    pub(super) const TMPFS_MAGIC: u32 = 0x0102_1994; // casefold since Linux 6.13
+    /// linux/fs.h: "case-insensitive name lookup" on this directory.
+    pub(super) const FS_CASEFOLD_FL: u32 = 0x4000_0000;
 
-/// Whether a filesystem of type FS_TYPE folds case: by its type, or, where
-/// folding is a per-directory attribute, by the directory's FLAGS, asked
-/// only there. Any error answers nil, as GNU does when it cannot tell.
-fn classify_case(fs_type: std::io::Result<u32>, flags: impl FnOnce() -> std::io::Result<u32>) -> bool {
-    match fs_type {
-        Ok(MSDOS_SUPER_MAGIC | EXFAT_SUPER_MAGIC | NTFS_SB_MAGIC | HFS_SUPER_MAGIC | HFSPLUS_SUPER_MAGIC) => true,
-        Ok(EXT4_SUPER_MAGIC | F2FS_SUPER_MAGIC | TMPFS_MAGIC) => flags().is_ok_and(|f| f & FS_CASEFOLD_FL != 0),
-        _ => false,
+    /// Whether a filesystem of type FS_TYPE folds case: by its type, or, where
+    /// folding is a per-directory attribute, by the directory's FLAGS, asked
+    /// only there. Any error answers nil, as GNU does when it cannot tell.
+    pub(super) fn classify_case(fs_type: std::io::Result<u32>, flags: impl FnOnce() -> std::io::Result<u32>) -> bool {
+        match fs_type {
+            Ok(MSDOS_SUPER_MAGIC | EXFAT_SUPER_MAGIC | NTFS_SB_MAGIC | HFS_SUPER_MAGIC | HFSPLUS_SUPER_MAGIC) => true,
+            Ok(EXT4_SUPER_MAGIC | F2FS_SUPER_MAGIC | TMPFS_MAGIC) => flags().is_ok_and(|f| f & FS_CASEFOLD_FL != 0),
+            _ => false,
+        }
     }
 }
+#[cfg(target_os = "linux")]
+use case_magic::classify_case;
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod case_tests {
-    use super::*;
+    use super::case_magic::*;
     fn error(errno: i32) -> std::io::Result<u32> { Err(std::io::Error::from_raw_os_error(errno)) }
     fn unasked() -> std::io::Result<u32> { panic!("flags asked of a filesystem without casefold") }
 

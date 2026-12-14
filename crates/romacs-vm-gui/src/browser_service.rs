@@ -59,8 +59,7 @@ impl Shared {
 
 /// A descriptor its waiter blocks on, and the mirror's copy that wakes it.
 fn eventfd() -> Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd), String> {
-    use rustix::event::EventfdFlags;
-    let ours = rustix::event::eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).map_err(|e| e.to_string())?;
+    let ours = romacs_vm::host::eventfd().map_err(|e| e.to_string())?;
     let theirs = ours.try_clone().map_err(|e| e.to_string())?;
     Ok((ours, theirs))
 }
@@ -715,9 +714,12 @@ mod tests {
     }
 
     /// The display side of a window, as the render thread runs it: its
-    /// import thread reads each frame socket handed over.
+    /// import thread reads each frame socket handed over. DMA-BUF frames,
+    /// and so the import thread, are Linux's.
+    #[cfg(target_os = "linux")]
     struct Importing(romacs_display_runtime::browser_testing::Import);
 
+    #[cfg(target_os = "linux")]
     impl Frames for Importing {
         fn display(&self) -> Option<(u64, Vec<(u32, u64)>)> { Some(self.0.display()) }
 
@@ -730,6 +732,7 @@ mod tests {
     /// Run the test NAME again as a child whose environment names no
     /// display: the helper inherits this process's, and a test's must never
     /// reach the session's display. True in the child.
+    #[cfg(target_os = "linux")]
     fn in_child_without_a_display(name: &str) -> bool {
         const CHILD: &str = "ROMACS_BROWSER_SERVICE_TEST_CHILD";
         if std::env::var_os(CHILD).is_some() { return true; }
@@ -752,7 +755,8 @@ mod tests {
     /// opened lands in the surface it is bound to. Skipped, saying so,
     /// without a CEF at /usr/lib/cef, the helper built beside this test
     /// (`cargo build -p romacs-browser`, or `ROMACS_BROWSER_HELPER`), or a GPU
-    /// that imports DMA-BUFs.
+    /// that imports DMA-BUFs, which only Linux has.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_window_helper_paints_its_page_into_the_import_thread() {
         use romacs_display_runtime::browser_testing::{Import, helper_binary};

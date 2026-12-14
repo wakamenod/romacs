@@ -330,12 +330,14 @@ fn batch_prepares_one_world_for_every_locale_in_an_existing_store() {
 }
 
 /// The processors this process may run on, from /proc/self/status.
+#[cfg(target_os = "linux")]
 fn allowed_cpus() -> Vec<u32> {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
     cpu_list(status.lines().find_map(|line| line.strip_prefix("Cpus_allowed_list:")).unwrap())
 }
 
 /// The processors a list such as `0-7,16-23` names.
+#[cfg(target_os = "linux")]
 fn cpu_list(list: &str) -> Vec<u32> {
     list.trim().split(',').flat_map(|range| {
         let (low, high) = range.split_once('-').unwrap_or((range, range));
@@ -352,6 +354,8 @@ fn cpu_list(list: &str) -> Vec<u32> {
 /// outside may have set over the test's own (a CPU split that re-pins a
 /// build slice): then the build's and the restore's may be one affinity,
 /// and the test says so.
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_batch_world_restores_under_another_processor_affinity() {
     let romacs = env!("CARGO_BIN_EXE_romacs-vm-gui");

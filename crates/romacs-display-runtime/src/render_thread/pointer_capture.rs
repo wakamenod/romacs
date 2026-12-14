@@ -13,6 +13,7 @@
 use super::RenderApp;
 use super::surface_pointer::ActiveCapture;
 use romacs_display_protocol::TransportModifierBit;
+use romacs_display_protocol::modifier_policy::EventKind;
 use romacs_display_protocol::surface_pointer::{PointerCaptureState, PointerResetReason, SurfacePointerEvent, SurfacePointerKind};
 use winit::error::RequestError;
 use winit::event::{DeviceId, ElementState, KeyEvent, WindowEvent};
@@ -175,7 +176,7 @@ impl RenderApp {
     /// The capture's relative motion DELTA, if any.
     fn send_relative(&mut self, delta: Option<(f64, f64)>) {
         let Some((dx, dy)) = delta else { return };
-        let events = self.surface_pointers.for_capture(SurfacePointerKind::Relative { dx, dy }, self.modifiers);
+        let events = self.surface_pointers.for_capture(SurfacePointerKind::Relative { dx, dy }, self.modifiers_for(EventKind::Mouse));
         self.send_surface_pointer(events);
     }
 

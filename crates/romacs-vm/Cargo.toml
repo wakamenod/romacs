@@ -92,6 +92,10 @@ errno = "0.3"
 # _exit(2), safe and async-signal-safe (host/sys.rs exit_at_once).
 signal-hook = { version = "0.4", default-features = false }
 
+# macOS's entropy (getentropy), which rustix's rand lacks there.
+[target.'cfg(target_os = "macos")'.dependencies]
+getrandom.workspace = true
+
 [build-dependencies]
 sha2 = "0.11"
 

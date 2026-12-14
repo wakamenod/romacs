@@ -11,7 +11,7 @@
 //! left to end, which the service thread ends (`browser_service.rs`). Only
 //! the session's own exit ends a helper in place ([`Shutdown`]).
 
-use std::os::fd::OwnedFd;
+use romacs_keeper::spawn::Pidfd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
@@ -59,10 +59,10 @@ pub(crate) enum Link {
 pub(crate) struct Owned {
     pub(crate) link: Link,
     /// The helper a start waits on to be ready: its pid and pidfd.
-    pub(crate) waiting: Option<(i32, OwnedFd)>,
+    pub(crate) waiting: Option<(i32, Pidfd)>,
     /// The helpers let go of whose end has not finished: their pid and
     /// pidfd. The session's exit waits on them before it removes profiles.
-    pub(crate) ending: Vec<(i32, OwnedFd)>,
+    pub(crate) ending: Vec<(i32, Pidfd)>,
     pub(crate) temporary: Vec<PathBuf>,
     pub(crate) error: Option<String>,
 }
@@ -88,7 +88,7 @@ pub(crate) fn wire(request: &Request) -> Result<Vec<u8>, String> {
 #[derive(Default)]
 pub(crate) struct Retired {
     connection: Option<Connection>,
-    waiting: Option<(i32, OwnedFd)>,
+    waiting: Option<(i32, Pidfd)>,
 }
 
 impl Retired {
@@ -165,7 +165,7 @@ pub(crate) fn end(retired: Retired, owned: &Mutex<Owned>) -> bool {
 /// Wait for the helpers ENDING, whose ends another thread has, to exit:
 /// until LIMIT has passed, then their groups are killed. Returns whether
 /// every helper's exit was actually observed.
-fn await_ending(ending: &[(i32, OwnedFd)], limit: Duration) -> bool {
+fn await_ending(ending: &[(i32, Pidfd)], limit: Duration) -> bool {
     let deadline = std::time::Instant::now() + limit;
     let mut all_exited = true;
     for (pid, pidfd) in ending {
@@ -239,11 +239,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("romacs-unconfirmed-exit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("profile dir");
-        // An eventfd with value 0 never becomes readable, standing in for an
+        // A pipe nobody writes never becomes readable, standing in for an
         // unexited pidfd whose signal is ignored / unconfirmed.
-        let unready = rustix::event::eventfd(0, rustix::event::EventfdFlags::CLOEXEC | rustix::event::EventfdFlags::NONBLOCK).expect("eventfd");
+        let (unready, _writer) = rustix::pipe::pipe().expect("pipe");
         let owned = Arc::new(Mutex::new(Owned {
-            ending: vec![(0, unready)],
+            ending: vec![(0, Pidfd::adopt(0, unready))],
             temporary: vec![dir.clone()],
             ..Owned::default()
         }));
@@ -262,9 +262,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("romacs-startup-let-go-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("profile dir");
-        let unready = rustix::event::eventfd(0, rustix::event::EventfdFlags::CLOEXEC | rustix::event::EventfdFlags::NONBLOCK).expect("eventfd");
+        let (unready, _writer) = rustix::pipe::pipe().expect("pipe");
         let owned = Arc::new(Mutex::new(Owned {
-            waiting: Some((0, unready)),
+            waiting: Some((0, Pidfd::adopt(0, unready))),
             temporary: vec![dir.clone()],
             ..Owned::default()
         }));

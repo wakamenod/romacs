@@ -11,6 +11,14 @@ use rustix::net::{SendFlags, send};
 
 use super::proto::{CLASS, kind};
 
+/// A send that never waits, and raises no SIGPIPE: `MSG_NOSIGNAL` on Linux.
+/// macOS has no such flag; the process ignores SIGPIPE there, as Rust's
+/// runtime leaves it, which the stream's other writes rely on everywhere.
+#[cfg(target_os = "linux")]
+const TRY_SEND: SendFlags = SendFlags::DONTWAIT.union(SendFlags::NOSIGNAL);
+#[cfg(target_os = "macos")]
+const TRY_SEND: SendFlags = SendFlags::DONTWAIT;
+
 const EXITED: &str = "Terminal session has exited";
 const INLINE_KEY_BYTES: usize = 64;
 const MAX_INPUT_CHUNK: usize = 1 << 20;
@@ -156,7 +164,7 @@ impl Commands {
             return Ok(false);
         }
         let mut bytes = packet(kind, bytes);
-        match send(&wire.stream, &bytes, SendFlags::DONTWAIT | SendFlags::NOSIGNAL) {
+        match send(&wire.stream, &bytes, TRY_SEND) {
             Ok(0) | Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => Ok(false),
             Ok(n) => {
                 if n < bytes.len() {

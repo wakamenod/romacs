@@ -260,8 +260,8 @@ fn run(mut command: std::process::Command, limit: Duration) -> Answer {
     let mut child = command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
         .spawn().map_err(|e| e.to_string())?;
     let streams = [child.stdout.take().map(Stream::new), child.stderr.take().map(Stream::new)];
-    let exited = i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw)
-        .and_then(|pid| rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()).ok());
+    let exited = i32::try_from(child.id()).ok()
+        .and_then(|pid| romacs_keeper::spawn::Pidfd::open(pid).ok()).map(std::os::fd::OwnedFd::from);
     let deadline = Instant::now() + limit;
     let mut streams: Vec<Stream> = match streams.into_iter().flatten().collect() {
         Ok(streams) => streams,
@@ -693,13 +693,22 @@ mod tests {
         assert!(begun.elapsed() < Duration::from_millis(200), "took {:?}", begun.elapsed());
     }
 
+    /// Linux's socket WRITER holds more than a pipe's worth as it is.
+    #[cfg(target_os = "linux")]
+    fn roomy(_writer: &std::os::unix::net::UnixStream) {}
+
+    /// Let the socket WRITER hold more than a pipe's worth, as Linux's
+    /// does: macOS's own send buffer is smaller.
+    #[cfg(target_os = "macos")]
+    fn roomy(writer: &std::os::unix::net::UnixStream) { rustix::net::sockopt::set_socket_send_buffer_size(writer, 256 << 10).unwrap(); }
+
     /// One turn reads a pipe's worth at most, however much more is there:
     /// the other stream, the child's end and the deadline come round.
     #[test]
     fn a_turn_reads_a_pipes_worth_at_most() {
         use std::io::Write;
         let (mut writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
-        writer.set_nonblocking(true).unwrap();
+        writer.set_nonblocking(true).unwrap(); roomy(&writer);
         let mut written = 0;
         while let Ok(n) = writer.write(&[b'y'; 4096]) { written += n; }
         assert!(written > 64 << 10, "only {written} bytes fit");
@@ -717,7 +726,7 @@ mod tests {
     fn an_ended_childs_stream_is_read_to_what_it_held() {
         use std::io::Write;
         let (mut writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
-        writer.set_nonblocking(true).unwrap();
+        writer.set_nonblocking(true).unwrap(); roomy(&writer);
         let mut written = 0;
         while let Ok(n) = writer.write(&[b'y'; 4096]) { written += n; }
         assert!(written > 2 * TURN, "only {written} bytes fit");
@@ -745,14 +754,14 @@ mod tests {
         assert_eq!(&stream.kept[9..], b"and more!");
     }
 
-    /// A client's >3*TURN reply is read whole (enlarging the pipe when permitted).
+    /// A client's >3*TURN reply is read whole (enlarging the pipe where permitted and Linux's).
     #[test]
     fn a_reply_queued_in_an_enlarged_pipe_is_read_whole() {
         let mut command = std::process::Command::new("python3");
         command.args(["-I", "-c", concat!(
             "import errno, fcntl, sys\n",
             "try:\n    fcntl.fcntl(1, 1031, 262144)\n",
-            "except OSError as e:\n    if e.errno != errno.EPERM: raise\n",
+            "except OSError as e:\n    if e.errno != errno.EPERM and sys.platform == 'linux': raise\n",
             "sys.stdout.buffer.write(b'a' * 196608 + b'END'); sys.stdout.buffer.flush()",
         )]);
         let (code, out) = run(command, Duration::from_secs(10)).unwrap();

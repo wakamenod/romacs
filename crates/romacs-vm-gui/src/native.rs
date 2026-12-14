@@ -61,6 +61,7 @@ pub fn translate(event: InputEvent) -> Option<CommandEvent> {
     match key {
         FrontendKey::Character(c) => character(c, modifiers),
         FrontendKey::Keysym(k) => keysym(k, modifiers),
+        FrontendKey::Event(name) => named(modifiers, name),
     }
 }
 
@@ -215,6 +216,11 @@ mod tests {
     fn sym(k: u32, modifiers: u32) -> Option<CommandEvent> { translate(key(FrontendKey::Keysym(k), modifiers, true)) }
     fn named(name: &str) -> Option<CommandEvent> { Some(CommandEvent::Named(name.into())) }
     fn code(c: i64) -> Option<CommandEvent> { Some(CommandEvent::Character(c)) }
+
+    #[test]
+    fn a_platform_event_is_its_symbol() {
+        assert_eq!(translate(key(FrontendKey::Event("ns-power-off"), 0, true)), named("ns-power-off"));
+    }
 
     #[test]
     fn control_backspace_keeps_its_word_delete_identity() {

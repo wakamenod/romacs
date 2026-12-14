@@ -173,8 +173,9 @@ fn exec_path_decodes_the_launch_path_like_gnu() {
 
 /// A primitive that resolves an environment variable reads the session's
 /// `process-environment`, as `getenv` does, never the process's own: the
-/// keeper's socket lies in the `XDG_RUNTIME_DIR` the session names, and a
-/// session that unsets it has no place for one.
+/// keeper's socket lies in the `XDG_RUNTIME_DIR` the session names, and in
+/// a session that unsets it under romacsUID in its `TMPDIR`, as GNU's
+/// server.el falls back.
 #[test]
 fn the_keepers_socket_lies_in_the_sessions_runtime_directory() {
     let mut vm = Vm::new();
@@ -182,7 +183,7 @@ fn the_keepers_socket_lies_in_the_sessions_runtime_directory() {
     let named = shown(r#"(let ((process-environment (cons "XDG_RUNTIME_DIR=/romacs-env-test/run" process-environment)))
                            (romacs--keeper-call 'socket "s"))"#);
     assert!(named.starts_with("\"/romacs-env-test/run/"), "{named}");
-    let unset = shown(r#"(let ((process-environment (cons "XDG_RUNTIME_DIR" process-environment)))
-                           (condition-case e (romacs--keeper-call 'socket "s") (error (list 'failed (car (cdr e))))))"#);
-    assert!(unset.starts_with("(failed \"XDG_RUNTIME_DIR is not set"), "{unset}");
+    let unset = shown(r#"(let ((process-environment (append '("XDG_RUNTIME_DIR" "TMPDIR=/romacs-env-test/tmp") process-environment)))
+                           (equal (romacs--keeper-call 'socket "s") (format "/romacs-env-test/tmp/romacs%d/romacs/s/keeper.sock" (user-uid))))"#);
+    assert_eq!(unset, "t");
 }

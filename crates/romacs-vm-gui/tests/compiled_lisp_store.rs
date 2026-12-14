@@ -4,6 +4,8 @@
 //! macro dependency's source, a variable compiles inherit) compiles again.
 //! A compile-time read of HOME gives the store's, as GNU's installed `.elc`
 //! gives its builder's.
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#![cfg(target_os = "linux")]
 use std::path::Path;
 use std::process::Command;
 

@@ -4,6 +4,10 @@ pub mod daemon;
 pub mod fs;
 pub mod proc;
 pub mod pty;
+#[cfg(target_os = "linux")]
+pub mod watch;
+#[cfg(target_os = "macos")]
+#[path = "watch_none.rs"]
 pub mod watch;
 
 use std::collections::HashMap;

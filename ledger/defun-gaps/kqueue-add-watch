@@ -1,2 +1,2 @@
-file notification: Romacs implements the inotify backend (lisp/vm/inotify.el)
+file notification: Romacs implements the inotify backend (lisp/vm/inotify.el), Linux's; on macOS it has none, where GNU uses kqueue (VM2-INOTIFY)
 called: lisp/filenotify.el file-notify--add-watch-kqueue

@@ -62,7 +62,14 @@ fn main() -> Result<(), String> {
         }
         sender.shutdown()
     });
-    host.run().map_err(|error| error.to_string())?;
-    producer.join().map_err(|_| "producer panicked")??;
-    Ok(())
+    host.run(Box::new(move |result| -> std::convert::Infallible {
+        let ended = result
+            .map(drop)
+            .map_err(|error| error.to_string())
+            .and_then(|()| producer.join().map_err(|_| String::from("producer panicked"))?);
+        if let Err(error) = &ended {
+            eprintln!("Error: {error:?}");
+        }
+        std::process::exit(i32::from(ended.is_err()))
+    }))
 }

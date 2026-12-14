@@ -155,9 +155,10 @@ impl Leaf<'_> {
             "socket" => {
                 // The session's own environment, `process-environment', as every
                 // primitive that resolves a variable reads it (GNU egetenv).
-                let runtime = crate::prim::prims::environment::egetenv(self, "XDG_RUNTIME_DIR")?
-                    .map(|bytes| std::path::PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes)))
-                    .ok_or_else(|| failed("XDG_RUNTIME_DIR is not set: no place for a keeper's socket".into()))?;
+                let mut path = |name: &str| crate::prim::prims::environment::egetenv(self, name)
+                    .map(|bytes| bytes.map(|bytes| std::path::PathBuf::from(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes))));
+                let (runtime, temporary) = (path("XDG_RUNTIME_DIR")?, path("TMPDIR")?);
+                let runtime = romacs_keeper::run::runtime_base(runtime, temporary, crate::host::euid());
                 let session = String::from_utf8_lossy(&self.string_bytes(arg(0))?).into_owned();
                 let socket = romacs_keeper::run::socket_path(&runtime, &session);
                 Ok(self.string(&socket.to_string_lossy()))

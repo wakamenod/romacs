@@ -117,6 +117,8 @@ fn without_a_display_there_is_no_stream_and_no_surface() {
 
 /// A peer that never accepts, its listen queue full: connecting fails at
 /// once instead of freezing the evaluator.
+// Linux's: macOS's unix sockets took all 64 connects to a listen(0) socket, so no queue fills.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_full_listen_queue_refuses_at_once() {
     use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, bind, listen, socket};

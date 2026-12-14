@@ -98,9 +98,9 @@ impl Backing {
             Backing::Sealed(file) => crate::host::file_metadata(file).map(|m| m.len() as usize).unwrap_or(0),
         }
     }
-    /// BYTES as a backing: a sealed memfd from a page up, else inline.
+    /// BYTES as a backing: a sealed memfd from a page up on Linux, else inline.
     pub(crate) fn new(bytes: Vec<u8>) -> std::io::Result<Self> {
-        if bytes.len() >= INLINE_LIMIT {
+        if cfg!(target_os = "linux") && bytes.len() >= INLINE_LIMIT {
             Ok(Backing::Sealed(Arc::new(crate::host::sealed_memfd(&bytes)?)))
         } else {
             Ok(Backing::Inline(Arc::new(bytes)))

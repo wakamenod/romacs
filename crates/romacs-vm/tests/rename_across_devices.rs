@@ -7,10 +7,13 @@
 //! both directories afterwards: types, modes, contents, link targets, times.
 #[path = "support/gnu_lisp.rs"]
 mod gnu_lisp;
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+#[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
 
 /// A tmpfs directory and a /home one, on different filesystems.
+#[cfg(target_os = "linux")] // Linux's: macOS has no tmpfs beside the temporary directory.
 fn roots(name: &str) -> (PathBuf, PathBuf) {
     let home = std::env::temp_dir().join(format!("romacs-rename-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
@@ -26,6 +29,7 @@ fn roots(name: &str) -> (PathBuf, PathBuf) {
     (tmpfs, home)
 }
 
+#[cfg(target_os = "linux")]
 fn clear(dir: &Path) {
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
@@ -41,6 +45,7 @@ fn clear(dir: &Path) {
 /// then a FIFO, and a file in a directory that denies unlinking; in B
 /// (/home) a file, an empty directory and a symlink back to A's file.
 /// Times are fixed so a kept time shows.
+#[cfg(target_os = "linux")]
 fn fixture(a: &Path, b: &Path) {
     clear(a);
     clear(b);
@@ -71,6 +76,7 @@ fn fixture(a: &Path, b: &Path) {
 
 /// DIR's entries, sorted, each with its type, mode, content or link target
 /// and, for a file, its modification time when it is a fixture's.
+#[cfg(target_os = "linux")]
 fn snapshot(base: &Path, at: &Path, out: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(at) else { return };
     let mut entries: Vec<_> = entries.map(|e| e.unwrap().path()).collect();
@@ -95,6 +101,7 @@ fn snapshot(base: &Path, at: &Path, out: &mut Vec<String>) {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn state(a: &Path, b: &Path) -> Vec<String> {
     let mut out = vec!["A:".into()];
     snapshot(a, a, &mut out);
@@ -116,6 +123,7 @@ fn text(codes: &str) -> String {
 
 /// Run each of CASES (with A and B in them) in pinned GNU and here, each on
 /// a fresh fixture, and say how they differ.
+#[cfg(target_os = "linux")]
 fn compare(name: &str, cases: &[&str]) -> Vec<String> {
     let mut vm = gnu_lisp::gnu_lisp(&[]);
     let (a, b) = roots(name);
@@ -139,6 +147,7 @@ fn compare(name: &str, cases: &[&str]) -> Vec<String> {
     failures
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn rename_file_across_filesystems_matches_gnu() {
     let failures = compare("cases", &[
@@ -176,12 +185,14 @@ fn rename_file_across_filesystems_matches_gnu() {
 }
 
 /// The backup setup: rename backups, never copies, into B/backups/.
+#[cfg(target_os = "linux")]
 const RENAME_BACKUPS: &str = "(backup-directory-alist (list (cons \".\" \"B/backups/\"))) (make-backup-files t)
     (backup-by-copying nil) (backup-by-copying-when-linked nil) (backup-by-copying-when-mismatch nil)
     (backup-by-copying-when-privileged-mismatch nil) (file-precious-flag nil) (version-control nil)";
 
 /// A save of a file on tmpfs with backups under /home makes its backup by
 /// renaming the old file across filesystems, as GNU's does, and saves.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_backup_crosses_filesystems() {
     let session = format!("(let* ({RENAME_BACKUPS} (b (find-file-noselect \"A/f\")))
@@ -213,6 +224,7 @@ fn a_backup_crosses_filesystems() {
 /// (B/back is a symlink on /home to A/f on tmpfs) and through plain
 /// `copy-file` with OK-IF-ALREADY-EXISTS. GNU truncates the source first
 /// and loses its bytes (ledger/divergences/VM2-COPY-FILE-SAME-FILE.md).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_destination_aliasing_the_source_keeps_its_bytes() {
     let mut vm = gnu_lisp::gnu_lisp(&[]);
@@ -235,6 +247,7 @@ fn a_destination_aliasing_the_source_keeps_its_bytes() {
 /// Advice on `copy-file` and `make-symbolic-link` that returns without
 /// copying cannot make a cross-device rename delete its source with no
 /// destination (S2): the rename calls the primitives, as GNU's C does.
+#[cfg(target_os = "linux")]
 #[test]
 fn advice_cannot_skip_the_copy_before_the_delete() {
     let mut vm = gnu_lisp::gnu_lisp(&[]);

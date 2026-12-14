@@ -6,9 +6,11 @@
 //! queued, and removal. The expected value is pinned GNU 32.0.50's answer
 //! to the same forms on the same steps.
 use romacs_vm::Vm;
+#[cfg(target_os = "linux")]
 #[path = "support/gnu_ert_vm.rs"]
 mod gnu_ert_vm;
 
+#[cfg(target_os = "linux")]
 const CASE: &str = r###"
 (defun file-notify-handle-event (object)
   "filenotify.el's handler, which a VM without GNU's Lisp lacks."
@@ -51,8 +53,10 @@ const CASE: &str = r###"
     (list (nreverse r) (reverse log) (and (= (length cookies) 2) (equal (car cookies) (cadr cookies)) (/= 0 (car cookies))))))
 "###;
 
+#[cfg(target_os = "linux")]
 const GNU: &str = r###"(((file-notify-error "Invalid descriptor ") (file-notify-error "Could not add watch for file") wrong-type-argument (file-notify-error "Unknown aspect" bogus) t 1 0 t nil nil nil t (after-sleep 0) (t nil) nil (((ignored)) nil)) ((0 (create) "a.txt" t) (1 (create) "a.txt" t) (0 (moved-from) "a.txt" t) (0 (moved-to) "b.txt" t) (0 (delete) "b.txt" t)) t)"###;
 
+#[cfg(target_os = "linux")] // Linux's: macOS refuses file notification.
 #[test]
 fn inotify_watches_and_events_match_gnu() {
     let dir = std::env::temp_dir().join(format!("romacs-inotify-{}", std::process::id()));
@@ -65,6 +69,18 @@ fn inotify_watches_and_events_match_gnu() {
         .and_then(|v| v.bytes().map(|b| String::from_utf8_lossy(b).into_owned())).unwrap_or_else(|e| format!("ERROR {e}"));
     std::fs::remove_dir(&dir).unwrap();
     assert_eq!(got, GNU);
+}
+
+/// Without inotify a watch is refused with `file-notify-error', and no
+/// descriptor is made.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_watch_is_refused_without_inotify() {
+    let mut vm = Vm::new();
+    vm.install_lisp_prelude().unwrap();
+    let got = vm.eval_source(r#"(condition-case e (inotify-add-watch "/" '(create) #'ignore) (error e))"#)
+        .and_then(|v| v.display()).unwrap();
+    assert_eq!(got, r#"(file-notify-error "File watching is not available" "Function not implemented")"#);
 }
 
 /// Without a live watch, a batch read with no time limit still ends at end
@@ -98,6 +114,7 @@ fn insert_special_event_matches_gnu() {
 /// A batch read with no time limit waits only while a watch is live: a
 /// timer that removes the last one ends it at end of input, not in a poll
 /// of the closed instance. The guard timer tells a hang from the end.
+#[cfg(target_os = "linux")] // Linux's: macOS refuses file notification.
 #[test]
 fn batch_read_ends_when_a_timer_removes_the_last_watch() {
     let mut vm = gnu_ert_vm::bootstrapped();

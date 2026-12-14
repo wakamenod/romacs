@@ -119,7 +119,8 @@ pub(super) fn reaped(pid: i32) -> bool {
     }
 }
 
-#[cfg(test)]
+// Linux's: it reads the orphan's state from /proc.
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 

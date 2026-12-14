@@ -54,6 +54,8 @@ fn copy_root(source: &mut Vm, receiver: &mut Vm) {
 
 // Sol S7. Allow a one-time index rebuild, but hold the seed's closure
 // misses to a fraction of the 64-fold change in unrelated commands.
+// Linux's: it counts instructions, which macOS gives no thread (`romacs-instructions` is nil there).
+#[cfg(target_os = "linux")]
 #[test]
 fn review_seed_closure_lookup_after_compaction_scales() {
     let small = compacted_seed_instructions(512);
@@ -65,6 +67,7 @@ fn review_seed_closure_lookup_after_compaction_scales() {
     );
 }
 
+#[cfg(target_os = "linux")]
 fn compacted_seed_instructions(commands: usize) -> u64 {
     let mut vm = vm();
     assert_eq!(
@@ -678,6 +681,8 @@ fn review_vector_elements_consume_seed_budget() {
 // Sol S3. A cyclic root spine must produce a refusal within a small budget.
 // Limit the child before giving it the cycle so a stalled walk cannot exhaust
 // the test host's memory.
+// Linux's: the child is bounded by util-linux's prlimit and coreutils' timeout.
+#[cfg(target_os = "linux")]
 #[test]
 fn review_circular_roots_refused_within_budget() {
     const CHILD: &str = "ROMACS_O7M_CIRCULAR_ROOTS_CHILD";
@@ -712,6 +717,7 @@ fn review_circular_roots_refused_within_budget() {
     );
 }
 
+#[cfg(target_os = "linux")]
 fn assert_circular_roots_refused() {
     let mut vm = vm();
     eval(

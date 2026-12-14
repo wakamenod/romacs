@@ -79,7 +79,6 @@ pub(super) fn scrub(heap: &mut Heap<'_>, backing: BorrowedFd<'_>) {
             heap.zero(heap.cursor[class], heap.end[class] - heap.cursor[class]);
         }
     }
-    let punch = rustix::fs::FallocateFlags::PUNCH_HOLE | rustix::fs::FallocateFlags::KEEP_SIZE;
     for b in 0..BINS {
         let mut at = heap.runs[b];
         while at != 0 {
@@ -93,8 +92,7 @@ pub(super) fn scrub(heap: &mut Heap<'_>, backing: BorrowedFd<'_>) {
                         heap.zero(tail_at, rel_at - tail_at);
                     }
                     let offset = (rel_at - heap.base) as u64;
-                    // HOST(pure): in-process memory: punches holes in the arena's unlinked backing file, which no other process sees
-                    let punched = rustix::fs::fallocate(backing, punch, offset, rel_len as u64).is_ok();
+                    let punched = super::sys::punch(backing, offset, rel_len as u64).is_ok();
                     if !punched {
                         heap.zero(rel_at, rel_len);
                     }
@@ -147,9 +145,7 @@ fn copy_range(from: BorrowedFd<'_>, to: BorrowedFd<'_>, start: u64, end: u64) ->
     while at < end {
         let (mut input, mut output) = (at, at);
         let want = usize::try_from(end - at).unwrap_or(usize::MAX);
-        // HOST(rustix::file, thread, escape): copies the builder arena's backing file into the image file the builder
-        // opened through host
-        match rustix::fs::copy_file_range(from, Some(&mut input), to, Some(&mut output), want) {
+        match super::sys::copy_file_range(from, &mut input, to, &mut output, want) {
             Ok(0) => return Err(ended()),
             Ok(n) => {
                 at += n as u64;

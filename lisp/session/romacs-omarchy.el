@@ -49,6 +49,7 @@ The next Omarchy theme change clears it.")
 (defvar omarchy--following nil "Non-nil while the mode itself enables a theme.")
 (defvar omarchy--pause-told nil "Non-nil once a pause was announced.")
 (defvar omarchy--pending nil "Non-nil while a change waits for a boundary between commands.")
+(defvar omarchy--unwatched-told nil "Non-nil once the missing file notification was announced.")
 
 (defun omarchy-detected-p ()
   "Whether this system keeps an Omarchy theme state."
@@ -167,6 +168,18 @@ the loop's own wait counts as idle."
       (setq omarchy--pause-told t)
       (message "omarchy-mode: following paused until the next Omarchy theme change"))))
 
+(defun omarchy--add-watch ()
+  "Watch `omarchy-state-directory' for theme changes: the watch, or nil
+where Emacs has no file notification, as `auto-revert-use-notify' asks;
+the theme is then followed only as the mode is enabled, said once."
+  (require 'filenotify)
+  (if file-notify--library
+      (file-notify-add-watch (expand-file-name omarchy-state-directory) '(change) #'omarchy--event)
+    (unless omarchy--unwatched-told
+      (setq omarchy--unwatched-told t)
+      (message "omarchy-mode: no file notification here, so later Omarchy theme changes are not followed"))
+    nil))
+
 (define-minor-mode omarchy-mode
   "Follow Omarchy's theme.
 A theme loaded by hand pauses following until the next Omarchy theme
@@ -180,9 +193,7 @@ apart from the desktop."
   (remove-hook 'enable-theme-functions #'omarchy--note-theme)
   (remove-hook 'post-command-hook #'omarchy--boundary)
   (when omarchy-mode
-    (require 'filenotify)
-    (setq omarchy--watch (file-notify-add-watch (expand-file-name omarchy-state-directory) '(change)
-                                                #'omarchy--event))
+    (setq omarchy--watch (omarchy--add-watch))
     (add-hook 'enable-theme-functions #'omarchy--note-theme)
     ;; An init that chose a theme keeps it, until the desktop's next change.
     (if (or romacs-theme--stock (called-interactively-p 'any))
