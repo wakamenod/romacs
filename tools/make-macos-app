@@ -4,16 +4,18 @@
 #   tools/make-macos-app BIN_DIR OUT_DIR
 #
 # BIN_DIR holds macOS builds of the programs tools/lib/release-binaries
-# names but romacs-browser (tools/build-release: target/release). Writes
-# OUT_DIR/Romacs.app, ad-hoc signed:
+# names (tools/build-release: target/release). Writes OUT_DIR/Romacs.app,
+# ad-hoc signed:
 #
 #   Contents/Info.plist
-#   Contents/MacOS/romacs-vm-gui, the app's executable, and the other programs
+#   Contents/MacOS/romacs-vm-gui, the app's executable, the other programs,
+#     and romacs-browser, the browser's helper
 #   Contents/Resources/Romacs.icns, made here from macos-app-icon.svg, the
 #     icon the Dock shows for a binary run outside the app
 #   Contents/Resources/share/romacs/{lisp,etc,assets/fonts}
 #   Contents/Resources/bin/romacs, which runs romacs-vm-gui with GNU's Lisp,
-#     and a link to each program in MacOS/: the release tarball's bin/
+#     and a link to each program in MacOS/ but the helper: the release
+#     tarball's bin/
 #   Contents/Resources/{COPYING,NOTICE}
 #
 # Code is in MacOS/ and data in Resources/, where codesign seals each. The
@@ -21,8 +23,12 @@
 # and, started there with no mode argument (as Finder starts it), runs GNU's
 # Lisp. Put Contents/Resources/bin on PATH for the command line.
 #
-# romacs-browser, once it is built for macOS, goes in MacOS/ beside the
-# others, and CEF's framework and helper apps in Contents/Frameworks/.
+# A session finds romacs-browser beside its executable's true name
+# (browser_service.rs), so the helper needs no link in bin/. The app holds
+# no CEF, as Linux's release holds none: the session copies the user's CEF
+# framework (tools/install.sh --with-cef) into a helper bundle of its own
+# when the browser starts (romacs-browser-proto's stage.rs), and the app
+# has no Contents/Frameworks.
 #
 # tools/package-release calls this for the release tarball; a source build
 # calls it on its own target/release (README.md).
@@ -62,8 +68,8 @@ fi
 
 # The release's programs, romacs-vm-gui first: the app's executable.
 # romacs-keeper is beside it, where a session looks for its keeper
-# (romacs-keeper.el). No romacs-browser: CEF is built for Linux only
-# (crates/vendor/cef-dll-sys).
+# (romacs-keeper.el). romacs-browser, the helper, is installed apart: it
+# gets no link in bin/.
 programs=()
 while read -ra binaries; do
     for binary in "${binaries[@]:1}"; do
@@ -81,6 +87,7 @@ for program in "${programs[@]}"; do
     install -m 0755 "$bin_dir/$program" "$contents/MacOS/$program"
     ln -s "../../MacOS/$program" "$contents/Resources/bin/$program"
 done
+install -m 0755 "$bin_dir/romacs-browser" "$contents/MacOS/romacs-browser"
 # A later mode argument overrides this one. It follows the links a user
 # makes to it with readlink alone: macOS before 12.3 has no readlink -f.
 cat >"$contents/Resources/bin/romacs" <<'EOF'
@@ -166,6 +173,9 @@ xattr -cr "$app"
 for program in "${programs[@]:1}"; do
     codesign --force --sign - --identifier "org.romacs.Romacs.$program" "$contents/MacOS/$program"
 done
+# The helper runs as the bundle the session stages it in: its identifier
+# is that bundle's (stage.rs's BUNDLE_ID).
+codesign --force --sign - --identifier org.romacs.browser "$contents/MacOS/romacs-browser"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 echo "make-macos-app: wrote $app ($version, macOS $minimum or later)"

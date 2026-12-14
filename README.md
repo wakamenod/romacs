@@ -220,5 +220,7 @@ command-line programs are inside it: put
 `/Applications/Romacs.app/Contents/Resources/bin` on your `PATH` to run
 `romacs`. Started from Finder, Romacs has the system's `PATH`, not your
 shell's; set `exec-path` in your init file for programs such as Homebrew's.
+For the built-in browser, add an unpacked CEF macOS distribution (the
+minimal build `tools/install.sh` pins) to `romacs-browser-cef-path`.
 
 See [NOTICE](NOTICE) for Romacs's relation to GNU Emacs.

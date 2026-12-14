@@ -11,9 +11,9 @@
 #
 # On macOS the tarball holds Romacs.app (tools/make-macos-app), whose
 # Contents/Resources is the prefix checked: the bundle's layout, Info.plist
-# and signature are checked too, and its executable must find the tree in
-# the bundle. macOS has no world images and no romacs-browser, so the GUI's
-# loadup chain must run from the tree instead.
+# and signature are checked too, its executable must find the tree in the
+# bundle, and romacs-browser must be beside it. macOS has no world images,
+# so the GUI's loadup chain must run from the tree instead.
 set -euo pipefail
 
 if (($# != 2)); then
@@ -62,6 +62,7 @@ for notice in COPYING NOTICE; do
 done
 
 helpers=(romacs-vm-gui romacs-keeper romacs-mcp romacs-agent-host romacs-mail romacs-remote romacs-relay romacs-attach-tool)
+# On macOS the browser's helper has no link in bin/ (checked below).
 if [ "$os" != Darwin ]; then
     helpers+=(romacs-browser)
 fi
@@ -102,6 +103,23 @@ if [ "$os" = Darwin ]; then
         echo "smoke-release: FAIL codesign does not verify $app" >&2
         exit 1
     fi
+    # The browser's helper is beside the executable, where a session looks
+    # for it, and is no program of bin/'s. Started outside a stage it finds
+    # no CEF framework, and says so with the status a session reads as
+    # that (romacs-browser-proto's lib.rs, LOADER).
+    browser=$app/Contents/MacOS/romacs-browser
+    if [ ! -f "$browser" ] || [ -L "$browser" ] || [ ! -x "$browser" ] || [ -e "$prefix/bin/romacs-browser" ] \
+        || [ "$(codesign -dv "$browser" 2>&1 | sed -n 's/^Identifier=//p')" != org.romacs.browser ]; then
+        echo "smoke-release: FAIL romacs-browser is not in Contents/MacOS alone, signed as org.romacs.browser" >&2
+        exit 1
+    fi
+    status=0
+    "$browser" 2>"$work/browser.err" || status=$?
+    if [ "$status" != 127 ] || ! grep -q "^romacs-browser: cannot load .*/Contents/MacOS/\.\./Frameworks/Chromium Embedded Framework\.framework/" "$work/browser.err"; then
+        echo "smoke-release: FAIL $browser exited $status, not 127 for its missing framework:" >&2
+        cat "$work/browser.err" >&2
+        exit 1
+    fi
     # Finder starts the executable itself, not through bin/: it finds the
     # tree in the bundle's Resources/.
     resolved=$("$app/Contents/MacOS/romacs-vm-gui" -Q --batch --eval '(princ data-directory)' || true)
@@ -109,13 +127,13 @@ if [ "$os" = Darwin ]; then
         echo "smoke-release: FAIL $app's executable resolves data-directory '$resolved', not $prefix/share/romacs/etc/" >&2
         exit 1
     fi
-    echo "smoke-release: Romacs.app is laid out, described, signed, and finds its tree in Contents/Resources"
+    echo "smoke-release: Romacs.app is laid out, described, signed, holds the browser's helper, and finds its tree in Contents/Resources"
 fi
 
 # A macOS user has the system's libraries and, from Homebrew, the fontconfig
 # and freetype romacs-vm-gui links (release.yml); a binary needs no other.
 if [ "$os" = Darwin ]; then
-    for helper in "${helpers[@]}"; do
+    for helper in "${helpers[@]}" romacs-browser; do
         # otool succeeds on a file that is not Mach-O, listing nothing; every
         # Mach-O binary links libSystem.
         if ! links=$(otool -L "$app/Contents/MacOS/$helper" | tail -n +2 | awk '{print $1}') \

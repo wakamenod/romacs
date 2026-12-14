@@ -14,10 +14,10 @@
 # tree works wherever it is unpacked. tools/ci/smoke-release checks the
 # archive itself.
 #
-# Run on macOS, NAME/ holds Romacs.app (tools/make-macos-app), a README on
-# installing it, COPYING and NOTICE. It has no romacs-browser (CEF is built
-# for Linux only: crates/vendor/cef-dll-sys), and GNU tar (gtar) makes the
-# archive.
+# Run on macOS, NAME/ holds Romacs.app (tools/make-macos-app), with
+# romacs-browser in it, a README on installing it, COPYING and NOTICE, and
+# GNU tar (gtar) makes the archive. Neither release holds CEF: install.sh
+# --with-cef installs it.
 set -euo pipefail
 
 if (($# != 3)); then
@@ -60,6 +60,11 @@ The command-line programs (romacs, romacs-mcp, ...) are inside the app:
 Started from Finder, Romacs has the system's PATH (/usr/bin:/bin:/usr/sbin:
 /sbin), not your shell's: set exec-path in your init file to find programs
 elsewhere, such as Homebrew's.
+
+The built-in browser runs on CEF, which the app does not hold. The
+installer (install.sh --with-cef) puts the pinned build in
+~/.local/share/romacs/cef, or add an unpacked CEF macOS distribution to
+romacs-browser-cef-path in your init file.
 
 A Romacs.app built from source on your Mac opens with no warning: see
 "Build and run" in the repository's README.md.

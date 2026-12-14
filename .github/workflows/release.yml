@@ -42,9 +42,9 @@ jobs:
             runner: ubuntu-24.04-arm
             jemalloc_lg_page: '16'
           # Apple silicon only; the tarball holds Romacs.app
-          # (tools/make-macos-app). No world images (it boots from source),
-          # and no romacs-browser: CEF is built for Linux only. jemalloc
-          # takes its page size (16 KiB) from the arm64 runner it is built on.
+          # (tools/make-macos-app). No world images (it boots from source).
+          # jemalloc takes its page size (16 KiB) from the arm64 runner it is
+          # built on.
           - arch: aarch64
             os: macos
             runner: macos-15
