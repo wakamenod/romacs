@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Install Romacs for the current user on x86_64 or aarch64 Linux.
+# Install Romacs for the current user on x86_64 or aarch64 Linux, or on an
+# Apple silicon Mac.
 #
 #   curl -fsSL https://thanosapollo.org/romacs/install.sh | bash
 #
@@ -23,6 +24,7 @@
 #   ROMACS_LDCONFIG         override ldconfig binary for library checks
 #   ROMACS_VULKAN_ICD_DIR   override Vulkan ICD directory check
 #   ROMACS_TTY              readable input file for scripted prompt testing
+#   ROMACS_HOMEBREW_OPT     override Homebrew's opt directory (macOS)
 #   NO_COLOR                non-empty disables ANSI colors
 #
 # It verifies the release against its SHA256SUMS and installs under
@@ -32,6 +34,14 @@
 # sudo, and only to install missing system libraries or Arch's cef
 # package. The whole script runs inside `main', so a truncated download
 # executes nothing.
+#
+# On a Mac it installs ~/Applications/Romacs.app and links `romacs' and the
+# companions in the app's Contents/Resources/bin into ~/.local/bin; it asks
+# before running `brew install' for the fontconfig and freetype the app
+# links, and has no browser runtime to set up yet. curl marks nothing it
+# downloads with com.apple.quarantine, so Gatekeeper does not stop the
+# ad-hoc-signed app, and this touches no extended attribute. It runs in
+# macOS's bash 3.2.
 set -euo pipefail
 
 releases=${ROMACS_RELEASES:-https://github.com/romacs-org/romacs/releases}
@@ -66,6 +76,11 @@ cef_staging=''
 cef_old=''
 work=''
 min_glibc=2.39
+# The release's bin/, which ~/.local/bin links into (`init_platform').
+release_bin=''
+# macOS: 1 on a Mac (`init_platform'), and where its app goes.
+macos=0
+apps=$HOME/Applications
 
 # Pinned stable CEF minimal Linux builds (API >= 15100; matches Arch's CEF 158).
 default_cef_version='158.0.7+g8900448+chromium-158.0.8127.108'
@@ -121,7 +136,8 @@ usage() {
     cat <<'EOF'
 Usage: install.sh [OPTIONS]
 
-Install Romacs for the current user on x86_64 or aarch64 Linux.
+Install Romacs for the current user on x86_64 or aarch64 Linux, or on an
+Apple silicon Mac.
 
 Options:
   --with-cef    Install the CEF browser runtime if missing
@@ -212,9 +228,14 @@ detect_distro() {
 }
 
 init_platform() {
+    if [ "$(uname -s)" = Darwin ]; then
+        init_macos
+        return
+    fi
     arch=$(uname -m)
     name=romacs-$arch-linux
     prefix=$opt/$name
+    release_bin=$prefix/bin
     case $arch in
         x86_64)
             default_cef_url=$default_cef_url_x86_64
@@ -546,12 +567,21 @@ fetch_release() {
         die "couldn't download $url/SHA256SUMS; check your connection and run this again."
     verify_release_checksum "$1" "$name.tar.gz" ||
         die "the download doesn't match its SHA256SUMS; nothing was installed."
-    size=$(du -h --apparent-size "$1/$name.tar.gz" | cut -f1)
+    size=$(apparent_size "$1/$name.tar.gz")
     ok "Verified $name.tar.gz ($size) against SHA256SUMS"
 }
 
+# FILE's size for a person, as GNU du's apparent size; BSD du's -A.
+apparent_size() {
+    if [ "$macos" -eq 1 ]; then
+        du -Ah "$1" | awk '{print $1}'
+    else
+        du -h --apparent-size "$1" | cut -f1
+    fi
+}
+
 link_is_ours() {
-    [ -L "$bin/$1" ] && [ "$(readlink "$bin/$1")" = "$prefix/bin/$1" ]
+    [ -L "$bin/$1" ] && [ "$(readlink "$bin/$1")" = "$release_bin/$1" ]
 }
 
 check_link() {
@@ -1072,6 +1102,199 @@ interrupted() {
     exit 130
 }
 
+# ---- macOS ----------------------------------------------------------------
+# Romacs.app in ~/Applications, and links to `romacs' and the companions in
+# its bin/ in ~/.local/bin. The Linux steps above that a Mac runs (download,
+# checksum, links, lock, rollback) run on the shims `init_macos' defines.
+
+# The Mac's release and paths, and stand-ins for the GNU tools the shared
+# steps run: flock (util-linux) on perl's flock(2), which holds as long as
+# this shell keeps the descriptor; `mv -T' on BSD mv's -h; sha256sum, which
+# macOS before 14 lacks, on shasum.
+init_macos() {
+    macos=1
+    arch=$(uname -m)
+    name=romacs-aarch64-macos
+    prefix=$apps/Romacs.app
+    release_bin=$prefix/Contents/Resources/bin
+    integration=("$launcher")
+    flock() {
+        local wait=0
+        case $1 in
+            -n) shift ;;
+            -w) wait=$2; shift 2 ;;
+        esac
+        perl -MFcntl=:flock -e '
+            open(my $fd, ">&=", $ARGV[0]) or exit 2;
+            my $end = time + $ARGV[1];
+            until (flock($fd, LOCK_EX | LOCK_NB)) {
+                exit 1 if time >= $end;
+                select(undef, undef, undef, 0.2);
+            }' "$1" "$wait"
+    }
+    mv() {
+        if [ "${1:-}" != -T ]; then
+            command mv "$@"
+            return
+        fi
+        shift
+        [ "${1:-}" != -- ] || shift
+        if [ -d "$2" ] && [ ! -L "$2" ]; then
+            printf 'mv: %s is a directory\n' "$2" >&2
+            return 1
+        fi
+        command mv -h -- "$1" "$2"
+    }
+    if ! command -v sha256sum >/dev/null 2>&1; then
+        sha256sum() { shasum -a 256 "$@"; }
+    fi
+}
+
+# Refuse anything but Apple silicon (a Rosetta shell's uname says x86_64).
+check_platform_macos() {
+    [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ] ||
+        die "releases for macOS are for Apple silicon; this Mac is $arch. See README.md to build from source."
+}
+
+check_tools_macos() {
+    local tool
+    for tool in curl tar gzip shasum mktemp perl cmp; do
+        command -v "$tool" >/dev/null 2>&1 || die "the installer needs $tool, which this Mac lacks."
+    done
+}
+
+# The Homebrew fontconfig and freetype romacs-vm-gui links, by the paths it
+# links them by; asks to `brew install' them when one is missing.
+install_libraries_macos() {
+    local brew_opt=${ROMACS_HOMEBREW_OPT:-/opt/homebrew/opt} brew='' formula missing=''
+    for formula in fontconfig/lib/libfontconfig.1.dylib freetype/lib/libfreetype.6.dylib; do
+        [ -e "$brew_opt/$formula" ] || missing="$missing ${formula%%/*}"
+    done
+    [ -n "$missing" ] || return 0
+    missing=${missing# }
+    warn "Romacs needs Homebrew's $missing."
+    if command -v brew >/dev/null 2>&1; then
+        brew=$(command -v brew)
+    elif [ -x /opt/homebrew/bin/brew ]; then
+        brew=/opt/homebrew/bin/brew
+    fi
+    [ -n "$brew" ] || die "install Homebrew (https://brew.sh), run 'brew install $missing', then run this again."
+    confirm_no "Run 'brew install $missing'?" || die "run 'brew install $missing', then run this again."
+    # shellcheck disable=SC2086 # one word a formula
+    "$brew" install $missing </dev/null || die "brew couldn't install $missing; run 'brew install $missing', then run this again."
+    ok "Installed $missing with Homebrew"
+}
+
+# Refuse to replace a link, or an app, that this installer didn't put
+# there: an app is ours while ~/.local/bin/romacs links into it.
+check_app_macos() {
+    local program
+    for program in romacs "${companions[@]}"; do check_link "$program"; done
+    if { [ -e "$prefix" ] || [ -L "$prefix" ]; } && { [ -L "$prefix" ] || ! link_is_ours romacs; }; then
+        die "$(tilde "$prefix") already exists and isn't this installer's; move it and run this again."
+    fi
+}
+
+# Replace the app with the one in archive $1 and link its programs, rolled
+# back as on Linux (`rollback_release') until `release_committed'.
+place_release_macos() {
+    local i helper unpacked
+    lock_install
+    check_app_macos
+    mkdir -p -- "$apps" "$bin"
+    staging=$(mktemp -d "$apps/.romacs-new.XXXXXX")
+    tar -xzf "$1" -C "$staging" || die "couldn't unpack the release; nothing was installed."
+    unpacked=$staging/$name/Romacs.app
+    [ -x "$unpacked/Contents/Resources/bin/romacs" ] ||
+        die "the archive's Romacs.app holds no bin/romacs; nothing was installed."
+    for helper in "${companions[@]}"; do
+        if [ -x "$unpacked/Contents/Resources/bin/$helper" ] || link_is_ours "$helper"; then
+            integration+=("$bin/$helper")
+        fi
+    done
+    for i in "${!integration[@]}"; do
+        if [ -e "${integration[i]}" ] || [ -L "${integration[i]}" ]; then
+            cp -P -- "${integration[i]}" "$staging/saved.$i"
+        fi
+    done
+    if [ -e "$prefix" ]; then mv -T -- "$prefix" "$staging/old"; fi
+    placing=1
+    mv -T -- "$unpacked" "$prefix" || die "couldn't place the new release."
+    ln -sfn -- "$release_bin/romacs" "$launcher"
+    for helper in "${companions[@]}"; do
+        if [ -x "$release_bin/$helper" ]; then
+            ln -sfn -- "$release_bin/$helper" "$bin/$helper"
+        elif link_is_ours "$helper"; then
+            rm -f -- "${bin:?}/${helper:?}"
+        fi
+    done
+    release_committed=1
+    ok "Installed to $(tilde "$prefix")"
+}
+
+print_summary_macos() {
+    say "System summary"
+    printf '    %sPlatform:%s Apple silicon macOS %s\n' "$c_bold" "$c_reset" "$(sw_vers -productVersion 2>/dev/null || echo '?')"
+    printf '    %sGPU:%s      %s✓%s Metal\n' "$c_bold" "$c_reset" "$c_green" "$c_reset"
+    printf '    %sBrowser:%s  %s•%s not on macOS yet\n' "$c_bold" "$c_reset" "$c_cyan" "$c_reset"
+    printf '\n'
+}
+
+print_cheatsheet_macos() {
+    local run=romacs
+    bin_on_path || run=$(tilde "$launcher")
+    printf '\n'
+    ok "Romacs is ready. Open it from Launchpad, Spotlight or $(tilde "$apps"), or run:"
+    printf '\n    %s%s%s\n\n' "$c_bold" "$run" "$c_reset"
+    printf '  %sStarted from Finder, it has the system PATH; set exec-path in your init.%s\n' "$c_dim" "$c_reset"
+    printf '  %sC-x C-a%s   open the Romacs agent\n' "$c_bold" "$c_reset"
+}
+
+# Remove the app and the links to it, when ~/.local/bin/romacs says the
+# app is this installer's; anything else stays.
+uninstall_macos() {
+    local helper
+    lock_install
+    if ! link_is_ours romacs; then
+        if [ -e "$prefix" ] || [ -L "$prefix" ]; then
+            ok "$(tilde "$prefix") isn't this installer's; nothing removed."
+        else
+            ok "Romacs isn't installed in $(tilde "$apps"); nothing to remove."
+        fi
+        return 0
+    fi
+    for helper in romacs "${companions[@]}"; do
+        if link_is_ours "$helper"; then rm -f -- "${bin:?}/${helper:?}"; fi
+    done
+    rm -rf -- "${prefix:?}"
+    ok 'Removed Romacs; your init and data stay where they were.'
+}
+
+main_macos() {
+    local do_uninstall=$1 cef_mode=$2
+    if [ "$do_uninstall" -eq 1 ]; then
+        uninstall_macos
+        return 0
+    fi
+    if [ -n "${ROMACS_TTY:-}" ] && [ -r "$ROMACS_TTY" ]; then
+        exec 9<"$ROMACS_TTY"
+    fi
+    check_platform_macos
+    check_app_macos
+    print_banner
+    print_summary_macos
+    check_tools_macos
+    install_libraries_macos
+    work=$(mktemp -d)
+    fetch_release "$work"
+    place_release_macos "$work/$name.tar.gz"
+    if [ "$cef_mode" = install ]; then
+        say "The built-in browser comes to macOS in a later release; there is nothing to install for --with-cef yet."
+    fi
+    bin_on_path || warn "$(tilde "$bin") isn't on your PATH; add it with: $(path_advice)"
+    print_cheatsheet_macos
+}
+
 main() {
     local cef_mode=auto do_uninstall=0
     trap cleanup EXIT
@@ -1090,6 +1313,10 @@ main() {
     done
     init_style
     init_platform
+    if [ "$macos" -eq 1 ]; then
+        main_macos "$do_uninstall" "$cef_mode"
+        return 0
+    fi
     if [ "$do_uninstall" -eq 1 ]; then
         uninstall
         return 0

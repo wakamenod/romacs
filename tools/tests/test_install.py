@@ -14,6 +14,7 @@ import subprocess
 import tarfile
 import tempfile
 import termios
+import time
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'install.sh'
@@ -152,6 +153,7 @@ def path_without(root, path, *names):
     return os.pathsep.join(parts)
 
 
+@unittest.skipUnless(platform.system() == 'Linux', 'the Linux installer runs on Linux')
 class InstallTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -1518,6 +1520,150 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in share.rglob('.romacs-install.*')), [])
         self.assertEqual(oct((share / 'applications/romacs.desktop').stat().st_mode & 0o777), '0o644')
         self.assertEqual(oct((share / 'icons/hicolor/scalable/apps/romacs.svg').stat().st_mode & 0o777), '0o644')
+
+
+MAC_NAME = 'romacs-aarch64-macos'
+MAC_PROGRAMS = ('romacs', 'romacs-vm-gui', 'romacs-keeper', 'romacs-mcp',
+                'romacs-agent-host', 'romacs-mail', 'romacs-remote', 'romacs-relay')
+# What ~/.local/bin links, as on Linux: the launcher and the companions.
+MAC_LINKED = ('romacs', 'romacs-mcp', 'romacs-relay')
+
+
+def mac_release(root, damaged=False):
+    """Write a macOS release, Romacs.app with stub programs, under
+    ROOT/latest/download and return ROOT."""
+    app = root / 'tree' / MAC_NAME / 'Romacs.app/Contents'
+    (app / 'MacOS').mkdir(parents=True)
+    (app / 'Resources/bin').mkdir(parents=True)
+    for program in MAC_PROGRAMS:
+        (app / 'Resources/bin' / program).write_text(STUB)
+        (app / 'Resources/bin' / program).chmod(0o755)
+    out = root / 'latest/download'
+    out.mkdir(parents=True)
+    archive = out / f'{MAC_NAME}.tar.gz'
+    with tarfile.open(archive, 'w:gz') as tar:
+        tar.add(root / 'tree' / MAC_NAME, arcname=MAC_NAME)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    (out / 'SHA256SUMS').write_text(f'{digest}  {MAC_NAME}.tar.gz\n')
+    if damaged:
+        archive.write_bytes(archive.read_bytes()[:64])
+    return root
+
+
+@unittest.skipUnless(platform.system() == 'Darwin' and platform.machine() == 'arm64',
+                     'the macOS installer runs on Apple silicon')
+class MacInstallTests(unittest.TestCase):
+    """The installer on a Mac, run by macOS's own bash 3.2."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.home = self.root / 'my home'
+        self.home.mkdir()
+        self.app = self.home / 'Applications/Romacs.app'
+        self.bin = self.home / '.local/bin'
+        self.good = mac_release(self.root / 'good')
+        # Homebrew's libraries, as the app links them.
+        self.brew = self.root / 'brew-opt'
+        for library in ('fontconfig/lib/libfontconfig.1.dylib', 'freetype/lib/libfreetype.6.dylib'):
+            (self.brew / library).parent.mkdir(parents=True)
+            (self.brew / library).write_bytes(b'')
+
+    def run_script(self, *args, releases=None, env_extra=None):
+        environment = {
+            'HOME': str(self.home),
+            'PATH': '/usr/bin:/bin:/usr/sbin:/sbin',
+            'TMPDIR': str(self.root),
+            'ROMACS_RELEASES': f'file://{releases or self.good}',
+            'ROMACS_HOMEBREW_OPT': str(self.brew),
+        }
+        environment.update(env_extra or {})
+        return subprocess.run(['/bin/bash', '-s', '--', *args], input=SCRIPT.read_bytes(), env=environment,
+                              capture_output=True, cwd=self.root, start_new_session=True)
+
+    def test_installs_the_app_and_links_its_programs(self):
+        for attempt in ('install', 'again'):
+            with self.subTest(attempt=attempt):
+                run = self.run_script('--with-cef')
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertIn(b'Installed to ~/Applications/Romacs.app', run.stdout)
+                self.assertIn(b'comes to macOS in a later release', run.stdout)
+                for program in MAC_LINKED:
+                    link = self.bin / program
+                    self.assertEqual(os.readlink(link), f'{self.app}/Contents/Resources/bin/{program}')
+                self.assertEqual(sorted(p.name for p in self.bin.iterdir()), sorted(MAC_LINKED))
+                self.assertEqual(sorted(p.name for p in self.app.parent.iterdir()), ['Romacs.app'])
+        subprocess.run([self.bin / 'romacs', '-Q'], env={'HOME': str(self.home)}, check=True)
+        self.assertEqual((self.home / 'romacs-calls').read_text(), '-Q\n')
+
+    def test_a_damaged_download_changes_nothing(self):
+        run = self.run_script(releases=mac_release(self.root / 'bad', damaged=True))
+        self.assertEqual(run.returncode, 1)
+        self.assertIn(b"doesn't match its SHA256SUMS", run.stderr)
+        self.assertFalse(self.app.exists())
+        self.assertFalse(self.bin.exists())
+
+    def test_an_app_or_link_not_its_own_is_left_alone(self):
+        (self.app / 'Contents').mkdir(parents=True)
+        run = self.run_script()
+        self.assertEqual(run.returncode, 1)
+        self.assertIn(b"Romacs.app already exists and isn't this installer's", run.stderr)
+        removal = self.run_script('--uninstall')
+        self.assertEqual(removal.returncode, 0, removal.stderr)
+        self.assertTrue((self.app / 'Contents').is_dir())
+        shutil.rmtree(self.app)
+        self.bin.mkdir(parents=True)
+        (self.bin / 'romacs-mcp').symlink_to('/usr/bin/true')
+        run = self.run_script()
+        self.assertEqual(run.returncode, 1)
+        self.assertIn(b"romacs-mcp already exists and isn't this installer's", run.stderr)
+        self.assertFalse(self.app.exists())
+
+    def test_uninstall_removes_only_what_it_placed(self):
+        self.assertEqual(self.run_script().returncode, 0)
+        (self.bin / 'mine').write_text('keep\n')
+        config = self.home / '.config/romacs/init.el'
+        config.parent.mkdir(parents=True)
+        config.write_text(';; mine\n')
+        run = self.run_script('--uninstall')
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertFalse(self.app.exists())
+        self.assertEqual(sorted(p.name for p in self.bin.iterdir()), ['mine'])
+        self.assertEqual(config.read_text(), ';; mine\n')
+        again = self.run_script('--uninstall')
+        self.assertIn(b"isn't installed in ~/Applications", again.stdout)
+
+    def test_missing_homebrew_libraries_are_asked_for(self):
+        shutil.rmtree(self.brew / 'freetype')
+        answer = self.root / 'answer'
+        answer.write_text('n\n')
+        run = self.run_script(env_extra={'ROMACS_TTY': str(answer)})
+        self.assertEqual(run.returncode, 1)
+        self.assertIn(b"Romacs needs Homebrew's freetype", run.stderr)
+        self.assertIn(b"run 'brew install freetype', then run this again", run.stderr)
+        self.assertFalse(self.app.exists())
+
+    def test_a_second_install_waits_for_the_first(self):
+        lock = self.home / '.local/.romacs-install.lock'
+        lock.parent.mkdir(parents=True)
+        with open(lock, 'a') as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            waiting = subprocess.Popen(['/bin/bash', '-s'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, cwd=self.root, start_new_session=True,
+                                       env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin',
+                                            'TMPDIR': str(self.root), 'ROMACS_RELEASES': f'file://{self.good}',
+                                            'ROMACS_HOMEBREW_OPT': str(self.brew)})
+            waiting.stdin.write(SCRIPT.read_bytes())
+            waiting.stdin.close()
+            time.sleep(3)
+            self.assertIsNone(waiting.poll())
+            self.assertFalse(self.app.exists())
+        out, err = waiting.communicate(timeout=60)
+        self.assertEqual(waiting.returncode, 0, err)
+        self.assertIn(b'Waiting for another Romacs install', out)
+        self.assertTrue(self.app.is_dir())
+
 
 if __name__ == '__main__':
     unittest.main()

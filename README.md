@@ -149,6 +149,11 @@ The installer links `romacs`, `romacs-mcp` (editor tools over stdio) and
 `romacs-relay` (remote agent sessions) in `~/.local/bin`. The editor finds
 `romacs-attach-tool` beside its binary. Installing starts no services.
 
+The same command installs Romacs on an Apple silicon Mac: Romacs.app in
+`~/Applications`, and the same programs linked into `~/.local/bin`.
+It asks before running `brew install fontconfig freetype` when they are
+missing. The built-in browser is not on macOS yet.
+
 Options go after `bash -s --`.  `--uninstall` removes Romacs and leaves
 your init and data:
 
