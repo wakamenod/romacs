@@ -24,15 +24,49 @@
 //! `close_range`: only they own or close a descriptor this image did not
 //! open. Everything around them is checked first ([`unfit`]), so
 //! [`resume`] is safe to call.
+//!
+//! Only on Linux: the table travels in a memfd and the descriptors are
+//! adopted by their `/proc/self/fd` names. On macOS the keeper is
+//! not replaced in place yet: [`check`] refuses, so a request to exec is
+//! answered with the reason and the running keeper goes on unchanged.
 
+#[cfg(target_os = "linux")]
 use std::io::{Read, Seek, Write};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+#[cfg(target_os = "linux")]
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::RawFd;
+#[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 
-use crate::server::{clear_cloexec, restore_cloexec, Build};
-use crate::table::{Table, TABLE_VERSION};
+#[cfg(target_os = "linux")]
+use crate::server::{clear_cloexec, restore_cloexec};
+use crate::server::Build;
+use crate::table::Table;
+#[cfg(target_os = "linux")]
+use crate::table::TABLE_VERSION;
 
+/// Why the keeper is not replaced in place on this system.
+#[cfg(target_os = "macos")]
+const UNAVAILABLE: &str = "replacing the keeper in place is not available on this system yet";
+
+/// Refuse: this system's keeper is not replaced in place.
+///
+/// # Errors
+/// Always, saying so.
+#[cfg(target_os = "macos")]
+pub fn check(_table: &Table, _build: Build, _path: &Path) -> Result<(), String> { Err(UNAVAILABLE.into()) }
+
+/// Never reached on this system, as [`check`] refuses first: returns, as
+/// a failed exec does.
+#[cfg(target_os = "macos")]
+pub fn exec(_table: &Table, _build: Build, _path: &Path) {}
+
+/// Refuse a table carried across an exec this system's keeper never makes.
+#[cfg(target_os = "macos")]
+pub(crate) fn resume(_table_fd: RawFd, _fallback: Option<RawFd>, _build: Build) -> Result<Table, String> { Err(UNAVAILABLE.into()) }
+
+#[cfg(target_os = "linux")]
 fn memfd(bytes: &[u8]) -> std::io::Result<std::fs::File> {
     let mut file = std::fs::File::from(rustix::fs::memfd_create(c"romacs-keeper-table", rustix::fs::MemfdFlags::CLOEXEC)?);
     file.write_all(bytes)?;
@@ -40,12 +74,14 @@ fn memfd(bytes: &[u8]) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
+#[cfg(target_os = "linux")]
 fn export(table: &Table, build: Build) -> (Vec<u8>, Vec<BorrowedFd<'_>>) { table.export(build.table > TABLE_VERSION) }
 
 /// Ask the binary at PATH whether it can resume from TABLE.
 ///
 /// # Errors
 /// Why it cannot: it does not start, takes too long, or refuses the table.
+#[cfg(target_os = "linux")]
 pub fn check(table: &Table, build: Build, path: &Path) -> Result<(), String> {
     let name = path.display();
     let file = memfd(&export(table, build).0).map_err(|e| e.to_string())?;
@@ -72,6 +108,7 @@ pub fn check(table: &Table, build: Build, path: &Path) -> Result<(), String> {
 
 /// Exec PATH over this process, carrying TABLE. Returns only if the exec
 /// failed, with every descriptor close-on-exec again.
+#[cfg(target_os = "linux")]
 pub fn exec(table: &Table, build: Build, path: &Path) {
     let (bytes, fds) = export(table, build);
     let (Ok(file), Ok(old)) = (memfd(&bytes), std::fs::File::open("/proc/self/exe")) else { return };
@@ -85,6 +122,7 @@ pub fn exec(table: &Table, build: Build, path: &Path) {
 /// Why NUMBERS cannot be the descriptors a resumed keeper adopts: each
 /// must be above the standard streams, named once, open, and neither
 /// the table's carrier nor the fallback.
+#[cfg(target_os = "linux")]
 fn unfit(numbers: &[RawFd], carriers: &[RawFd]) -> Option<String> {
     let mut seen = std::collections::BTreeSet::new();
     numbers.iter().find_map(|&fd| {
@@ -100,6 +138,7 @@ fn unfit(numbers: &[RawFd], carriers: &[RawFd]) -> Option<String> {
 ///
 /// Called once, by [`resume`], which [`crate::run::main`] calls before
 /// this image opens a descriptor of its own, on NUMBERS [`unfit`] passed.
+#[cfg(target_os = "linux")]
 #[expect(unsafe_code, reason = "adopting inherited descriptors by number; see the SAFETY comment")]
 fn inherit(numbers: &[RawFd]) -> std::collections::HashMap<RawFd, OwnedFd> {
     let mut sorted = numbers.to_vec();
@@ -130,6 +169,7 @@ fn inherit(numbers: &[RawFd]) -> std::collections::HashMap<RawFd, OwnedFd> {
 ///
 /// # Errors
 /// The table's fault, when there is no way back.
+#[cfg(target_os = "linux")]
 pub(crate) fn resume(table_fd: RawFd, fallback: Option<RawFd>, build: Build) -> Result<Table, String> {
     // Read through a fresh open, so the carrier itself stays unowned.
     let bytes = std::fs::read(format!("/proc/self/fd/{table_fd}")).map_err(|e| e.to_string());

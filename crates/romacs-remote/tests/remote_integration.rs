@@ -36,7 +36,8 @@ fn mock_native_fs_cache_exec_and_pty_roundtrip() {
     // 2. ReadDir with attrs + cache population + inotify watch
     let listing = mgr.read_dir(&dir_remote, true).expect("read_dir");
     assert!(listing.entries.iter().any(|e| e.name == "hello.txt"));
-    assert!(listing.watched, "native Linux agent should enable inotify cache watch");
+    // macOS's agent has no file watcher (`server/watch_none.rs`).
+    assert_eq!(listing.watched, cfg!(target_os = "linux"), "a native Linux agent enables the inotify cache watch");
 
     // Cache hit for stat
     let stat = mgr.stat(&file_remote, false).expect("cached stat").expect("exists");
@@ -103,7 +104,11 @@ fn mock_native_fs_cache_exec_and_pty_roundtrip() {
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0].line, 1);
 
-    // 8. Push invalidation via external modification on disk
+    // 8. Push invalidation via external modification on disk: only an
+    // agent with a watcher pushes one.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     fs::write(root.join("hello.txt"), b"externally updated content!\n").expect("external write");
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {

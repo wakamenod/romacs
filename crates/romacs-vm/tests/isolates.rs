@@ -3,6 +3,10 @@
 //! messages both ways, interrupt, kill, pidfd child reporting and
 //! retirement, no zombie and no orphan, a refused worker, the world
 //! refusal.
+//!
+//! Linux's: worker VMs need `SOCK_SEQPACKET` and pidfds, and refuse to start
+//! elsewhere (src/host/isolate.rs).
+#![cfg(target_os = "linux")]
 #[path = "support/own_test.rs"]
 mod own_test;
 #[path = "support/tree_lisp.rs"]

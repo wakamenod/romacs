@@ -637,8 +637,12 @@ fn replay_probe(kind: &str, path: PathBuf) -> Option<()> {
         "readlink" => { let _ = fs::read_link(path); }
         "entry-type" => { let _ = fs::entry_type(&path); }
         "statvfs" => { let _ = fs::statvfs(&std::ffi::CString::new(path.into_os_string().into_vec()).ok()?); }
+        #[cfg(target_os = "linux")]
         "fs-type" => { let _ = fs::filesystem_type(&path); }
+        #[cfg(target_os = "linux")]
         "dir-flags" => { let _ = fs::directory_flags(&path); }
+        #[cfg(target_os = "macos")]
+        "case-sensitive" => { let _ = fs::case_sensitive(&path); }
         "acl" => { let _ = fs::posix_acl(&path); }
         access => {
             let mut words = access.strip_prefix("access ")?.split(' ');

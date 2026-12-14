@@ -1,0 +1,1 @@
+the display may refuse macOS's request to quit after Lisp declines it (romacs--decline-quit)

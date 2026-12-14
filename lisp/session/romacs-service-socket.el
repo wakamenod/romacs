@@ -47,8 +47,11 @@ When nil, defaults to `$XDG_RUNTIME_DIR/romacs/services' (falling back to
       (let ((parent (directory-file-name (file-name-directory cur))))
         (setq cur (if (equal parent cur) nil parent))))))
 
-(defun romacs-service--ensure-private-dir (dir)
-  "Create DIR privately if absent and verify it is a user-owned 0700 directory."
+(defun romacs-service-ensure-private-dir (dir)
+  "Make DIR this user's private directory and return its name.
+Signal an error when DIR or an ancestor is a symbolic link; create DIR
+with mode 0700 when absent; signal an error unless it is a directory
+owned by `user-uid'; then give it mode 0700 and check that it took."
   (let ((path (directory-file-name (expand-file-name dir))))
     (romacs-service--verify-no-symlinks path)
     (unless (file-exists-p path)
@@ -81,11 +84,11 @@ When nil, defaults to `$XDG_RUNTIME_DIR/romacs/services' (falling back to
       (let ((dir (directory-file-name (expand-file-name romacs-service-socket-directory))))
         (romacs-service--verify-no-symlinks dir)
         (dolist (part (romacs-service--missing-ancestors dir))
-          (romacs-service--ensure-private-dir part))
-        (romacs-service--ensure-private-dir dir))
+          (romacs-service-ensure-private-dir part))
+        (romacs-service-ensure-private-dir dir))
     (let ((ancestors (romacs-service-core-private-ancestors (getenv "XDG_RUNTIME_DIR") (user-uid))))
       (dolist (dir ancestors)
-        (romacs-service--ensure-private-dir dir))
+        (romacs-service-ensure-private-dir dir))
       (car (last ancestors)))))
 
 (provide 'romacs-service-socket)

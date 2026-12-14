@@ -2061,6 +2061,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("romacs-startup-file-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        // A file argument is visited by its canonical name, which a
+        // symlinked temporary directory changes (macOS's /tmp).
+        let dir = dir.canonicalize().unwrap();
         let file = dir.join("notes.org");
         std::fs::write(&file, "* Heading\nλ body\n").unwrap();
         let mut vm = Vm::new();
@@ -2330,6 +2333,10 @@ mod tests {
     fn synthetic_name_collision_keeps_gnu_first_before_and_after_loadup() {
         let root = std::env::temp_dir().join(format!("romacs-loadpath-collision-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // `load-path` holds the lisp directory's canonical name, which a
+        // symlinked temporary directory changes (macOS's /tmp).
+        let root = root.canonicalize().unwrap();
         let gnu = root.join("lisp");
         let owned = root.join("lisp/packages/example");
         std::fs::create_dir_all(&gnu).unwrap();

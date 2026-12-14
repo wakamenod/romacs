@@ -1047,12 +1047,13 @@ mod tests {
         let attach_request: Json = serde_json::from_str(r#"{"attach":{"from":1,"steal":false}}"#).unwrap();
         let steal_request: Json = serde_json::from_str(r#"{"attach":{"from":1,"steal":true}}"#).unwrap();
         let (first, ours) = UnixStream::pair().unwrap();
+        // Before the steal closes the other end, which macOS then refuses.
+        ours.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
         assert_eq!(attach(&shared, first, &attach_request, true), Some(1));
         let (second, theirs) = UnixStream::pair().unwrap();
         assert_eq!(attach(&shared, second, &steal_request, true), Some(2));
         // The first server reads its acknowledgement, then the end (not a
         // connection left open: the read would time out).
-        ours.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
         let mut lines = BufReader::new(ours).lines();
         let kept: Json = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
         assert_eq!(kept["attached"], 1);

@@ -3,13 +3,14 @@
 pub mod cache;
 pub mod conn;
 pub mod ops;
+mod procs;
 pub mod pty_bridge;
 pub mod tailscale;
 pub mod transport;
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::Read;
 use std::os::fd::OwnedFd;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -24,6 +25,7 @@ use romacs_remote_proto::path::RemotePath;
 
 use self::cache::{CachedDir, CachedFile};
 use self::conn::RemoteConn;
+use self::procs::ProcTable;
 
 const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(5);
 
@@ -65,13 +67,6 @@ pub struct RemoteProcBridge {
     pub stderr_read: Option<OwnedFd>,
 }
 
-struct ProcPipeSink {
-    stdout_tx: Option<File>,
-    stderr_tx: Option<File>,
-    exit_status: Option<(Option<i32>, Option<i32>)>,
-}
-
-type ProcTable = Arc<Mutex<HashMap<(String, u64), ProcPipeSink>>>;
 type WatchQueue = Arc<Mutex<VecDeque<QueuedWatchEvent>>>;
 
 pub struct RemoteManager {
@@ -429,22 +424,11 @@ impl RemoteManager {
             Response::ProcSpawned { proc_id, pid, tty_name } => (proc_id, pid, tty_name),
             other => return Err(RpcError::new(ErrorCode::Io, format!("unexpected spawn reply: {other:?}"))),
         };
-        let (out_r, out_w) = make_cloexec_pipe()?;
-        let (in_r, in_w) = make_cloexec_pipe()?;
-        let (err_r, err_w) = if separate_stderr {
-            let (r, w) = make_cloexec_pipe()?;
-            (Some(r), Some(File::from(w)))
-        } else {
-            (None, None)
-        };
-        let conn_key = conn.key.clone();
-        self.procs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                (conn_key.clone(), proc_id),
-                ProcPipeSink { stdout_tx: Some(File::from(out_w)), stderr_tx: err_w, exit_status: None },
-            );
+        let key = (conn.key.clone(), proc_id);
+        let ((out_r, out_w), (in_r, in_w), err) = bridge_pipes(separate_stderr).inspect_err(|_| procs::forget(&self.procs, &key))?;
+        let (err_r, err_w) = err.map_or((None, None), |(r, w)| (Some(r), Some(File::from(w))));
+        let conn_key = key.0.clone();
+        procs::claim(&self.procs, key, File::from(out_w), err_w);
         spawn_stdin_forwarder(Arc::clone(&conn), proc_id, in_r);
         Ok(RemoteProcBridge {
             conn_key, proc_id, remote_pid, tty_name, stdout_read: out_r, stdin_write: in_w, stderr_read: err_r,
@@ -474,13 +458,7 @@ impl RemoteManager {
     }
 
     pub fn take_proc_exit(&self, conn_key: &str, proc_id: u64) -> Option<(Option<i32>, Option<i32>)> {
-        let mut guard = self.procs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let key = (conn_key.to_owned(), proc_id);
-        let done = guard.get(&key).and_then(|s| s.exit_status);
-        if done.is_some() {
-            guard.remove(&key);
-        }
-        done
+        procs::take_exit(&self.procs, &(conn_key.to_owned(), proc_id))
     }
 
     pub fn drain_watch_events(&self) -> Vec<QueuedWatchEvent> {
@@ -525,8 +503,16 @@ impl RemoteManager {
 }
 
 fn make_cloexec_pipe() -> Result<(OwnedFd, OwnedFd), RpcError> {
-    rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)
-        .map_err(|e| RpcError::from_io(&io::Error::from(e)))
+    crate::sys::pipe(false).map_err(|e| RpcError::from_io(&e))
+}
+
+type Pipe = (OwnedFd, OwnedFd);
+
+/// A bridged process's local pipes: its output, its input and, when it is
+/// kept apart, its stderr.
+fn bridge_pipes(separate_stderr: bool) -> Result<(Pipe, Pipe, Option<Pipe>), RpcError> {
+    let err = if separate_stderr { Some(make_cloexec_pipe()?) } else { None };
+    Ok((make_cloexec_pipe()?, make_cloexec_pipe()?, err))
 }
 
 fn spawn_stdin_forwarder(conn: Arc<RemoteConn>, proc_id: u64, in_r: OwnedFd) {
@@ -552,22 +538,8 @@ fn spawn_stdin_forwarder(conn: Arc<RemoteConn>, proc_id: u64, in_r: OwnedFd) {
 
 fn handle_remote_event(conn_key: &str, ev: Event, procs: &ProcTable, watches: &WatchQueue) {
     match ev {
-        Event::ProcOutput { proc_id, stderr, data } => {
-            let mut guard = procs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(sink) = guard.get_mut(&(conn_key.to_owned(), proc_id)) {
-                let target = if stderr { sink.stderr_tx.as_mut().or(sink.stdout_tx.as_mut()) } else { sink.stdout_tx.as_mut() };
-                if let Some(file) = target {
-                    let _ = file.write_all(&data);
-                }
-            }
-        }
-        Event::ProcExit { proc_id, exit_code, signal } => {
-            let mut guard = procs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(sink) = guard.get_mut(&(conn_key.to_owned(), proc_id)) {
-                sink.stdout_tx = None;
-                sink.stderr_tx = None;
-                sink.exit_status = Some((exit_code, signal));
-            }
+        Event::ProcOutput { proc_id, .. } | Event::ProcExit { proc_id, .. } => {
+            procs::deliver(procs, (conn_key.to_owned(), proc_id), ev);
         }
         Event::WatchEvent { watch_id, path, kind, renamed_to } => {
             watches

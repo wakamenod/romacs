@@ -26,8 +26,10 @@ fn compiled_lisp_background(cx, on: Value, delay: Value) {
 // is queued for a background compile), `read-only' (no artifact, and this
 // process compiles nothing), `failed' (a compile was tried here and gave
 // no artifact that opened), `not-compiled' (its compile refused the file or
-// signalled), `chain' (the file is being compiled up this compile's chain)
-// or `unreadable' (the file could not be read for its artifact's key).
+// signalled), `chain' (the file is being compiled up this compile's chain),
+// `no-identity' (no artifact, and no compile world to be had here, for good
+// or for a while, to compile one) or `unreadable' (the file could not be read for its
+// artifact's key).
 //
 // `:store' is the store and `:identity' the compile identity that keys
 // it, each nil while unknown.  Not in GNU.

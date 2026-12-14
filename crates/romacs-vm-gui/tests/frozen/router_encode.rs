@@ -25,6 +25,7 @@ pub fn encode(event: &InputEvent, application_cursor: bool) -> Result<Vec<u8>, S
             0xff08 => Some('\u{7f}'), 0xff09 => Some('\t'), 0xff0d => Some('\r'), 0xff1b => Some('\x1b'),
             _ => None,
         },
+        FrontendKey::Event(_) => None,
     };
     if let Some(mut c) = character.take() {
         if c == '\n' { c = '\r'; }

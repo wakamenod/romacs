@@ -4,6 +4,10 @@
 //! VM is the same after a pass, completed or abandoned. A worker of the
 //! image runs none of the session's sentinels or exit hooks, and an image
 //! is due again only once a feature is loaded.
+
+// Linux's: live images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#![cfg(target_os = "linux")]
+
 use romacs_vm::Vm;
 use romacs_vm::world::arena::{self, Arena};
 use romacs_vm::world::save::Stepped;

@@ -79,10 +79,8 @@ struct UncachedFile {
 
 #[expect(clippy::cast_precision_loss, reason = "Unix epoch timestamps fit in f64 with sub-microsecond precision")]
 fn statx_size_mtime(path: &Path) -> Option<(u64, f64)> {
-    let mask = rustix::fs::StatxFlags::SIZE | rustix::fs::StatxFlags::MTIME;
-    // HOST(rustix::file, pure): read transcript file size and mtime without opening it
-    let st = rustix::fs::statx(rustix::fs::CWD, path, rustix::fs::AtFlags::empty(), mask).ok()?;
-    Some((st.stx_size, st.stx_mtime.tv_sec as f64 + f64::from(st.stx_mtime.tv_nsec) * 1e-9))
+    let st = super::stat::at(rustix::fs::CWD, path, super::stat::Want::SizeMtime)?;
+    Some((st.size, st.mtime.0 as f64 + st.mtime.1 as f64 * 1e-9))
 }
 
 fn is_claude_name(name: &str) -> bool {

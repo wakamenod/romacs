@@ -1,6 +1,10 @@
 //! One-test process on the world arena: a settle gives back the whole pages
 //! that freed small blocks span, and joins freed page runs with their free
 //! neighbours (`world::arena::settle`), which the free path cannot.
+
+// Linux's: the world arena maps at a fixed address and keys on ELF objects; on macOS the system allocator serves (src/world/arena.rs).
+#![cfg(target_os = "linux")]
+
 use romacs_vm::world::arena::{self, Arena};
 #[global_allocator]
 static A: Arena = Arena;

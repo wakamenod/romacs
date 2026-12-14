@@ -5,6 +5,8 @@
 //! store and no identity. A compile process's record has a file of its own
 //! (`compiled_lisp::write_record`), which nothing the compiled file prints
 //! reaches, and which none of its compile-time code can read.
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#![cfg(target_os = "linux")]
 use std::path::Path;
 use std::process::Command;
 

@@ -138,10 +138,8 @@ fn connect_mock(
     cache_ttl: Duration,
     event_sink: EventSink,
 ) -> Result<Arc<RemoteConn>, RpcError> {
-    let (c2s_r, c2s_w) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)
-        .map_err(|e| RpcError::from_io(&io::Error::from(e)))?;
-    let (s2c_r, s2c_w) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)
-        .map_err(|e| RpcError::from_io(&io::Error::from(e)))?;
+    let (c2s_r, c2s_w) = crate::sys::pipe(false).map_err(|e| RpcError::from_io(&e))?;
+    let (s2c_r, s2c_w) = crate::sys::pipe(false).map_err(|e| RpcError::from_io(&e))?;
     let _ = thread::Builder::new().name("romacs-remote-mock".into()).spawn(move || {
         let _ = crate::server::serve_stream(File::from(c2s_r), File::from(s2c_w), 1);
     });

@@ -187,7 +187,7 @@ pub(super) fn map(place: &Place, at: usize, len: usize, of: &Of<'_>) -> Result<M
         std::process::abort();
     }
     let over = place.over;
-    let fixed = if over { MapFlags::FIXED } else { MapFlags::FIXED_NOREPLACE };
+    let fixed = if over { MapFlags::FIXED } else { super::sys::NO_REPLACE };
     let rw = ProtFlags::READ | ProtFlags::WRITE;
     // UNSAFE(no crate maps at a fixed address safely: rustix's mmap is unsafe, memmap2 has no MAP_FIXED)
     // SAFETY: with FIXED_NOREPLACE the kernel replaces nothing; FIXED is

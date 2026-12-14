@@ -19,7 +19,8 @@ fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("romacs-world-trace-{}-{unique}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    // As the trace names it, by its truename: macOS's temporary directory is under the /var symlink.
+    std::fs::canonicalize(dir).unwrap()
 }
 
 fn write(path: &Path, text: &str) -> PathBuf {
@@ -395,6 +396,8 @@ fn an_input_serves_the_bytes_its_record_describes() {
     assert_eq!(reads[0]["result"], json!({"len": 6, "sha256": "b640e840b19d378660b32fb51ae18d67dccb4a8596a29e7bd72c1b2ae5928f41"}), "{trace}");
 }
 
+// Linux's: APFS refuses a file name that is not UTF-8 (EILSEQ).
+#[cfg(target_os = "linux")]
 #[test]
 fn records_keep_names_that_are_not_utf8_distinct() {
     use std::os::unix::ffi::OsStrExt;
@@ -418,6 +421,8 @@ fn records_keep_names_that_are_not_utf8_distinct() {
     assert_eq!(probe[0]["path"], host::encoded(&path), "{probe:?}");
 }
 
+// Linux's: its temporary directory does not fold case; macOS's default volume does.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_case_query_records_the_filesystem_facts_restore_asks_again() {
     let dir = scratch("case");

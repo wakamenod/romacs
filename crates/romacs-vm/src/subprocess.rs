@@ -2,9 +2,11 @@
 //! native state, descriptors, spawning, reaping and polling. Nothing here
 //! calls Lisp; the wait loop that runs filters, sentinels and timers is Lisp
 //! (lisp/vm/subprocess.el) over the leaf primitives in prims/process.rs.
+mod platform;
 mod reaper;
 
 use crate::Value;
+pub(crate) use platform::{signal_bound, signal_name, signal_number};
 use reaper::{Orphan, REAPER, reaped, spawn_reaper};
 use std::collections::BTreeMap;
 use std::io;
@@ -334,8 +336,8 @@ pub(crate) fn child_setup_tty(fd: BorrowedFd<'_>) {
         | OutputModes::VTDLY | OutputModes::FFDLY);
     s.local_modes &= !LocalModes::ECHO;
     s.local_modes |= LocalModes::ISIG;
-    s.input_modes &= !(InputModes::IUCLC | InputModes::ISTRIP);
-    s.output_modes &= !(OutputModes::OLCUC | OutputModes::TAB3);
+    s.input_modes &= !(platform::IUCLC | InputModes::ISTRIP);
+    s.output_modes &= !(platform::OLCUC | OutputModes::TAB3);
     s.control_modes = (s.control_modes & !ControlModes::CSIZE) | ControlModes::CS8;
     s.special_codes[SpecialCodeIndex::VERASE] = 0xff;
     s.special_codes[SpecialCodeIndex::VKILL] = 0xff;
@@ -415,7 +417,7 @@ pub(crate) fn spawn(spec: &Spawn<'_>) -> io::Result<i32> {
             if tty {
                 // HOST(escape): the forked child's controlling terminal, before exec; the spawn is the acquisition
                 // HOST(via process_spawn): spawned by the primitive (prim/leaf/process.rs)
-                libc::ioctl(0, libc::TIOCSCTTY, 0);
+                libc::ioctl(0, platform::TIOCSCTTY, 0);
             }
             for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGPROF] {
                 // HOST(escape): in the forked child before exec: the default dispositions it starts with
@@ -534,7 +536,7 @@ pub(crate) fn write(fd: BorrowedFd<'_>, buf: &[u8]) -> io::Result<usize> {
 /// write(2), except that a socket never raises SIGPIPE.
 fn send_or_write(fd: BorrowedFd<'_>, buf: &[u8]) -> rustix::io::Result<usize> {
     // HOST(escape, via process_flush): a process or network send
-    match rustix::net::send(fd, buf, rustix::net::SendFlags::NOSIGNAL) {
+    match rustix::net::send(fd, buf, platform::NO_SIGPIPE) {
         // HOST(escape, via process_flush): a process or network send
         Err(rustix::io::Errno::NOTSOCK) => rustix::io::write(fd, buf),
         sent => sent,
@@ -736,6 +738,9 @@ fn local_name(address: &rustix::net::SocketAddrAny) -> Vec<u8> {
     let path = bytes.get(offset..).unwrap_or_default();
     match path.first() {
         Some(&b) if b != 0 => path.split(|&b| b == 0).next().unwrap_or(path).to_vec(),
+        // Abstract names are Linux's: macOS gives an unnamed socket a zeroed
+        // path, so there a leading NUL is no name.
+        Some(_) if cfg!(target_os = "macos") => Vec::new(),
         _ => path.to_vec(),
     }
 }
@@ -775,39 +780,6 @@ pub(crate) fn signal_description(signal: i32) -> Option<String> {
     crate::host::signal_text(signal)
 }
 
-/// gnulib sig2str's name for SIGNUM on GNU/Linux: the first name its table
-/// gives the number, or RTMIN+N / RTMAX-N in the real-time range.
-pub(crate) fn signal_name(signum: i32) -> Option<String> {
-    const NAMES: [&str; 32] = ["EXIT", "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV",
-        "USR2", "PIPE", "ALRM", "TERM", "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ",
-        "VTALRM", "PROF", "WINCH", "POLL", "PWR", "SYS"];
-    if let Some(name) = usize::try_from(signum).ok().and_then(|i| NAMES.get(i)) { return Some((*name).into()); }
-    let (min, max) = (libc::SIGRTMIN(), libc::SIGRTMAX());
-    if !(min..=max).contains(&signum) { return None; }
-    Some(if signum <= min + (max - min) / 2 {
-        if signum == min { "RTMIN".into() } else { format!("RTMIN+{}", signum - min) }
-    } else if signum == max { "RTMAX".into() } else { format!("RTMAX-{}", max - signum) })
-}
-
-/// SIGNUM_BOUND: the largest signal number.
-pub(crate) fn signal_bound() -> i32 { libc::SIGRTMAX() }
-
-/// Signal names GNU's `signal-process' accepts (sysdep.c sys_siglist order).
-pub(crate) fn signal_number(name: &str) -> Option<i32> {
-    let name = name.strip_prefix("SIG").or_else(|| name.strip_prefix("sig")).unwrap_or(name);
-    Some(match name.to_ascii_uppercase().as_str() {
-        "HUP" => libc::SIGHUP, "INT" => libc::SIGINT, "QUIT" => libc::SIGQUIT, "ILL" => libc::SIGILL,
-        "ABRT" | "IOT" => libc::SIGABRT, "TRAP" => libc::SIGTRAP, "EMT" => return None,
-        "FPE" => libc::SIGFPE, "KILL" => libc::SIGKILL, "BUS" => libc::SIGBUS, "SEGV" => libc::SIGSEGV,
-        "SYS" => libc::SIGSYS, "PIPE" => libc::SIGPIPE, "ALRM" => libc::SIGALRM, "TERM" => libc::SIGTERM,
-        "URG" => libc::SIGURG, "STOP" => libc::SIGSTOP, "TSTP" => libc::SIGTSTP, "CONT" => libc::SIGCONT,
-        "CHLD" | "CLD" => libc::SIGCHLD, "TTIN" => libc::SIGTTIN, "TTOU" => libc::SIGTTOU, "IO" | "POLL" => libc::SIGIO,
-        "XCPU" => libc::SIGXCPU, "XFSZ" => libc::SIGXFSZ, "VTALRM" => libc::SIGVTALRM, "PROF" => libc::SIGPROF,
-        "WINCH" => libc::SIGWINCH, "USR1" => libc::SIGUSR1, "USR2" => libc::SIGUSR2, "PWR" => libc::SIGPWR,
-        _ => return None,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -830,12 +802,13 @@ mod tests {
         assert_eq!(woke.ok(), Some(vec![0]), "an empty wake");
     }
 
-    /// A bound path, an abstract name with a NUL in it, and an unnamed
-    /// socket each read back as GNU's process.c names them.
+    /// A bound path, an abstract name with a NUL in it (Linux's), and an
+    /// unnamed socket each read back as GNU's process.c names them.
     #[test]
     fn local_socket_names_keep_their_shape() {
-        use std::os::unix::net::{SocketAddr, UnixDatagram};
-        use std::os::linux::net::SocketAddrExt;
+        use std::os::unix::net::UnixDatagram;
+        #[cfg(target_os = "linux")]
+        use std::os::{linux::net::SocketAddrExt, unix::net::SocketAddr};
         use std::os::fd::AsFd;
         let dir = std::env::temp_dir().join(format!("romacs-names-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -846,9 +819,12 @@ mod tests {
             _ => panic!("not a local address"),
         };
         assert_eq!(name(&named), path.as_os_str().as_encoded_bytes());
-        let abstract_name = format!("romacs\0names-{}", std::process::id()).into_bytes();
-        let hidden = UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(&abstract_name).unwrap()).unwrap();
-        assert_eq!(name(&hidden), [&[0], &abstract_name[..]].concat());
+        #[cfg(target_os = "linux")]
+        {
+            let abstract_name = format!("romacs\0names-{}", std::process::id()).into_bytes();
+            let hidden = UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(&abstract_name).unwrap()).unwrap();
+            assert_eq!(name(&hidden), [&[0], &abstract_name[..]].concat());
+        }
         assert_eq!(name(&UnixDatagram::unbound().unwrap()), b"");
         std::fs::remove_dir_all(&dir).unwrap();
     }

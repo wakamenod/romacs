@@ -21,7 +21,11 @@ fn system_name_native_contract() {
 
 #[test]
 fn system_name_initial_host() {
+    #[cfg(target_os = "linux")]
     let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+    // macOS has no /proc: the kernel's nodename, by uname.
+    #[cfg(target_os = "macos")]
+    let host = rustix::system::uname().nodename().to_string_lossy().into_owned();
     let host = host.strip_suffix('\n').unwrap_or(&host).replace([' ', '\t'], "-");
     let mut vm = Vm::new();
     let source = format!("(equal (system-name) {})", serde_json::to_string(&host).unwrap());

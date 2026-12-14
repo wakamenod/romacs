@@ -623,8 +623,9 @@ mod tests {
         let printed = |vm: &mut Vm, source: &str| vm.eval_source(source).unwrap().display().unwrap();
         printed(&mut vm, "(setq timer-list nil timer-idle-list nil bytes 0)");
         // Output for 5 s, faster than its filter, which works on each
-        // chunk as a parser does, takes it: the pipe is never empty.
-        printed(&mut vm, "(make-process :name \"stream\" :command '(\"timeout\" \"5\" \"yes\" \"0123456789abcdef\")
+        // chunk as a parser does, takes it: the pipe is never empty. The
+        // shell stops `yes`, as macOS has no `timeout`.
+        printed(&mut vm, "(make-process :name \"stream\" :command '(\"sh\" \"-c\" \"yes 0123456789abcdef & sleep 5; kill $!\")
                             :filter (lambda (_ s) (dotimes (_ 3000) (setq bytes (+ bytes 0))) (setq bytes (+ bytes (length s)))))");
         std::thread::sleep(Duration::from_millis(100));
         std::thread::sleep(Duration::from_millis(200));

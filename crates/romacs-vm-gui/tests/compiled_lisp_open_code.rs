@@ -11,6 +11,7 @@
 use std::path::Path;
 use std::process::Command;
 
+#[cfg(target_os = "linux")]
 const CASES: &str = r#";;; -*- lexical-binding: t -*-
 (defvar t-open-special 10)
 (defsubst t-open-plain (x) (aref x 0))
@@ -64,6 +65,8 @@ fn session(root: &Path, compiled: bool, expression: &str) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#[cfg(target_os = "linux")]
 #[test]
 fn an_open_coded_defsubst_answers_as_its_source() {
     let root = std::env::temp_dir().join(format!("romacs-compiled-open-code-{}", std::process::id()));

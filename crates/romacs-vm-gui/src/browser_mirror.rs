@@ -345,7 +345,7 @@ mod tests {
         Push::State { page: 1, state: PageState { url: "file:///a".into(), title: title.into(), loading, ..PageState::default() } }
     }
 
-    fn eventfd() -> OwnedFd { rustix::event::eventfd(0, rustix::event::EventfdFlags::CLOEXEC | rustix::event::EventfdFlags::NONBLOCK).unwrap() }
+    fn eventfd() -> OwnedFd { romacs_vm::host::eventfd().unwrap() }
 
     fn readable(fd: &OwnedFd) -> bool {
         let mut buf = [0_u8; 8];

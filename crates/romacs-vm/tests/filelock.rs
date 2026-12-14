@@ -100,10 +100,12 @@ fn eval(vm: &mut Vm, s: &str) -> String {
     match vm.eval_source(s) { Ok(v) => v.display().unwrap(), Err(e) => format!("VM-ERROR {e}") }
 }
 fn quoted(p: &Path) -> String { serde_json::to_string(p.to_str().unwrap()).unwrap() }
+/// A fresh directory NAME, by its truename, as locking names a file: macOS's
+/// temporary directory is under the /var symlink.
 fn dir(name: &str) -> PathBuf {
     let p = std::env::temp_dir().join(format!("romacs-filelock-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&p);
-    std::fs::create_dir_all(&p).unwrap(); p
+    std::fs::create_dir_all(&p).unwrap(); std::fs::canonicalize(p).unwrap()
 }
 fn prepare(vm: &mut Vm, lock: &Path) {
     assert_eq!(eval(vm, &format!("(defun make-lock-file-name (f) {})", quoted(lock))), "make-lock-file-name");

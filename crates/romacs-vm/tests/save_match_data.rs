@@ -73,6 +73,7 @@ fn after_unset(form: &str) -> String {
 
 /// Instructions for 500 uses of FORM around a body that does nothing,
 /// a buffer match's two registers saved.
+#[cfg(target_os = "linux")]
 fn cost(form: &str) -> i64 {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
@@ -85,6 +86,8 @@ fn cost(form: &str) -> i64 {
 
 /// The marked macro compiles as the native form, which makes no marker:
 /// a use costs well under half what its expansion does.
+// Linux's: it counts instructions, which macOS gives no thread (`romacs-instructions` is nil there).
+#[cfg(target_os = "linux")]
 #[test]
 fn save_match_data_compiles_natively() {
     let (native, expanded) = (cost("save-match-data"), cost("smd-macro"));
