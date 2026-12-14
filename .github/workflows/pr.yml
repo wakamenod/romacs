@@ -101,3 +101,18 @@ jobs:
             external_surfaces:: fileio:: filesave:: gc_payload:: line_events:: o7m_frozen_code:: \
             process_attributes_darwin:: scaling_fixes:: scanner:: sysname:: world_trace:: \
             --skip line_events::a_quit_stops_between_runs_after_batching_starts
+      # The GUI layer stays compiled on macOS. Its tests run where they
+      # exercise macOS's own code: the NS modifier policy and how a Mac
+      # keyboard's modifiers cook by it, the request to quit, the Dock icon,
+      # Metal's blending, and romacs-macos.el in batch.
+      - name: Check the GUI layer and test its macOS code
+        run: |
+          cargo check --locked --all-targets -p romacs-display-protocol -p romacs-display-runtime -p romacs-vm-gui
+          cargo test --locked -p romacs-display-protocol --lib -- modifier_policy::
+          cargo test --locked -p romacs-display-runtime --lib -- app_quit:: macos_app:: \
+            render_thread::modifier_sides:: render_thread::bootstrap::composite_alpha_tests:: \
+            render_thread::input::tests::an_edge_of_a_key_that_is_no_modifier_holds_nothing \
+            render_thread::input::tests::control_text_adds_ctrl_only_to_an_uncooked_mask \
+            render_thread::input::tests::keys_that_name_no_character_are_function_keys
+          cargo run --locked -p romacs-vm-gui --bin romacs-vm-gui -- \
+            -Q --batch -l ert -l test/romacs/lisp/romacs-macos-tests.el -f ert-run-tests-batch-and-exit
