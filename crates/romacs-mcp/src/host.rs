@@ -608,12 +608,6 @@ fn resolve_harness(config: &Config) -> String {
     "claude".to_owned()
 }
 
-fn proc_start_time(pid: u32) -> Option<u64> {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let after = text.rsplit_once(')')?.1;
-    after.split_whitespace().nth(19)?.parse().ok()
-}
-
 fn open_store(config: &Config) -> Result<(Store, String), String> {
     let host_run = host_run_id();
     let store = if config.ring {
@@ -631,7 +625,7 @@ fn write_host_meta(config: &Config, harness_pid: u32, (seq, request): (u64, u64)
     let pid = std::process::id();
     let mut meta = json!({"pid": pid, "harness": harness_pid,
         "socket": config.socket, "started": now(), "argv": config.argv, "hostRun": host_run});
-    if let Some(start_time) = proc_start_time(pid) { meta["startTime"] = json!(start_time); }
+    if let Some(start_time) = romacs_keeper::process_start(pid) { meta["startTime"] = json!(start_time); }
     if config.ring {
         meta["ring"] = json!(true);
         if let Some(log) = &config.log { meta["log"] = json!(log); }

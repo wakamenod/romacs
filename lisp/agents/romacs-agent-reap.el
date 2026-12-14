@@ -240,16 +240,6 @@ attached late (loaded when asked for) whose replay raised no turn end."
 ;; asked of its user, nothing kept to send, no shell of its at work.  It
 ;; is never loaded nor attached for that: loading reads its records.
 
-(defun romacs-agent-tools--start-time (pid)
-  "When process PID started, in clock ticks since boot: field 22 of its
-`/proc/PID/stat', as its supervisor keeps its own (`startTime'), or nil."
-  (ignore-errors
-    (with-temp-buffer
-      (insert-file-contents (format "/proc/%d/stat" pid))
-      (goto-char (point-max))
-      (search-backward ")")
-      (string-to-number (nth 19 (split-string (buffer-substring (1+ (point)) (point-max))))))))
-
 (defun romacs-agent-tools--host-pid-p (pid host socket)
   "Whether PID is still the supervisor its HOST record (`host.json') names,
 listening on SOCKET: alive, started when HOST says (its `startTime', when
@@ -257,7 +247,7 @@ it says), and its command naming SOCKET.  A pid used again by another
 process is none."
   (and (eql (signal-process pid 0) 0)
        (let ((kept (gethash "startTime" host)))
-         (or (not (integerp kept)) (eql (romacs-agent-tools--start-time pid) kept)))
+         (or (not (integerp kept)) (eql (romacs-agent--process-start pid) kept)))
        (string-search socket (or (alist-get 'args (process-attributes pid)) ""))))
 
 (defun romacs-agent-tools--host-of (id host manifest)

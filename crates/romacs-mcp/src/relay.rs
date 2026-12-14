@@ -18,6 +18,9 @@ const USAGE: &str = "usage: romacs-mcp [--socket ABSOLUTE-PATH | --server NAME] 
 
 struct Config {
     socket: PathBuf,
+    /// Whether `--server` named SOCKET (or none was given): then it is
+    /// checked ([`crate::connect`]).
+    named: bool,
     timeout: Duration,
 }
 
@@ -25,11 +28,13 @@ impl Config {
     fn parse(args: impl Iterator<Item = std::ffi::OsString>) -> Result<Self, String> {
         let mut args = args;
         let mut socket = None;
+        let mut named = true;
         let mut timeout = None;
         while let Some(arg) = args.next() {
             match arg.to_str() {
                 Some("--socket") if socket.is_none() => {
                     socket = Some(PathBuf::from(args.next().ok_or(USAGE)?));
+                    named = false;
                 }
                 Some("--server") if socket.is_none() => {
                     let name = args.next().ok_or(USAGE)?;
@@ -54,6 +59,7 @@ impl Config {
         let socket = Some(socket).filter(|s| s.is_absolute()).ok_or(USAGE)?;
         Ok(Self {
             socket,
+            named,
             timeout: timeout.unwrap_or(Duration::from_secs(2)),
         })
     }
@@ -168,7 +174,7 @@ fn relay(config: Config) -> Result<(), String> {
     thread::Builder::new()
         .name("mcp-connect".into())
         .spawn(move || {
-            let _ = connected_tx.send(UnixStream::connect(config.socket));
+            let _ = connected_tx.send(crate::connect(&config.socket, config.named));
         })
         .map_err(|e| format!("connect worker: {e}"))?;
     let stream = connected_rx

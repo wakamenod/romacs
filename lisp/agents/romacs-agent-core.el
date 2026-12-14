@@ -544,6 +544,20 @@ else NAME (`romacs-agent--check-companions' refuses that first)."
   (let ((beside (expand-file-name name invocation-directory)))
     (if (file-executable-p beside) beside (executable-find name))))
 
+(defun romacs-agent--process-start (pid)
+  "When process PID started, as a supervisor keeps its own (`startTime'),
+or nil: clock ticks since boot, field 22 of its `/proc/PID/stat'; on
+macOS, which has no `/proc', microseconds since the epoch, its `start'."
+  (if (eq system-type 'darwin)
+      (when-let* ((start (alist-get 'start (process-attributes pid))))
+        (car (time-convert start 1000000)))
+    (ignore-errors
+      (with-temp-buffer
+        (insert-file-contents (format "/proc/%d/stat" pid))
+        (goto-char (point-max))
+        (search-backward ")")
+        (string-to-number (nth 19 (split-string (buffer-substring (1+ (point)) (point-max)))))))))
+
 (defun romacs-agent--check-companions ()
   "Signal a `user-error' unless the supervisor and the relay a session's
 harness runs are found: checked before a session is made, so a build

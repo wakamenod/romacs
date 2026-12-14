@@ -15,6 +15,7 @@ path = "src/host.rs"
 
 [dependencies]
 romacs-json = { path = "../romacs-json" }
+romacs-keeper = { path = "../romacs-keeper" }
 serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 
 [target.'cfg(unix)'.dependencies]
