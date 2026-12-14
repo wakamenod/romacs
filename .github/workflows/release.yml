@@ -1,8 +1,9 @@
-# Linux release tarballs, published with the GitHub CLI.
+# Linux and macOS release tarballs, published with the GitHub CLI.
 #
 # A pushed `v*` tag, which must name the workspace version, builds and
-# smoke-tests romacs-x86_64-linux.tar.gz and romacs-aarch64-linux.tar.gz,
-# combines their SHA256SUMS, and creates a permanent release marked latest.
+# smoke-tests romacs-x86_64-linux.tar.gz, romacs-aarch64-linux.tar.gz and
+# romacs-aarch64-macos.tar.gz, combines their SHA256SUMS, and creates a
+# permanent release marked latest.
 # Only a version tag publishes a release. Advancing master publishes source.
 name: release
 
@@ -19,8 +20,10 @@ concurrency:
 
 jobs:
   build:
-    name: linux-${{ matrix.arch }}
-    # The runners' glibc (2.39) is the oldest a user can run.
+    name: ${{ matrix.os }}-${{ matrix.arch }}
+    # The Linux runners' glibc (2.39) is the oldest a user can run. The macOS
+    # binaries need macOS 11 (their minos, rustc's default) and Homebrew's
+    # fontconfig and freetype at run time.
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 240
     strategy:
@@ -28,16 +31,26 @@ jobs:
       matrix:
         include:
           - arch: x86_64
+            os: linux
             runner: ubuntu-24.04
             jemalloc_lg_page: ''
           # 64 KiB LG_PAGE lets one aarch64 binary run on 4 KiB (Ubuntu/cloud),
           # 16 KiB (Raspberry Pi 5, Asahi Linux), and 64 KiB ARM64 kernels
           # (world images require 47/48-bit VA; narrower VA kernels fall back to source boot).
           - arch: aarch64
+            os: linux
             runner: ubuntu-24.04-arm
             jemalloc_lg_page: '16'
+          # Apple silicon only; the tarball holds Romacs.app
+          # (tools/make-macos-app). No world images (it boots from source),
+          # and no romacs-browser: CEF is built for Linux only. jemalloc
+          # takes its page size (16 KiB) from the arm64 runner it is built on.
+          - arch: aarch64
+            os: macos
+            runner: macos-15
+            jemalloc_lg_page: ''
     env:
-      ASSET: romacs-${{ matrix.arch }}-linux.tar.gz
+      ASSET: romacs-${{ matrix.arch }}-${{ matrix.os }}.tar.gz
     steps:
       - uses: actions/checkout@v5
 
@@ -54,17 +67,27 @@ jobs:
       # libclang for bindgen (mupdf-sys); every other native library is loaded
       # at run time. DejaVu gives the smoke test's world build a font.
       - name: Install build packages
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libclang-dev libfontconfig-dev libfreetype-dev zlib1g-dev fonts-dejavu-core
+
+      # On macOS the binary links Homebrew's fontconfig and freetype, which a
+      # user installs too (smoke-release checks it links nothing else), found
+      # by pkg-config (pkgconf); the system has zlib and Xcode libclang. GNU
+      # tar (gtar) sorts the archive, and coreutils' gtimeout bounds the
+      # smoke test's companions check.
+      - name: Install build packages (macOS)
+        if: runner.os == 'macOS'
+        run: brew install pkgconf fontconfig freetype gnu-tar coreutils
 
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.arch }}
+          key: ${{ matrix.os }}-${{ matrix.arch }}
           save-if: true
 
       - name: Build
@@ -75,14 +98,14 @@ jobs:
           tools/build-release
 
       - name: Package
-        run: tools/package-release "romacs-${{ matrix.arch }}-linux" target/release dist
+        run: tools/package-release "romacs-${{ matrix.arch }}-${{ matrix.os }}" target/release dist
 
       - name: Smoke-test the tarball
         run: tools/ci/smoke-release "dist/$ASSET" "$RUNNER_TEMP/smoke"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: romacs-${{ matrix.arch }}-linux
+          name: romacs-${{ matrix.arch }}-${{ matrix.os }}
           path: dist/${{ env.ASSET }}
           retention-days: 1
 
@@ -101,7 +124,7 @@ jobs:
 
       - name: Checksum
         run: |
-          (cd dist && LC_ALL=C sha256sum romacs-aarch64-linux.tar.gz romacs-x86_64-linux.tar.gz > SHA256SUMS)
+          (cd dist && LC_ALL=C sha256sum romacs-aarch64-linux.tar.gz romacs-aarch64-macos.tar.gz romacs-x86_64-linux.tar.gz > SHA256SUMS)
 
       - name: Publish release
         run: |
@@ -109,5 +132,6 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             dist/romacs-x86_64-linux.tar.gz \
             dist/romacs-aarch64-linux.tar.gz \
+            dist/romacs-aarch64-macos.tar.gz \
             dist/SHA256SUMS \
             --verify-tag --latest --title "Romacs $GITHUB_REF_NAME" --generate-notes
