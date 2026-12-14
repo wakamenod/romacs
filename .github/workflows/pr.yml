@@ -76,7 +76,9 @@ jobs:
       # A runner has no pinned GNU (ROMACS_GNU_ORACLE, ROMACS_GNU_SOURCE) and
       # no system tree-sitter C grammar: the library's tests that need them
       # are skipped, and of the integration tests only the modules over the
-      # host layer run, as most of the others compare with the pinned GNU.
+      # host layer and the worker VMs (forked from a zygote, their packets
+      # over a stream pair, each ending with its spawner) run, as most of the
+      # others compare with the pinned GNU.
       # Two tests that assume a thread is scheduled within a few milliseconds
       # are skipped too: a runner's few cores miss that window.
       - name: Test the VM's library and its host-layer integration tests
@@ -92,8 +94,10 @@ jobs:
             --skip treesit::query_memo::tests::a_text_is_joined_from_parts_of_its_own_grammar_and_kept \
             --skip treesit::query_memo::tests::one_grammar_shares_and_a_second_load_does_not
           cargo test --locked -p romacs-vm --test all -- buffer_order:: directory_files_and_attributes:: \
-            external_surfaces:: fileio:: filesave:: gc_payload:: line_events:: o7m_frozen_code:: \
-            process_attributes_darwin:: scaling_fixes:: scanner:: sysname:: world_trace:: \
+            external_surfaces:: fileio:: filesave:: gc_payload:: isolate_zygotes:: isolates:: line_events:: \
+            o7m_frozen_code:: parent_death:: process_attributes_darwin:: scaling_fixes:: scanner:: sysname:: \
+            world_trace:: \
+            --skip isolates::an_interrupt_ends_a_workers_wait_for_a_tree_sitter_parse \
             --skip line_events::a_quit_stops_between_runs_after_batching_starts
       # The GUI layer stays compiled on macOS. Its tests run where they
       # exercise macOS's own code: the NS modifier policy and how a Mac
