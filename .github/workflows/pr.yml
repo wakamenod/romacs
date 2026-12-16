@@ -53,13 +53,21 @@ jobs:
 
   macos:
     name: macOS base crates and host layer
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_UPGRADE: 1
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - run: brew install pkgconf fontconfig freetype
+      - name: Install build dependencies
+        run: |
+          brew list --versions pkgconf fontconfig freetype || true
+          brew install pkgconf fontconfig freetype
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - name: Check all targets and test the headless crates
