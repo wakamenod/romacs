@@ -238,7 +238,7 @@
 ;;;; Style
 
 (ert-deftest romacs-pane-header-the-style-reaches-the-frame ()
-  (let ((frame (romacs-chrome--root-frame)) (was romacs-pane-header-mode)
+  (let ((frame (romacs-chrome-root-frame)) (was romacs-pane-header-mode)
         (style romacs-pane-header-style) (hl romacs-pane-header-header-line))
     (unwind-protect
         (cl-letf (((symbol-function 'window-system) (lambda (&optional _) 'pgtk)))

@@ -148,7 +148,7 @@ no newline: `romacs-sections-insert' takes it as a heading."
           (if meta (concat "  " (romacs-ui--muted meta 'romacs-ui-rule-label)) "")
           (if rule (concat " " (romacs-ui-rule :align-to (if (eq rule t) 'right rule))) "")))
 
-(defun romacs-ui--rail (face)
+(defun romacs-ui-rail (face)
   "A callout line's rail in FACE: `▌', which a graphic display draws as a
 crisp 3px bar the row's full height (`(space :width 1 :rule rail)'), so
 rails on lines one under another meet with no notch."
@@ -159,12 +159,12 @@ rails on lines one under another meet with no notch."
 (cl-defun romacs-ui-callout (text &key (tone 'info) title)
   "TEXT as a callout: each line on a band tinted toward TONE (one of
 `romacs-ui-callout-tones'), after a rail in TONE's colour
-\(`romacs-ui--rail'); TITLE, bold in that colour, as its first line.
+\(`romacs-ui-rail'); TITLE, bold in that colour, as its first line.
 Lines end in newlines; the band extends to the window's edge."
   (let ((band (romacs-ui-faces--tone-face 'callout tone))
         (rail (romacs-ui-faces--tone-face 'callout-rail tone)))
     (mapconcat (lambda (line)
-                 (romacs-ui--muted (concat (romacs-ui--rail rail) " " line "\n") band))
+                 (romacs-ui--muted (concat (romacs-ui-rail rail) " " line "\n") band))
                (append (and title (list (propertize title 'face rail))) (split-string text "\n"))
                "")))
 

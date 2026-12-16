@@ -54,8 +54,8 @@ FIRST-WINDOW), SELECTED the selected window.  BODY sees them as `ws',
 (ert-deftest romacs-floater-workspace-window-is-the-selected-root-window ()
   (romacs-floater-tests--world romacs-floater-tests--root '((root nil t nil w2)) 'w1
     (should (eq (romacs-layer-workspace-window) 'w1))
-    (should (eq (romacs-layer-root-frame 'w1) 'root))
-    (should (eq (romacs-layer-root-frame) 'root))))
+    (should (eq (romacs-chrome-root-frame 'w1) 'root))
+    (should (eq (romacs-chrome-root-frame) 'root))))
 
 (ert-deftest romacs-floater-workspace-window-from-the-minibuffer ()
   (romacs-floater-tests--world romacs-floater-tests--root '((root nil t nil w1)) 'mini
@@ -69,7 +69,7 @@ FIRST-WINDOW), SELECTED the selected window.  BODY sees them as `ws',
   ;; A focused input in a child frame: the window it is anchored to.
   (romacs-floater-tests--world (cons '(cw child nil cb) romacs-floater-tests--root)
       '((root nil t nil w1) (child root t ((romacs-layer-anchor . w2)) cw)) 'cw
-    (should (eq (romacs-layer-root-frame 'cw) 'root))
+    (should (eq (romacs-chrome-root-frame 'cw) 'root))
     (should (eq (romacs-layer-workspace-window) 'w2))
     (should (eq (romacs-layer-workspace-window 'child) 'w2))
     ;; A minibuffer entered from that input.
@@ -79,7 +79,7 @@ FIRST-WINDOW), SELECTED the selected window.  BODY sees them as `ws',
 (ert-deftest romacs-floater-workspace-window-through-nested-children ()
   (romacs-floater-tests--world (append '((aw a nil ab) (bw b nil bb)) romacs-floater-tests--root)
       '((root nil t nil w1) (a root t ((romacs-layer-anchor . w2)) aw) (b a t ((romacs-layer-anchor . aw)) bw)) 'bw
-    (should (eq (romacs-layer-root-frame 'b) 'root))
+    (should (eq (romacs-chrome-root-frame 'b) 'root))
     (should (eq (romacs-layer-workspace-window) 'w2))))
 
 (ert-deftest romacs-floater-workspace-window-never-a-layer-s ()

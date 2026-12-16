@@ -81,12 +81,17 @@ impl Vm {
     ///
     /// # Errors
     /// Returns an error if the frame or its displayed windows cannot be inspected.
-    pub fn peer_stale(&mut self, shown: &FrameSnapshot, accepted: &DisplayAcceptance) -> Result<bool> {
+    pub fn peer_stale(&mut self, scene: crate::PeerScene) -> Result<bool> {
+        let (shown, mut then) = match scene {
+            crate::PeerScene::Hidden => return Ok(false),
+            crate::PeerScene::Missing => return Ok(true),
+            crate::PeerScene::Shown(frame, accepted) => (frame, accepted),
+        };
+        if self.root_size(shown.id) != Some((shown.width, shown.height)) { return Ok(true); }
         let mut now = self.frame_stamps()?;
         now.frame = shown.id;
-        let mut then = accepted.clone();
         then.stamps.frame = shown.id;
-        Ok(now.differs(&then.stamps).is_some() || self.stale_root(shown, &then)?.is_some())
+        Ok(now.differs(&then.stamps).is_some() || self.stale_root(&shown, &then)?.is_some())
     }
 
     fn frame_stamps(&mut self) -> Result<FrameStamps> {

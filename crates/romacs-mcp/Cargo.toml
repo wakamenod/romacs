@@ -17,5 +17,8 @@ path = "src/host.rs"
 romacs-json = { path = "../romacs-json" }
 serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+
 [lints.rust]
 unsafe_code = "forbid"

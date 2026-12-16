@@ -545,19 +545,12 @@ nil for a face not defined."
           :error (romacs-ui-faces--hex 'error) :muted (romacs-ui-faces--hex 'shadow)
           :hl-line (romacs-ui-faces--hex 'hl-line t))))
 
-(defun romacs-ui-faces--set (face attributes)
-  "Make ATTRIBUTES, those with a value, FACE's default spec, when it changed."
-  (let* ((kept (cl-loop for (key value) on attributes by #'cddr when value append (list key value)))
-         (spec `((t ,@kept))))
-    (when (and kept (facep face) (not (equal spec (get face 'face-defface-spec))))
-      (face-spec-set face spec 'face-defface-spec))))
-
 (defun romacs-ui-faces-refresh (&rest _)
   "Give the kit's faces the theme's colours (`romacs-ui-faces-derive').
 On `romacs-chrome-faces-functions', once the chrome set the glow and glass;
 a display without colours (batch) keeps their inherited specs."
   (pcase-dolist (`(,face . ,attributes) (romacs-ui-faces-derive (romacs-ui-faces-colours)))
-    (romacs-ui-faces--set face attributes)))
+    (romacs-faces-derive face attributes)))
 
 (add-hook 'romacs-chrome-faces-functions #'romacs-ui-faces-refresh)
 ;; `hl-line' is defined as a list first highlights a row.

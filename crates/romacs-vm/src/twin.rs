@@ -420,9 +420,13 @@ fn object_kind(vm: &Vm, i: usize) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Agreed, DEADLINE, bound, child_marks, collect_report, encode, held, marks, settle, spawn, verdict};
+    use super::{Agreed, bound, child_marks, encode, marks, verdict};
+    #[cfg(target_os = "linux")]
+    use super::{DEADLINE, collect_report, held, settle, spawn};
     use crate::{Value, Vm};
+    #[cfg(target_os = "linux")]
     use std::sync::Mutex;
+    #[cfg(target_os = "linux")]
     use std::time::Duration;
 
     /// Tables with only objects entries: BITS.
@@ -560,10 +564,12 @@ mod tests {
     }
 
     /// Taken by the test hook below, so a panic waits while it is held.
+    #[cfg(target_os = "linux")]
     static HOOK_LOCK: Mutex<()> = Mutex::new(());
 
     /// A panic hook that waits for `HOOK_LOCK` first, as a hook waits for a
     /// backtrace's or a log's lock, then does what the earlier hook did.
+    #[cfg(target_os = "linux")]
     fn hook_waits_for_its_lock() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
@@ -577,6 +583,8 @@ mod tests {
 
     /// A child that panics while the lock its inherited hook would wait for
     /// is held at the fork reports the panic: it runs no inherited hook.
+    // Linux's: a twin is a fork, which needs the parent-death signal.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_child_whose_hook_would_wait_on_a_held_lock_still_reports() {
         hook_waits_for_its_lock();
@@ -590,6 +598,8 @@ mod tests {
 
     /// A child that never reports is waited for until the deadline; the
     /// collection's check then ends and reaps it before it answers.
+    // Linux's: a twin is a fork, which needs the parent-death signal.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_child_that_never_reports_ends_at_the_deadline() {
         let mut vm = Vm::new();
@@ -604,6 +614,8 @@ mod tests {
     /// fork, is the child's own view of the tables at the fork: nothing in
     /// the tables changes between the fork and the record. And a collection
     /// of garbage made before the fork agrees with the twin forked from it.
+    // Linux's: a twin is a fork, which needs the parent-death signal.
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_record_of_held_entries_is_the_forks_and_its_twin_agrees() {
         let mut vm = quiet_vm();
@@ -626,6 +638,8 @@ mod tests {
     /// child with it: no `Pending` drop runs there to end it. Each wait is
     /// bounded, and each process is watched and signalled through a pidfd, so
     /// a zombie counts as ended and a reused pid is never signalled.
+    // Linux's: a twin is a fork, which needs the parent-death signal.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_twin_dies_with_a_process_that_ends_without_unwinding() {
         use std::io::{Read, Write};

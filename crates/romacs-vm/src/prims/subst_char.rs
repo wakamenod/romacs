@@ -2,9 +2,7 @@
 //! first character to change to END, then the rewrite after its hooks,
 //! rescanned as GNU restarts, and one after-change over what changed.
 use super::*;
-
-fn flag(b: bool) -> Value { if b { Value::TRUE } else { Value::NIL } }
-fn fixnum(n: i64) -> Value { Value::integer(n).expect("buffer position") }
+use super::insdel::fixnum;
 
 // Registers between the steps:
 //   [START, END, FROMCHAR, TOCHAR, NOUNDO, POS, STOP, INHIBITED]
@@ -19,12 +17,12 @@ fn subst_char_in_region(cx, start: Value, end: Value, fromchar: Value, tochar: V
     if (prepared.before || cx.after_change_runs(false, false)?) && super::insdel::half_missing(cx)? {
         return super::insdel::install_half(cx, restart, vec![start, end, fromchar, tochar, noundo]);
     }
-    let saved = vec![start, end, fromchar, tochar, noundo, fixnum(pos), fixnum(stop), flag(prepared.inhibited)];
+    let saved = vec![start, end, fromchar, tochar, noundo, fixnum(pos), fixnum(stop), Value::from_bool(prepared.inhibited)];
     if !prepared.before { return substitute(cx, Value::NIL, &saved); }
     let buffer = cx.current_buffer()?;
     let hooks = prepared.modification_hooks.iter().rev().fold(Value::NIL, |tail, &h| cx.cons(h, tail));
     // NOUNDO turns undo off around the change: no undo-auto call.
-    let undoable = flag(prepared.undoable && noundo == Value::NIL);
+    let undoable = Value::from_bool(prepared.undoable && noundo == Value::NIL);
     let args = vec![buffer, fixnum(pos), fixnum(stop), hooks, undoable];
     Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: substitute, saved })
 }}

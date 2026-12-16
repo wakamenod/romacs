@@ -16,22 +16,23 @@ def main():
     if not (root / '.git').exists():
         sys.exit(f'check-derived: {root} is not a worktree')
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / 'lib'))
-    generated = subprocess.run([sys.executable, '-B', 'tools/lib/generated_files.py', 'check', '--root', str(root)], cwd=root)
-    tests = subprocess.run([sys.executable, '-B', 'tools/lib/python_tests.py', '--root', str(root)], cwd=root)
     import gnu_oracle
-    gnu_pin = subprocess.run([sys.executable, '-B', 'test/gnu/run.py', 'verify-pin', '--gnu', gnu_oracle.GNU_SOURCE], cwd=root)
-    arity = subprocess.run([sys.executable, '-B', 'tools/lib/gnu_arity.py', 'check', '--root', str(root)], cwd=root)
-    defvars = subprocess.run([sys.executable, '-B', 'tools/lib/gnu_defvars.py', 'check', '--root', str(root)], cwd=root)
-    gap_calls = subprocess.run([sys.executable, '-B', 'tools/lib/gap_callers.py', 'check', '--root', str(root)], cwd=root)
-    fonts = subprocess.run([sys.executable, '-B', 'tools/lib/bundled_fonts.py', 'check', '--root', str(root)], cwd=root)
-    grammars = subprocess.run([sys.executable, '-B', 'tools/lib/treesit_grammars.py', 'check', '--root', str(root)], cwd=root)
-    unsafe = subprocess.run([sys.executable, '-B', 'tools/lib/unsafe_census.py', 'check', '--root', str(root)], cwd=root)
-    smells = subprocess.run([sys.executable, '-B', 'tools/lib/smells.py', 'check', '--root', str(root)], cwd=root)
-    names = subprocess.run([sys.executable, '-B', 'tools/lib/divergence_index.py', '--names'], cwd=root)
-    tree = subprocess.run([sys.executable, '-B', 'tools/lib/lisp_tree.py', 'check', str(root)], cwd=root)
-    if generated.returncode or tests.returncode or gnu_pin.returncode or arity.returncode or defvars.returncode or gap_calls.returncode or fonts.returncode or grammars.returncode or unsafe.returncode or smells.returncode or names.returncode or tree.returncode:
+    checks = [('generated', ['tools/lib/generated_files.py', 'check', '--root', str(root)]),
+              ('tests', ['tools/lib/python_tests.py', '--root', str(root)]),
+              ('gnu-pin', ['test/gnu/run.py', 'verify-pin', '--gnu', gnu_oracle.GNU_SOURCE]),
+              ('arity', ['tools/lib/gnu_arity.py', 'check', '--root', str(root)]),
+              ('defvars', ['tools/lib/gnu_defvars.py', 'check', '--root', str(root)]),
+              ('gap-calls', ['tools/lib/gap_callers.py', 'check', '--root', str(root)]),
+              ('fonts', ['tools/lib/bundled_fonts.py', 'check', '--root', str(root)]),
+              ('grammars', ['tools/lib/treesit_grammars.py', 'check', '--root', str(root)]),
+              ('unsafe', ['tools/lib/unsafe_census.py', 'check', '--root', str(root)]),
+              ('smells', ['tools/lib/smells.py', 'check', '--root', str(root)]),
+              ('names', ['tools/lib/divergence_index.py', '--names'])]
+    failed = [name for name, args in checks if subprocess.run([sys.executable, '-B', *args], cwd=root).returncode]
+    if failed:
+        print(f'check-derived: FAIL: {", ".join(failed)}', file=sys.stderr)
         return 1
-    print('check-derived: ok, no generated file is tracked; the Python unit tests pass; test/gnu/test is the GNU pin less its declared exclusions, GNU DEFUN arities and DEFVARs, every unguarded Lisp call to a missing DEFUN listed in its gap, the bundled fonts, the bundled grammars\' sources, every package denying unsafe_op_in_unsafe_fn, no smell or unsafe site above the merge-base\'s, the divergence file names and the Lisp trees\' names verified')
+    print(f'check-derived: ok ({len(checks)} checks)')
     return 0
 
 

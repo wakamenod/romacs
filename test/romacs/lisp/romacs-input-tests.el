@@ -231,7 +231,7 @@
     (unwind-protect
         (let ((state (romacs-input--read-create
                       :owner owner :window (selected-window)
-                      :root (romacs-layer--root-frame) :buffer prompt-buf
+                      :root (romacs-chrome-root-frame) :buffer prompt-buf
                       :depth (recursion-depth) :title "Answer")))
           (cl-letf (((symbol-function 'romacs-input--read-fit)
                      (lambda (&rest _)
@@ -387,7 +387,7 @@
 (ert-deftest romacs-layer-window-bottom-center-clamps-both-axes ()
   "`window-bottom-center' centres horizontally and clamps height to window text rect."
   (let ((win (selected-window))
-        (root (romacs-layer--root-frame)))
+        (root (romacs-chrome-root-frame)))
     (cl-letf (((symbol-function 'window-edges)
                (lambda (&rest _) (list 100 200 500 320)))
               ((symbol-function 'frame-char-width) (lambda (&rest _) 10))
@@ -506,7 +506,7 @@
           (cl-letf (((symbol-function 'selected-frame) (lambda () 'fake-child))
                     ((symbol-function 'window-live-p) (lambda (_) nil))
                     ((symbol-function 'frame-live-p) (lambda (f) (or (eq f root) (eq f 'fake-child))))
-                    ((symbol-function 'romacs-layer--root-of) (lambda (_) root))
+                    ((symbol-function 'romacs-chrome-root-frame) (lambda (&rest _) root))
                     ((symbol-function 'romacs-input--hide-frame) #'ignore)
                     ((symbol-function 'select-frame-set-input-focus)
                      (lambda (f) (setq focused f))))
@@ -678,7 +678,7 @@ in `menu', a menu shown in `window' taking keys, its map binding x y.
            (cl-letf (((symbol-function 'romacs-popup-hide) (lambda (buffer) (push buffer hidden))))
              (select-window input)
              (romacs-popup-take-keys menu)
-             (romacs-popup--menu-key (kbd "C-h"))
+             (romacs-floater--menu-key (kbd "C-h"))
              ,@body))
        (when romacs-floater--keys-exit (funcall romacs-floater--keys-exit))
        (setf (romacs-input-session-frame session) nil)

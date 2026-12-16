@@ -100,6 +100,7 @@ pub(crate) struct KeyseqFrame {
 }
 
 impl KeyseqFrame {
+    pub(super) fn untouched(&self) -> bool { self.raw.is_empty() && !self.started && self.n == 0 }
     fn new((dont_downcase_last, command, can_return_switch_frame): (bool, bool, bool)) -> Self {
         let scan = Scan::new(Value::NIL);
         Self { keybuf: Vec::new(), n: 0, mock: 0, keys_start: 0, binding: Value::NIL, maps: Value::NIL, maps_at: None, remapped: None,
@@ -278,6 +279,10 @@ fn body<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, out: &RootFrame
             lookup(m, gc.by_ref(), depth)?;
         }
         if m.leaf(depth, |vm, depth| frame(vm, depth).state != State::Replay) { break; }
+    }
+    if m.leaf(depth, |vm, depth| vm.reads.handing_off(depth)) {
+        m.leaf(out, |vm, out| vm.set_rooted(out, 0, Value::NIL));
+        return Ok(());
     }
     finish(m, gc, depth, out)
 }
@@ -479,8 +484,15 @@ fn checkpoint(vm: &mut Vm, depth: usize) -> Checkpoint {
 fn new_event<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize, before: RootFrame) -> Done<bool> {
     let method = m.leaf((), |vm, ()| var(vm, Known::LastNonmenuEvent) == Value::NIL);
     let read = read_char::read_char(m, gc.by_ref(), depth, CharArgs { seconds: None, method, keymap_read: true });
+    if read.is_ok() && m.leaf(depth, |vm, depth| vm.reads.handing_off(depth)) {
+        m.leaf((before, depth), |vm, (before, depth)| {
+            vm.drop_frame(before);
+            frame(vm, depth).state = State::End;
+        });
+        return Ok(false);
+    }
     // `quit-flag` first, then the event classified as its watcher left it.
-    let cleared = clear_read_quit(m, gc.by_ref(), depth, read);
+    let cleared = read_char::clear_read_quit(m, gc.by_ref(), depth, read);
     let kept = m.leaf((depth, read.is_ok() && cleared.is_ok()), |vm, (depth, ok)| {
         if !ok { return false; }
         let key = vm.reads.act(depth).result;
@@ -537,21 +549,6 @@ fn run_read_hooks<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, depth: usize) -> Do
         })?;
     }
     Ok(())
-}
-
-/// Clear `quit-flag` after `read_char` only when a host quit event was read,
-/// or when a watcher is installed on a nil `quit-flag` so it still runs
-/// before classification: ordinary unwatched keys skip the lookup entirely.
-fn clear_read_quit<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, depth: usize, read: Done<bool>) -> Done<()> {
-    let Ok(quit) = read else { return Ok(()) };
-    if quit || m.leaf((), |vm, ()| {
-        let slot = vm.known_slot(Known::QuitFlag);
-        vm.variable_trapped(vm.indirect_variable(slot)) && var(vm, Known::QuitFlag) == Value::NIL
-    }) {
-        step(m, gc, depth, depth, |vm, depth| store(vm, depth, Known::QuitFlag, Value::NIL))
-    } else {
-        Ok(())
-    }
 }
 
 /// Whether KEY is a `switch-frame` or `select-window` event.

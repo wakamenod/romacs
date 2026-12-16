@@ -161,9 +161,11 @@ colour scheme's own style, under `romacs-style-overrides'."
   (let ((value (symbol-value option)))
     (if (equal value (plist-get romacs-style-flat token)) (plist-get style token) value)))
 
-(defun romacs-chrome--root-frame ()
-  "The root frame: the selected frame's outermost parent."
-  (let ((frame (selected-frame)))
+(defun romacs-chrome-root-frame (&optional frame-or-window)
+  "The top-level ancestor of FRAME-OR-WINDOW (a live window's frame or a
+frame; by default the selected frame): the frame layers show over."
+  (let ((frame (cond ((window-live-p frame-or-window) (window-frame frame-or-window))
+                     ((framep frame-or-window) frame-or-window) (t (selected-frame)))))
     (while (frame-parent frame) (setq frame (frame-parent frame)))
     frame))
 
@@ -266,9 +268,7 @@ face still wins \(faces.el `face-spec-recalc').  Run once a theme is
 enabled or disabled (`romacs-chrome--theme-changed'), at startup and
 after the init."
   (pcase-dolist (`(,face . ,attributes) (romacs-chrome-derived-faces))
-    (let ((spec `((t ,@attributes))))
-      (when (and (facep face) (not (equal spec (get face 'face-defface-spec))))
-        (face-spec-set face spec 'face-defface-spec))))
+    (romacs-faces-derive face attributes))
   (let ((romacs-chrome--deriving t)) (romacs-chrome--style-sync))
   (run-hooks 'romacs-chrome-faces-functions))
 
@@ -349,7 +349,7 @@ the `romacs-pane-' options and `romacs-pane-header-style' apply again."
   "Where a layer of FRAME (default the root frame) anchored at its top
 starts, in the native pixels child frames are placed in: below the tab
 bar and the headers of the panes at the top, inside the internal border."
-  (let* ((root (or frame (romacs-chrome--root-frame)))
+  (let* ((root (or frame (romacs-chrome-root-frame)))
          (top (nth 1 (window-edges (frame-root-window root) nil nil t)))
          (header 0))
     (dolist (window (window-list root 'never))
@@ -365,7 +365,7 @@ bottom inside its internal border; or the top of the layer hosting the
 minibuffer, unless it is EXCEPT, where that layer reaches below it.  That
 layer is a child frame (`romacs--minibuffer-host'), which the root
 window's edges know nothing of."
-  (let* ((root (or frame (romacs-chrome--root-frame)))
+  (let* ((root (or frame (romacs-chrome-root-frame)))
          (bottom (nth 3 (window-edges (frame-root-window root) nil nil t)))
          (host (romacs--minibuffer-host)))
     (when (and host (not (eq host except)) (eq (frame-parent host) root) (frame-visible-p host))
@@ -376,7 +376,7 @@ window's edges know nothing of."
 
 (defun romacs-chrome-state (&optional frame)
   "The chrome FRAME (default the root frame) shows, as a plist."
-  (let ((frame (or frame (romacs-chrome--root-frame))))
+  (let ((frame (or frame (romacs-chrome-root-frame))))
     (list :classic (and (bound-and-true-p romacs-classic-chrome) t)
           :gap romacs-pane-gap :radius romacs-pane-radius :dim romacs-pane-dim
           :right-divider (frame-right-divider-width frame)

@@ -200,12 +200,12 @@ KEYS lists allowed fields; WHAT names the field in error messages."
 (defun romacs-agent-gnosis--study-weak (arguments)
   "Handle `gnosis_study' action `weak' with JSON ARGUMENTS."
   (require 'gnosis-weak)
-  (let* ((topic (romacs-agent-gnosis--arg arguments "topic"))
+  (let* ((topic (romacs-mcp-arg arguments "topic"))
          (topics (romacs-agent-gnosis--list (gethash "topic-ids" arguments) #'stringp "topic-ids"))
-         (tag (romacs-agent-gnosis--arg arguments "tag"))
+         (tag (romacs-mcp-arg arguments "tag"))
          (limit (romacs-agent-gnosis--pos-limit arguments))
          (nodes (gnosis-weak-nodes (append (and topic (list topic)) topics)
-                                   (romacs-agent-gnosis--arg arguments "threshold")))
+                                   (romacs-mcp-arg arguments "threshold")))
          (filtered (if tag (romacs-agent-gnosis--filter-weak-by-tag nodes tag) nodes)))
     (list :api-version 1 :total (length filtered)
           :nodes (romacs-agent-gnosis--weak-json filtered limit))))
@@ -272,8 +272,8 @@ review history, so it is computed only for `fit'."
   "Handle `gnosis_study' action `leeches' with JSON ARGUMENTS."
   (require 'gnosis-leech)
   (let* ((ids (romacs-agent-gnosis--list (gethash "thema-ids" arguments) #'integerp "thema-ids"))
-         (tag (romacs-agent-gnosis--arg arguments "tag"))
-         (topic (romacs-agent-gnosis--arg arguments "topic"))
+         (tag (romacs-mcp-arg arguments "tag"))
+         (topic (romacs-mcp-arg arguments "topic"))
          (limit (romacs-agent-gnosis--pos-limit arguments))
          (items (gnosis-leeches :ids ids :include-suspended (eq (gethash "include-suspended" arguments) t))))
     (when tag (setq items (seq-filter (lambda (it) (member tag (plist-get it :tags))) items)))
@@ -299,17 +299,17 @@ review history, so it is computed only for `fit'."
         (gnosis-agent-start-practice
          :thema-ids (romacs-agent-gnosis--list (gethash "thema-ids" arguments) #'integerp "thema-ids")
          :topic-ids (romacs-agent-gnosis--list (gethash "topic-ids" arguments) #'stringp "topic-ids")
-         :limit (romacs-agent-gnosis--arg arguments "limit") :policy (romacs-agent-gnosis--policy (gethash "policy" arguments))))
+         :limit (romacs-mcp-arg arguments "limit") :policy (romacs-agent-gnosis--policy (gethash "policy" arguments))))
        ("start_practice_groups"
         (gnosis-agent-start-practice-groups
          :tags (romacs-agent-gnosis--list (gethash "tags" arguments) #'stringp "tags")
          :thema-groups (romacs-agent-gnosis--groups (gethash "thema-groups" arguments))
-         :limit (romacs-agent-gnosis--arg arguments "limit") :policy (romacs-agent-gnosis--policy (gethash "policy" arguments))))
+         :limit (romacs-mcp-arg arguments "limit") :policy (romacs-agent-gnosis--policy (gethash "policy" arguments))))
        ("start_review_groups"
         (gnosis-agent-start-review-groups
          :tags (romacs-agent-gnosis--list (gethash "tags" arguments) #'stringp "tags")
          :thema-groups (romacs-agent-gnosis--groups (gethash "thema-groups" arguments))
-         :limit (romacs-agent-gnosis--arg arguments "limit")))
+         :limit (romacs-mcp-arg arguments "limit")))
        ("current" (gnosis-agent-current-practice))
        ("status" (gnosis-agent-status (romacs-agent-gnosis--session arguments)))
        ("results" (gnosis-agent-results (romacs-agent-gnosis--session arguments)))
@@ -317,9 +317,9 @@ review history, so it is computed only for `fit'."
        ("cancel" (gnosis-agent-cancel (romacs-agent-gnosis--session arguments)))
        ("sessions"
         (romacs-agent-gnosis--paged
-         (gnosis-agent-sessions :connection (gnosis--ensure-db) :limit (or (romacs-agent-gnosis--arg arguments "limit") 10)
+         (gnosis-agent-sessions :connection (gnosis--ensure-db) :limit (or (romacs-mcp-arg arguments "limit") 10)
                                 :cursor (romacs-agent-gnosis--value-of (gethash "cursor" arguments))
-                                :kind (romacs-agent-gnosis--arg arguments "kind"))
+                                :kind (romacs-mcp-arg arguments "kind"))
          :next-cursor))
        (_ (user-error "Unknown gnosis_study action: %s" action))))))
 
@@ -400,9 +400,9 @@ as an ordinary thema on explicit request)."
   (pcase action
     ("search"
      (romacs-agent-gnosis--paged
-      (gnosis-agent-content-search :text (or (romacs-agent-gnosis--arg arguments "text") "")
-                                   :tag (romacs-agent-gnosis--arg arguments "tag") :source-id (romacs-agent-gnosis--arg arguments "source-id")
-                                   :limit (or (romacs-agent-gnosis--arg arguments "limit") 100)
+      (gnosis-agent-content-search :text (or (romacs-mcp-arg arguments "text") "")
+                                   :tag (romacs-mcp-arg arguments "tag") :source-id (romacs-mcp-arg arguments "source-id")
+                                   :limit (or (romacs-mcp-arg arguments "limit") 100)
                                    :cursor (romacs-agent-gnosis--value-of (gethash "cursor" arguments)))
       :next))
     ("fetch"
@@ -412,7 +412,7 @@ as an ordinary thema on explicit request)."
     ("vocabulary"
      (romacs-agent-gnosis--paged
       (gnosis-agent-content-vocabulary (romacs-agent-gnosis--req-string arguments "kind")
-                                       :limit (or (romacs-agent-gnosis--arg arguments "limit") 100)
+                                       :limit (or (romacs-mcp-arg arguments "limit") 100)
                                        :cursor (romacs-agent-gnosis--value-of (gethash "cursor" arguments)))
       :next))
     ("source" (gnosis-agent-content-source (romacs-agent-gnosis--req-string arguments "id")))
@@ -518,9 +518,9 @@ apply (atomically apply plan-token)."
 
 (defun romacs-agent-gnosis--cards-inbox (arguments)
   "Inspect pending and recent proposals in `gnosis-inbox' from ARGUMENTS."
-  (let* ((state-name (romacs-agent-gnosis--arg arguments "state"))
+  (let* ((state-name (romacs-mcp-arg arguments "state"))
          (summary (gnosis-inbox-entries (and state-name (intern state-name))
-                                        (or (romacs-agent-gnosis--arg arguments "limit") 50))))
+                                        (or (romacs-mcp-arg arguments "limit") 50))))
     (list :inbox (plist-get summary :inbox) :counts (plist-get summary :counts)
           :total (plist-get summary :total)
           :items (vconcat (mapcar #'romacs-agent-gnosis--inbox-item (plist-get summary :entries))))))
@@ -572,7 +572,7 @@ inbox (inspect pending/recent proposals: optional state pending|applied|rejected
   "Preview a model card from ARGUMENTS and attach a plan token."
   (dolist (req '("resource" "type" "target")) (romacs-agent-gnosis--req-string arguments req))
   (let* ((spec (cl-loop for key in '("resource" "type" "target" "question" "answer" "view" "cues" "alternates" "tags" "parathema")
-                        for value = (romacs-agent-gnosis--arg arguments key)
+                        for value = (romacs-mcp-arg arguments key)
                         when value append (list (intern (concat ":" key)) value)))
          (plan (gnosis-agent-model-card-preview spec)))
     (romacs-agent-gnosis--json (append plan (list :plan-token (romacs-agent-gnosis--token plan))))))
@@ -593,12 +593,12 @@ inbox (inspect pending/recent proposals: optional state pending|applied|rejected
     ("scenes" (gnosis-agent-model-scenes))
     ("describe" (gnosis-agent-model-describe (romacs-agent-gnosis--req-string arguments "resource")))
     ("show" (gnosis-agent-model-show (romacs-agent-gnosis--req-string arguments "resource")
-                                     :view (romacs-agent-gnosis--arg arguments "view") :labels (gethash "labels" arguments t)
-                                     :highlight (romacs-agent-gnosis--arg arguments "highlight")))
+                                     :view (romacs-mcp-arg arguments "view") :labels (gethash "labels" arguments t)
+                                     :highlight (romacs-mcp-arg arguments "highlight")))
     ("observe" (gnosis-agent-model-observe (romacs-agent-gnosis--req-string arguments "viewer")))
     ("aim" (romacs-agent-gnosis--model-aim arguments))
     ("display" (gnosis-agent-model-display (romacs-agent-gnosis--req-string arguments "viewer")
-                                           (romacs-agent-gnosis--data (romacs-agent-gnosis--arg arguments "display"))))
+                                           (romacs-agent-gnosis--data (romacs-mcp-arg arguments "display"))))
     ("close" (gnosis-agent-model-close (romacs-agent-gnosis--req-string arguments "viewer")))
     ("card_preview" (romacs-agent-gnosis--model-card-preview arguments))
     ("card_save" (gnosis-agent-model-card-save (romacs-agent-gnosis--value-of (romacs-agent-gnosis--req-string arguments "plan-token"))))

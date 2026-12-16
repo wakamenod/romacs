@@ -84,22 +84,21 @@ pub(crate) struct WaitRecord {
     pub(crate) quit: Quit,
     /// A `debug-on-event' signal ends the wait too.
     pub(crate) debug_events: bool,
-    /// A claim's wait: until the buffer is handed to the turn
+    /// A claim's wait: until the resource is handed to the turn
     /// (`turn_claims.rs`), with no descriptors.
-    pub(crate) buffer: Option<romacs_core::BufferId>,
+    pub(crate) claim: Option<romacs_core::ClaimKey>,
     /// Which process output the parked waiter would admit and reserve.
     pub(crate) processes: Option<crate::owner_turn::ProcessPoll>,
     /// Keeps a shared wake in FDS alive until the last waiter resumes.
     pub(crate) wake: Option<std::sync::Arc<std::os::fd::OwnedFd>>,
-    /// What waits, for the count of waits a host turn blocked on in place
-    /// (`Vm::turn_blocks`).
-    pub(crate) site: &'static str,
+    /// The prompt reader or the blocking site counted by `Vm::turn_blocks`.
+    pub(crate) site: crate::owner_turn::WaitSite,
 }
 
 /// The deadline TIMEOUT from now: None waits for ever, and a zero one is a
 /// moment already passed, read off no clock.
 pub(crate) fn deadline_after(timeout: Option<Duration>) -> Option<std::time::Instant> {
-    timeout.map(|t| if t.is_zero() { past() } else { crate::host::monotonic() + t })
+    timeout.and_then(|t| if t.is_zero() { Some(past()) } else { crate::host::monotonic().checked_add(t) })
 }
 
 /// A moment already passed: the first this asked for. Any deadline at or
@@ -113,20 +112,20 @@ impl WaitRecord {
     /// FDS for at most TIMEOUT, ended by a press or a debug event:
     /// a process wait's (`romacs--proc-select').
     pub(crate) fn input(fds: Vec<(std::os::fd::RawFd, i16)>, timeout: Option<Duration>) -> Self {
-        Self { fds, deadline: deadline_after(timeout), quit: Quit::Pressed, debug_events: true, buffer: None, processes: None, wake: None, site: "process" }
+        Self { fds, deadline: deadline_after(timeout), quit: Quit::Pressed, debug_events: true, claim: None, processes: None, wake: None, site: crate::owner_turn::WaitSite::Block("process") }
     }
     /// A child's wait for FDS, at most TIMEOUT (`call-process`'s): QUIT
     /// ends it, and a debug event too when DEBUG_EVENTS.
     pub(crate) fn child(fds: Vec<(std::os::fd::RawFd, i16)>, timeout: Option<Duration>, quit: Quit, debug_events: bool) -> Self {
-        Self { fds, deadline: deadline_after(timeout), quit, debug_events, buffer: None, processes: None, wake: None, site: "call-process" }
+        Self { fds, deadline: deadline_after(timeout), quit, debug_events, claim: None, processes: None, wake: None, site: crate::owner_turn::WaitSite::Block("call-process") }
     }
-    /// Until BUFFER is claimed for the waiting turn, or a C-g quits it.
-    pub(crate) fn claim(buffer: romacs_core::BufferId) -> Self {
-        Self { fds: Vec::new(), deadline: None, quit: Quit::Pressed, debug_events: false, buffer: Some(buffer), processes: None, wake: None, site: "claim" }
+    /// Until KEY is claimed for the waiting turn, or a C-g quits it.
+    pub(crate) fn claim(key: romacs_core::ClaimKey) -> Self {
+        Self { fds: Vec::new(), deadline: None, quit: Quit::Pressed, debug_events: false, claim: Some(key), processes: None, wake: None, site: crate::owner_turn::WaitSite::Block("claim") }
     }
     /// The same wait, counted as SITE's.
     pub(crate) fn at(self, site: &'static str) -> Self {
-        Self { site, ..self }
+        Self { site: crate::owner_turn::WaitSite::Block(site), ..self }
     }
     /// The time left until its deadline (None, for ever).
     pub(super) fn left(&self) -> Option<Duration> {
@@ -341,35 +340,6 @@ impl QuitSignal {
 
     pub(crate) fn take_force_quit(&self) -> bool {
         self.word.fetch_and(!FORCE_QUIT, Ordering::AcqRel) & FORCE_QUIT != 0
-    }
-
-    /// How long the evaluator has been busy, while it is: since it last
-    /// left a wait for input. A host's busy indicator shows when one
-    /// command has run long, not when many short ones follow each other.
-    pub fn busy_for(&self) -> Option<Duration> {
-        self.busy_age(clock())
-    }
-
-    /// Busy age at the host's already observed event-loop time.
-    pub fn busy_for_at(&self, now: EventTime) -> Option<Duration> {
-        self.busy_age(clock_at(now))
-    }
-
-    /// How long the busy mark's work has run at the host's event-loop time
-    /// NOW: the evaluator's busy span or a command parked at a wait since
-    /// it first parked, whichever is older. A parked command leaves the
-    /// evaluator idle, but its buffer is busy until it ends.
-    pub fn busy_mark_for_at(&self, now: EventTime) -> Option<Duration> {
-        let now = clock_at(now);
-        let parked = self.parked().into_iter().map(|waiting| Duration::from_nanos(now.saturating_sub(waiting.since))).max();
-        self.busy_age(now).max(parked)
-    }
-
-    fn busy_age(&self, now: u64) -> Option<Duration> {
-        if self.word.load(Ordering::SeqCst) & BUSY == 0 {
-            return None;
-        }
-        Some(Duration::from_nanos(now.saturating_sub(self.since.load(Ordering::Relaxed))))
     }
 
     #[inline(always)]
@@ -966,7 +936,8 @@ impl Vm {
     pub(crate) fn block(&mut self, wait: &WaitRecord) -> std::io::Result<Vec<i16>> {
         if self.session_stopping_at_wait() { return Ok(vec![0; wait.fds.len()]); }
         let left = wait.left();
-        if left.is_none_or(|left| !left.is_zero()) { self.count_turn_block(wait.site); }
+        if let crate::owner_turn::WaitSite::Block(site) = wait.site
+            && left.is_none_or(|left| !left.is_zero()) { self.count_turn_block(site); }
         let fds = &wait.fds;
         let debug = if wait.debug_events { self.debug_event_mask() } else { 0 };
         // A debug event ends it too, without a host (handle_user_signal
@@ -1115,15 +1086,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn busy_age_uses_the_supplied_event_time() {
+    fn parked_waits_beyond_the_clock_have_no_deadline() {
+        let wait = WaitRecord::input(Vec::new(), Some(Duration::MAX));
+        assert_eq!(wait.deadline, None);
+        assert_eq!(deadline_after(Some(Duration::ZERO)), Some(past()));
+    }
+
+    #[test]
+    fn the_running_mark_starts_at_the_supplied_event_time() {
         let signal = QuitSignal::new();
         let sample = EventTime::from_observed_instant(crate::host::monotonic());
         let started = clock_at(sample);
         signal.since.store(started, Ordering::Relaxed);
-        assert_eq!(signal.busy_for_at(sample), Some(Duration::ZERO));
-        assert_eq!(signal.busy_for_at(sample.plus(Duration::from_secs(3))), Some(Duration::from_secs(3)));
+        let marks = signal.busy_marks(sample);
+        assert_eq!(marks.iter().map(|m| (m.owner, m.since)).collect::<Vec<_>>(), vec![(None, sample)]);
+        let later = signal.busy_marks(sample.plus(Duration::from_secs(3)));
+        assert_eq!(later.iter().map(|m| m.since).collect::<Vec<_>>(), vec![sample], "the same span later");
         signal.set_busy(false);
-        assert_eq!(signal.busy_for_at(sample), None);
+        assert!(signal.busy_marks(sample).is_empty());
     }
 
     #[test]
@@ -1131,11 +1111,12 @@ mod tests {
         let signal = QuitSignal::new();
         signal.set_busy(false);
         let sample = EventTime::from_observed_instant(crate::host::monotonic());
-        assert_eq!(signal.busy_mark_for_at(sample), None, "idle, nothing parked");
+        assert!(signal.busy_marks(sample).is_empty(), "idle, nothing parked");
         signal.set_waiting_owner(7, 31, "process");
         let first = signal.waiting_owners.lock().unwrap()[&7].since;
         let later = sample.plus(Duration::from_secs(2));
-        assert!(signal.busy_mark_for_at(later).is_some_and(|age| age >= Duration::from_secs(1)), "parked: marked");
+        let marks = signal.busy_marks(later);
+        assert!(matches!(marks[..], [m] if m.owner == Some(31) && later.saturating_since(m.since) >= Duration::from_secs(1)), "parked: marked, {marks:?}");
         assert_eq!(signal.busy_owners(), vec![31]);
         signal.set_busy(true);
         signal.set_waiting_owner(7, 31, "process");
@@ -1143,8 +1124,7 @@ mod tests {
         assert_eq!(signal.waiting_owners.lock().unwrap()[&7].since, first, "run on and parked again: since its first park");
         assert_eq!(signal.busy_owners(), vec![31]);
         signal.end_waiting(7);
-        assert_eq!((signal.busy_owners(), signal.busy_mark_for_at(later)), (vec![], None), "ended: unmarked");
-        assert_eq!(signal.busy_for_at(later), None, "the evaluator's own age ignores parked commands");
+        assert_eq!((signal.busy_owners(), signal.busy_marks(later)), (vec![], vec![]), "ended: unmarked");
     }
 
     #[test]
@@ -1153,7 +1133,7 @@ mod tests {
         assert!(signal.interrupt() && signal.interrupt());
         assert_eq!(signal.set_busy(false), 2, "presses not taken go to the wait");
         assert!(!signal.interrupt(), "a waiting evaluator reads the key itself");
-        assert_eq!(signal.busy_for(), None);
+        assert!(!signal.busy());
         signal.set_busy(true);
         assert!(signal.interrupt());
         assert_eq!(signal.take(), 1);
@@ -1170,9 +1150,9 @@ mod tests {
         assert!((before..=clock()).contains(&started), "stamped as it became busy");
         signal.set_busy(true);
         assert_eq!(signal.since.load(Ordering::Relaxed), started, "already busy: the same span");
-        assert!(signal.busy_for().is_some());
+        assert!(signal.busy());
         signal.set_busy(false);
-        assert_eq!(signal.busy_for(), None, "waiting: not busy at all");
+        assert!(!signal.busy(), "waiting: not busy at all");
         let resumed = clock();
         signal.set_busy(true);
         assert!(signal.since.load(Ordering::Relaxed) >= resumed, "the next span starts anew");

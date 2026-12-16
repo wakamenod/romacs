@@ -803,7 +803,7 @@ impl Vm {
         // still read (the frame naming the interrupt's job is there).
         let interrupted = self.process_interrupt_pending() || (self.mutator.process_signals && crate::host::terminate_pending());
         let timeout = if interrupted { Some(std::time::Duration::ZERO) } else { timeout };
-        let deadline = timeout.map(|timeout| crate::host::monotonic() + timeout);
+        let deadline = timeout.and_then(|timeout| crate::host::monotonic().checked_add(timeout));
         loop {
             let timeout = deadline.map(|deadline| deadline.saturating_duration_since(crate::host::monotonic()));
             let mut fds = self.isolate_fds();
@@ -1038,12 +1038,6 @@ impl Vm {
         self.isolates.workers.remove(&id).is_some()
     }
 
-    pub(crate) fn isolate_ids(&self) -> Vec<u64> {
-        let mut ids: Vec<u64> = self.isolates.workers.keys().copied().collect();
-        ids.sort_unstable();
-        ids
-    }
-
     /// Frames waiting from peer ID.
     pub(crate) fn isolate_inbox_len(&self, id: u64) -> usize {
         self.peer(id).map_or(0, |p| p.inbox.len())
@@ -1136,7 +1130,7 @@ impl Vm {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))] // Linux's: worker VMs need a unix SOCK_SEQPACKET pair.
 mod tests {
     use super::*;
 

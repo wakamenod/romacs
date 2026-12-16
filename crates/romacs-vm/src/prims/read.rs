@@ -21,7 +21,7 @@ use crate::prim::{Leaf, ReadCall, land};
 /// `read-from-string': STRING's characters START to END read under the
 /// engine's permission, as (OBJECT . POSITION).
 fn from_string(call: ReadCall<'_, '_, '_, '_>) -> bool {
-    let ReadCall { m, gc, start, argc, out } = call;
+    let ReadCall { m, gc, start, argc, out, .. } = call;
     let Some(spec) = m.leaf((start, argc, out), |vm, (start, argc, out)| {
         let arg = |i: usize| if i < argc { vm.mutator.stack[start + i] } else { Value::NIL };
         let (string, from, to) = (arg(0), arg(1), arg(2));
@@ -46,7 +46,7 @@ fn from_string(call: ReadCall<'_, '_, '_, '_>) -> bool {
 /// `read': the next object of STREAM (`standard-input''s value for nil), read
 /// under the engine's permission; with LOCATE, its symbols with position.
 fn from_stream(call: ReadCall<'_, '_, '_, '_>, locate: bool) -> bool {
-    let ReadCall { m, gc, start, argc, out } = call;
+    let ReadCall { m, gc, start, argc, out, .. } = call;
     let Some(root) = m.leaf((start, argc, out), |vm, (start, argc, out)| {
         let stream = if argc > 0 { vm.mutator.stack[start] } else { Value::NIL };
         match Leaf::new(vm).read_stream(stream) {

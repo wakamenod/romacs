@@ -9,17 +9,17 @@
 //! pages — whose size follows what is being displayed rather than how big the
 //! window is.
 //!
-//! `FullFrameTexture::allocate` makes the first kind impossible to allocate
-//! without naming a census category. What it cannot do is stop the next
-//! full-frame texture from being written as a bare `device.create_texture`
-//! that never reaches it, which is precisely how the retained-static scene and
-//! the stencil clip target came to be uncounted in the first place.
+//! The snapshot pool (`WgpuRenderer::acquire_snapshot`) charges the first
+//! kind exactly. What it cannot do is stop the next full-frame texture from
+//! being written as a bare `device.create_texture` that never reaches it,
+//! which is precisely how full-frame textures came to be uncounted in the
+//! first place.
 //!
 //! So this test enumerates every raw allocation left in the crate and demands
 //! a reason for each. Adding one fails the build until it is listed here, and
 //! the only justification that passes review is "this texture is sized by
-//! content, not by the window" — because a window-sized one has a constructor
-//! to go through.
+//! content, not by the window" — because a window-sized one has the pool to
+//! go through.
 //!
 //! Modelled on `romacs-display-runtime`'s `time_discipline_test`, which does
 //! the same job for raw clock reads and for the same reason: the wrong thing
@@ -46,12 +46,6 @@ const ALLOCATORS: [&str; 3] = [
 /// bounds it.
 fn allowlist() -> BTreeMap<&'static str, &'static str> {
     BTreeMap::from([
-        (
-            "src/renderer/full_frame_texture.rs",
-            "The accounted full-frame constructor itself. Every window-sized \
-             texture in the render thread is allocated here, under an \
-             UnpooledTexture category the caller has to name.",
-        ),
         (
             "src/renderer/snapshot_pool.rs",
             "Pooled full-frame slots, counted exactly by construction: the \
@@ -201,8 +195,8 @@ fn every_raw_texture_allocation_in_the_renderer_states_which_budget_bounds_it() 
     assert!(
         unjustified.is_empty(),
         "raw texture allocations with no stated budget:\n  {}\n\nA texture sized to the frame \
-         window belongs in FullFrameTexture::allocate, which makes you name its UnpooledTexture \
-         category. A content-sized one belongs in the allowlist in this file, with a note saying \
+         window belongs in the snapshot pool (WgpuRenderer::acquire_snapshot), which charges the GPU \
+         budget exactly. A content-sized one belongs in the allowlist in this file, with a note saying \
          what determines its size and which budget bounds it.",
         unjustified.join("\n  ")
     );

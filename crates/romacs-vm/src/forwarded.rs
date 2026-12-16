@@ -12,7 +12,7 @@
 //! | `set_internal`, FORWARDED arm      | [`Vm::set_forwarded`]            |
 //! | `default_value`, FORWARDED arm     | [`Vm::forwarded_default`]        |
 //! | `set_default_internal`, FORWARDED  | [`Vm::set_forwarded_default`]    |
-//! | `specbind` + `do_specbind`         | [`Vm::bind_forwarded`]           |
+//! | `specbind` + `do_specbind`         | [`Vm::forwarded_binding`]        |
 //! | `do_one_unbind` (LET/DEFAULT/LOCAL)| [`Vm::unbind_forwarded`]         |
 //!
 //! A KBOARD variable (`Lisp_Fwd_Kboard_Obj`) is a context cell of the
@@ -190,7 +190,7 @@ pub(crate) static C_SPECIALS: &[CVariable] = &[
     CVariable { name: "display-raw-bytes-as-hex", gnu: "xdisp.c:39451", kind: Kind::Bool(false) },
     CVariable { name: "double-click-fuzz", gnu: "keyboard.c:13909", kind: Kind::Int(3) },
     CVariable { name: "double-click-time", gnu: "keyboard.c:13899", kind: Kind::Lisp(Init::Fixnum(500)) },
-    CVariable { name: "dynamic-library-suffixes", gnu: "lread.c:5603", kind: Kind::Lisp(Init::List(&[Init::Str(".so"), Init::Str("")])) },
+    CVariable { name: "dynamic-library-suffixes", gnu: "lread.c:5603", kind: Kind::Lisp(Init::List(if cfg!(target_os = "macos") { &[Init::Str(".dylib"), Init::Str(".so")] } else { &[Init::Str(".so"), Init::Str("")] })) },
     CVariable { name: "echo-keystrokes", gnu: "keyboard.c:13880", kind: Kind::Lisp(Init::Fixnum(1)) },
     CVariable { name: "echo-keystrokes-help", gnu: "keyboard.c:13886", kind: Kind::Bool(true) },
     CVariable { name: "ebrowse-program-name", gnu: "callproc.c:2218", kind: Kind::Lisp(Init::Str("ebrowse")) },

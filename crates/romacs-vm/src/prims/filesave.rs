@@ -272,11 +272,10 @@ fn across_devices(cx: &mut Leaf<'_>, file: Value, newname: Value, ok: Value, sou
     let directory_name = cx.string_bytes(file)?.last() == Some(&b'/');
     let kind = if directory_name { "directory" } else {
         let meta = host::symlink_metadata(source).map_err(|e| errno(cx, "Renaming", &[file, newname], e))?;
-        match meta.mode() & libc::S_IFMT {
-            libc::S_IFDIR => "directory",
-            libc::S_IFREG => "file",
-            libc::S_IFLNK => "symlink",
-            _ => return Err(errno(cx, "Renaming", &[file, newname], exdev())),
+        let kind = meta.file_type();
+        if std::fs::FileType::is_dir(&kind) { "directory" } else if std::fs::FileType::is_file(&kind) { "file" }
+        else if std::fs::FileType::is_symlink(&kind) { "symlink" } else {
+            return Err(errno(cx, "Renaming", &[file, newname], exdev()));
         }
     };
     let link = if kind == "symlink" {
@@ -1011,8 +1010,12 @@ mod copy_write_tests {
     /// byte, and on a pipe that took a prefix and then filled.
     #[test]
     fn a_copys_write_errs_as_write_all_does() {
-        let mut full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
-        assert_eq!(super::write_contents(&mut full, b"bytes").unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+        // macOS has no /dev/full.
+        #[cfg(target_os = "linux")]
+        {
+            let mut full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+            assert_eq!(super::write_contents(&mut full, b"bytes").unwrap_err().raw_os_error(), Some(libc::ENOSPC));
+        }
         let (reader, writer) = rustix::pipe::pipe().unwrap();
         rustix::fs::fcntl_setfl(&writer, rustix::fs::OFlags::NONBLOCK).unwrap();
         let mut pipe = std::fs::File::from(writer);

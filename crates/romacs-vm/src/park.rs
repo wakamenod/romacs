@@ -50,6 +50,22 @@ impl Vm {
         self.run_background_turn(id, "(romacs--timer-run-ripe)")
     }
 
+    /// One round of process output between keys. Run filters and sentinels
+    /// on the turn's engine so their own waits give the host control back.
+    ///
+    /// # Errors
+    /// As `run_turn`'s. A quit that ends the pass is the next key.
+    pub fn run_process_turn(&mut self, id: TurnId) -> Result<Option<Step>> {
+        if !crate::command_loop::process_idle(self) { return Ok(None); }
+        let mut cx = Leaf::new(self);
+        if !cx.process_ticks_pending() {
+            if cx.reaped_status() { return Ok(Some(Step::Done)); }
+            if cx.process_channels_quiet() { return Ok(None); }
+        }
+        self.as_wait(|vm| vm.run_background_turn(id, "(let ((romacs--process-turn t)) (romacs--process-idle))"))
+            .map(|pass| pass.unwrap_or(Some(Step::Done)))
+    }
+
     /// Deliver one queued batch of page events as a turn. A page hook can
     /// itself wait for a browser reply. None when no batch was delivered.
     ///
@@ -192,14 +208,15 @@ impl Vm {
     /// busy state it replaced, and what the run came to.
     fn resume_parked(&mut self, id: TurnId, woke: Woke) -> Result<(BusyState, Result<Value>)> {
         self.begin_turn()?;
-        let buffer = self.owner_turns.waiting.get(&id).ok_or("no turn waits with that id")?.wait_buffer();
+        let buffer = self.owner_turns.waiting.get(&id).ok_or("no turn waits with that id")?.wait_claim();
         match (&woke, buffer) {
             (Woke::Claimed(claimed), Some(buffer)) if *claimed == buffer => {}
-            (Woke::Claimed(_), _) => return Err("the turn waits on no claim of that buffer".into()),
+            (Woke::Claimed(_), _) => return Err("the turn waits on no claim of that resource".into()),
             (Woke::Polled(_), Some(_)) => return Err("the turn waits on a claim, not a poll".into()),
             _ => {}
         }
         let background = self.resumes_in_background(id);
+        if self.parked_prompt() == Some(id) { self.owner_turns.input_owner = None; }
         let mut turn = self.owner_turns.waiting.remove(&id).expect("looked up above");
         let outer = self.mutator.quit.busy_state();
         // Defer one press for the selected buffer. A second press in a
@@ -213,9 +230,10 @@ impl Vm {
         let call_deadline = turn.call_deadline.take();
         self.record_buried(&turn);
         let own = turn.selection;
+        let presses = turn.quit_presses;
         // The one quit signal goes back to the turn, in place before its state is.
         std::mem::swap(&mut turn.mutator.quit, &mut self.mutator.quit);
-        self.put_turn(turn);
+        self.put_turn(id, turn);
         if let Some(deadline) = call_deadline { crate::host::call_deadline::resume(self.mutator.quit.clone(), deadline); }
         // It runs in its own window again, the user's selection kept to give
         // back; that window is the one it may park in (`turn_blocks_at`).
@@ -232,7 +250,9 @@ impl Vm {
         let events = match woke {
             Woke::Polled(events) => events,
             Woke::Quit => {
-                self.set_var(self.known_captured(Known::QuitFlag), Value::TRUE);
+                // Count routed presses on the resumed mutator, including
+                // the third press that breaks inhibit-quit.
+                for _ in 0..presses.max(1) { self.handle_interrupt(); }
                 vec![0; parked.wait.fds.len()]
             }
             Woke::Claimed(_) => Vec::new(),
@@ -268,7 +288,7 @@ impl Vm {
     /// through.
     pub(crate) fn turn_blocks_at(&self) -> Option<&'static str> {
         let level = self.known_slot_peek(Known::RomacsMinibufLevel).map(|slot| self.var(slot));
-        if level.and_then(Value::integer_value).is_some_and(|level| level > 0)
+        if level.and_then(Value::integer_value).is_some_and(|n| n > 1 || (n == 1 && self.parked_prompt().is_none()))
             || self.mutator.turn_window.is_some_and(|began| Some(began) != self.selected_window_id_peek()) {
             return Some("minibuffer");
         }
@@ -295,12 +315,17 @@ impl Vm {
         // shown busy mark to look again: the mark stays on a turn that parks
         // and goes once it ends.
         if let Some(engine) = &self.mutator_rest.parked_engine {
-            let site = engine.wait.site;
-            if let Some(owner) = self.owner_turns.owner.and_then(|owner| self.assign_busy_buffer_id(owner)) {
-                self.mutator.quit.set_waiting_owner(id.0, owner, site);
+            match engine.wait.site {
+                crate::owner_turn::WaitSite::Block(site) => {
+                    if let Some(owner) = self.owner_turns.owner.and_then(|owner| self.assign_busy_buffer_id(owner)) {
+                        self.mutator.quit.set_waiting_owner(id.0, owner, site);
+                    }
+                }
+                crate::owner_turn::WaitSite::Prompt => self.mutator.quit.end_waiting(id.0),
             }
             self.mutator.quit.command_owner(None, 0);
         } else {
+            self.store_stream(crate::command_loop::Store::EndCommand);
             self.mutator.quit.end_waiting(id.0);
         }
         let busy = self.mutator.quit.busy_state();
@@ -316,6 +341,7 @@ impl Vm {
         let current = self.buffer_cell();
         let variables = self.turn_command_variables();
         let bindings = self.park_bindings(0)?;
+        if record.site == crate::owner_turn::WaitSite::Prompt { self.owner_turns.input_owner = Some(id); }
         let mut turn = self.take_turn(bindings, current, variables, Some(&record));
         self.swap_out_selection();
         // The process's signals stay with the state that runs: the one quit
@@ -334,8 +360,8 @@ impl Vm {
         self.claims_park(id, turn.owner());
         self.fresh_turn_context();
         self.owner_turns.waiting.insert(id, turn);
-        Ok(Some(match record.buffer {
-            Some(buffer) => Wait::Buffer(buffer),
+        Ok(Some(match record.claim {
+            Some(buffer) => Wait::Claim(buffer),
             None => Wait::Poll { fds: record.fds, deadline },
         }))
     }

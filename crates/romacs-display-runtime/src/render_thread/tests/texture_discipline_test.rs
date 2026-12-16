@@ -1,17 +1,14 @@
 //! Guards the rule that the render thread allocates no texture of its own.
 //!
-//! Every GPU texture the render thread uses is either leased from the snapshot
-//! pool (`WgpuRenderer::acquire_snapshot`) or allocated through
-//! `FullFrameTexture::allocate`, which cannot be called without naming the
-//! `UnpooledTexture` category the allocation is counted under. Both live in
-//! `romacs-renderer-wgpu`, which owns every GPU resource.
+//! Every window-sized GPU texture the render thread uses is leased from the
+//! snapshot pool (`WgpuRenderer::acquire_snapshot`), which charges the GPU
+//! budget exactly. The pool lives in `romacs-renderer-wgpu`, which owns every
+//! GPU resource.
 //!
-//! The retained-static scene used to be the exception: a bare
-//! `renderer.device().create_texture(...)` here, with its size re-derived
-//! somewhere else once a frame to produce a census figure. That is the shape
-//! of thing this guard exists to stop, and unlike the renderer's own guard
-//! this one needs no allowlist — the runtime has no legitimate reason to
-//! allocate a texture directly, because it does not own GPU resources.
+//! A bare `renderer.device().create_texture(...)` here would be a texture the
+//! budget never hears of. Unlike the renderer's own guard this one needs no
+//! allowlist — the runtime has no legitimate reason to allocate a texture
+//! directly, because it does not own GPU resources.
 
 use std::path::{Path, PathBuf};
 
@@ -73,9 +70,8 @@ fn render_thread_files() -> Vec<String> {
 #[test]
 fn the_render_thread_allocates_every_texture_through_an_accounted_constructor() {
     // If this fails, a texture exists that the GPU budget has never heard of:
-    // the runtime allocated it directly instead of through the pool or through
-    // FullFrameTexture::allocate, so nothing made it name a census category
-    // and the ceiling now covers an unknown fraction of what is resident.
+    // the runtime allocated it directly instead of through the pool, so the
+    // ceiling now covers an unknown fraction of what is resident.
     let root = crate_root();
     let mut raw = Vec::new();
 
@@ -97,9 +93,7 @@ fn the_render_thread_allocates_every_texture_through_an_accounted_constructor() 
     assert!(
         raw.is_empty(),
         "the render thread allocated a texture directly:\n  {}\n\nA texture sized to the frame \
-         window belongs in FullFrameTexture::allocate, which makes you name its UnpooledTexture \
-         category; one the frame merely composes through belongs in the snapshot pool, via \
-         WgpuRenderer::acquire_snapshot.",
+         window belongs in the snapshot pool, via WgpuRenderer::acquire_snapshot.",
         raw.join("\n  ")
     );
 }

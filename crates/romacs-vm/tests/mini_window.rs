@@ -78,6 +78,20 @@ fn an_active_minibuffer_only_grows_until_it_empties() {
 }
 
 #[test]
+fn overlay_tabs_reach_layout_with_the_raw_bytes_before_them() {
+    let mut vm = vm();
+    eval(&mut vm, r#"(let ((old (current-buffer)))
+        (set-buffer (window-buffer (minibuffer-window)))
+        (insert (string-to-multibyte (unibyte-string 255 255 255 255)))
+        (overlay-put (make-overlay (point) (point)) 'after-string "\tX")
+        (set-buffer old))"#);
+    let frame = vm.frame_snapshot(800, 400).unwrap();
+    let text = &frame.windows.last().unwrap().snapshot.text;
+    assert_eq!(text.raw.len(), 4);
+    assert!(text.utf8.ends_with("\tX"));
+}
+
+#[test]
 fn overlay_strings_show_with_their_faces_and_cursor() {
     let mut vm = vm();
     eval(&mut vm, "(setq resize-mini-windows 'grow-only)");

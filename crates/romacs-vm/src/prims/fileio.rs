@@ -244,25 +244,25 @@ fn file_offset(cx: &Leaf<'_>, v: Value) -> std::result::Result<u64, Fault> {
     Err(Fault::Wrong("file-offset", v))
 }
 
-// GNU Finsert_file_contents (fileio.c:4057) up to the coding decision:
-// the read-only and visit checks, the handler dispatch, the open (a
-// visited missing file goes on to notfound with no bytes), the
-// regular-file refusal, the read of BEG..END and the lock
-// checks. Every refusal precedes the first change to the buffer. GNU
-// decides the coding system before reading when the buffer has text and
-// after reading otherwise; insert_coding.rs follows both orders, so this
-// reads first in either case and records where its
-// `set-auto-coding-function' tail sample would start.
+// GNU Finsert_file_contents (fileio.c:4057) up to the coding decision: the
+// indirect-buffer (fileio.c:4143), read-only and visit checks, the handler
+// dispatch, the open (a visited missing file goes on to notfound with no
+// bytes), the regular-file refusal, the read of BEG..END and the lock checks.
+// Every refusal precedes the first change to the buffer. GNU decides the
+// coding system before reading when the buffer has text and after reading
+// otherwise; insert_coding.rs follows both orders, so this reads first in
+// either case and records where its `set-auto-coding-function' tail sample
+// would start.
 // REPLACE of a non-empty accessible region is insert_coding.rs's.
 defsubr! { name = "insert-file-contents", gnu = "fileio.c:4057", effect = Global,
 fn insert_file_contents(cx, filename: Value; optional visit: Value, beg: Value, end: Value,
                         replace: Value) -> Step {
-    // fileio.c:4143: VM2 has no indirect buffers.
+    let buffer = cx.current_buffer()?;
+    if visit != Value::NIL && cx.buffer_base(buffer) != Value::NIL { return Err(Fault::Error("Cannot do file visiting in an indirect buffer".into())); }
     super::buffer_state::barf_if_read_only(cx, Value::NIL)?;
     let shape = cx.buffer_shape()?;
     // fileio.c:4126 empty_undo_list_p.
-    let empty_undo = visit != Value::NIL && var(cx, "buffer-undo-list")? == Value::NIL && shape.empty;
-    let empty_undo = if empty_undo { Value::TRUE } else { Value::NIL };
+    let empty_undo = Value::from_bool(visit != Value::NIL && var(cx, "buffer-undo-list")? == Value::NIL && shape.empty);
     // fileio.c:4153-4155: CHECK_STRING inside Fexpand_file_name.
     if !cx.is_string(filename) { return Err(Fault::Wrong("stringp", filename)); }
     expanding(cx, filename, insert_expanded, vec![visit, beg, end, replace, empty_undo])

@@ -11,4 +11,4 @@ pub mod claims;
 pub mod turn;
 pub mod window_geometry;
 
-pub use turn::{BufferId, Busy, Step, TurnId, Wait, Woke};
+pub use turn::{BufferId, Busy, ClaimKey, Step, TurnId, Wait, Woke};

@@ -69,11 +69,6 @@
   "Primary text of a collapsed 1-line floating pill."
   :group 'romacs-input)
 
-(defun romacs-input--set-face (face spec)
-  "Apply SPEC as FACE's default spec when it changed."
-  (unless (equal spec (get face 'face-defface-spec))
-    (face-spec-set face spec 'face-defface-spec)))
-
 (defun romacs-input--legible-surface (surface)
   "Adjust SURFACE hex so either black or white reaches at least 7.0:1 contrast."
   (let ((s surface)
@@ -88,24 +83,16 @@
 
 (defun romacs-input--apply-card-faces (surface fg badge key hint ph)
   "Apply derived SURFACE and foreground colors to the `romacs-input-*' faces."
-  (romacs-input--set-face
-   'romacs-input-surface
-   `((t :background ,surface ,@(and fg (list :foreground fg)))))
-  (romacs-input--set-face
-   'romacs-input-header
-   `((t :inherit romacs-input-surface :weight bold ,@(and fg (list :foreground fg)))))
-  (romacs-input--set-face
-   'romacs-input-badge
-   `((t :inherit romacs-input-surface :weight bold ,@(and badge (list :foreground badge)))))
-  (romacs-input--set-face
-   'romacs-input-key
-   `((t :inherit romacs-input-surface :weight semibold ,@(and key (list :foreground key)))))
-  (romacs-input--set-face
-   'romacs-input-hint
-   `((t :inherit romacs-input-surface ,@(and hint (list :foreground hint)))))
-  (romacs-input--set-face
-   'romacs-input-placeholder
-   `((t :inherit (italic romacs-input-surface) ,@(and ph (list :foreground ph))))))
+  (romacs-faces-derive 'romacs-input-surface (list :background surface :foreground fg))
+  (romacs-faces-derive 'romacs-input-header
+                       (list :inherit 'romacs-input-surface :weight 'bold :foreground fg))
+  (romacs-faces-derive 'romacs-input-badge
+                       (list :inherit 'romacs-input-surface :weight 'bold :foreground badge))
+  (romacs-faces-derive 'romacs-input-key
+                       (list :inherit 'romacs-input-surface :weight 'semibold :foreground key))
+  (romacs-faces-derive 'romacs-input-hint (list :inherit 'romacs-input-surface :foreground hint))
+  (romacs-faces-derive 'romacs-input-placeholder
+                       (list :inherit '(italic romacs-input-surface) :foreground ph)))
 
 (defun romacs-input--derive-faces (&rest _)
   "Derive lifted `romacs-input-surface' and contrast-floored card faces."

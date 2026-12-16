@@ -111,18 +111,15 @@ fn an_override_hides_the_bundled_grammar() {
 }
 
 /// A library in the user's grammar directory is tried before the bundled
-/// grammar: here this process's own C library under json's name, which
+/// grammar: here a library under json's name (`library_without_json`), which
 /// opens but has no `tree_sitter_json', so loading json reports GNU's
 /// symbol-error instead of finding the bundled json. In a batch session of
 /// the executable, whose grammar cache is its own.
 #[test]
 fn a_library_in_the_users_grammar_directory_comes_first() {
-    let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
-    let libc = maps.lines().filter_map(|line| line.split_whitespace().nth(5))
-        .find(|path| path.ends_with("/libc.so.6")).expect("this process maps libc.so.6");
     let user = scratch("shadow");
     std::fs::create_dir_all(user.join("tree-sitter")).unwrap();
-    std::os::unix::fs::symlink(libc, user.join("tree-sitter/libtree-sitter-json.so")).unwrap();
+    std::os::unix::fs::symlink(library_without_json(&user), user.join("tree-sitter/libtree-sitter-json.so")).unwrap();
     let form = format!("(progn (setq user-emacs-directory {:?})
         (princ (list (car (cdr (treesit-language-available-p 'json t))) (treesit-language-available-p 'python))))",
         format!("{}/", user.display()));
@@ -130,6 +127,26 @@ fn a_library_in_the_users_grammar_directory_comes_first() {
         .args(["-Q", "--batch", "--eval", &form]).env("HOME", &user).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "(symbol-error t)");
+}
+
+/// A library that opens but has no `tree_sitter_json`: this process's own
+/// C library, from its maps.
+#[cfg(target_os = "linux")]
+fn library_without_json(_: &Path) -> PathBuf {
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+    maps.lines().filter_map(|line| line.split_whitespace().nth(5))
+        .find(|path| path.ends_with("/libc.so.6")).expect("this process maps libc.so.6").into()
+}
+
+/// A library that opens but has no `tree_sitter_json`: an empty one, linked
+/// in DIR by the C compiler Rust links with, as macOS keeps its C library
+/// only in the shared cache, which no symlink reaches.
+#[cfg(target_os = "macos")]
+fn library_without_json(dir: &Path) -> PathBuf {
+    let library = dir.join("libempty.dylib");
+    let linked = std::process::Command::new("cc").args(["-dynamiclib", "-x", "c", "/dev/null", "-o"]).arg(&library).status().unwrap();
+    assert!(linked.success(), "cc -dynamiclib");
+    library
 }
 
 /// Each bundled grammar matches its `treesit-language-source-alist' recipe.

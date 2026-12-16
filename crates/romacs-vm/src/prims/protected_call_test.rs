@@ -22,8 +22,8 @@ fn call_next(cx: &mut Leaf<'_>, conditions: Value, tail: Value, results: Value) 
     let protect = if conditions == Value::TRUE { &EVERYTHING } else { &ERRORS };
     Ok(Step::Protected { f, args: Vec::new(), protect, saved })
 }
-const EVERYTHING: Protect = Protect { guard: guard(Catches::Everything), then: returned, caught, thrown: returned, unwound: None, free_level: false };
-const ERRORS: Protect = Protect { guard: guard(Catches::Errors), then: returned, caught, thrown: returned, unwound: None, free_level: false };
+const EVERYTHING: Protect = Protect { guard: guard(Catches::Everything), then: returned, caught, thrown: returned, unwound: None, frame: crate::step_call::CallFrame::Ordinary };
+const ERRORS: Protect = Protect { guard: guard(Catches::Errors), then: returned, caught, thrown: returned, unwound: None, frame: crate::step_call::CallFrame::Ordinary };
 const fn guard(catches: Catches) -> Guard {
     Guard { catches, tag: None, bind: None }
 }

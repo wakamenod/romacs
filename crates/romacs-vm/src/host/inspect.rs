@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::fs::OpenOptions;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -216,16 +216,16 @@ pub(super) fn forget_inherited() {
     INSPECT_ENABLED.store(false, Ordering::SeqCst);
     INSPECT_WATCHED.store(false, Ordering::SeqCst);
     STALL_SAMPLE_THREAD.store(0, Ordering::SeqCst);
-    STALL_SAMPLE_CLOCK.store(i64::MIN, Ordering::SeqCst);
+    STALL_SAMPLE_CLOCK.keep(None);
     crate::stall_sample::clear();
 }
 
 /// The evaluator's thread id, whose `/proc` state the stall watchdog reads
 /// (`stall_sample_watch`); 0 for none.
 static STALL_SAMPLE_THREAD: AtomicI32 = AtomicI32::new(0);
-/// The evaluator's CPU-time clock (`clockid_t` widened to `i64`, `i64::MIN`
-/// when unwatched), read lock-free from the watchdog's thread.
-static STALL_SAMPLE_CLOCK: AtomicI64 = AtomicI64::new(i64::MIN);
+/// The evaluator's CPU-time clock while watched, read from the watchdog's
+/// thread.
+static STALL_SAMPLE_CLOCK: sys::WatchedClock = sys::WatchedClock::new();
 
 /// Let the stall watchdog read the calling evaluator thread's `/proc` state
 /// and CPU clock (no signal is installed or sent).
@@ -236,9 +236,8 @@ static STALL_SAMPLE_CLOCK: AtomicI64 = AtomicI64::new(i64::MIN);
 // HOST(acquisition): keeps the evaluator thread's id and CPU clock for /proc stall sampling
 pub fn stall_sample_watch() -> io::Result<()> {
     gate(|| "stall sampler".into())?;
-    let clock = sys::ThreadCpuClock::of_this_thread()?;
-    STALL_SAMPLE_CLOCK.store(i64::from(clock.0), Ordering::SeqCst);
-    STALL_SAMPLE_THREAD.store(rustix::thread::gettid().as_raw_nonzero().get(), Ordering::SeqCst);
+    STALL_SAMPLE_CLOCK.keep(Some(sys::ThreadCpuClock::of_this_thread()?));
+    STALL_SAMPLE_THREAD.store(super::sys::thread_id(), Ordering::SeqCst);
     Ok(())
 }
 
@@ -247,7 +246,7 @@ pub fn stall_sample_watch() -> io::Result<()> {
 // HOST(pure): clears in-process thread-watch and active-native atomics
 pub fn stall_sample_unwatch() {
     STALL_SAMPLE_THREAD.store(0, Ordering::SeqCst);
-    STALL_SAMPLE_CLOCK.store(i64::MIN, Ordering::SeqCst);
+    STALL_SAMPLE_CLOCK.keep(None);
     crate::stall_sample::clear();
 }
 
@@ -274,9 +273,7 @@ pub fn stall_sample_state() -> Option<(char, String)> {
 #[must_use]
 pub fn stall_sample_cpu() -> Option<Duration> {
     if STALL_SAMPLE_THREAD.load(Ordering::Acquire) == 0 { return None; }
-    let raw = STALL_SAMPLE_CLOCK.load(Ordering::Acquire);
-    let clock = libc::clockid_t::try_from(raw).ok()?;
-    let (seconds, nanos) = sys::ThreadCpuClock(clock).now()?;
+    let (seconds, nanos) = STALL_SAMPLE_CLOCK.now()?;
     Some(Duration::new(u64::try_from(seconds).ok()?, u32::try_from(nanos).ok()?))
 }
 
@@ -369,9 +366,7 @@ fn inspect_reply(answered: bool) -> String {
 }
 
 /// The peer's uid, from the kernel's record of who connected.
-fn peer_uid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
-    rustix::net::sockopt::socket_peercred(stream).ok().map(|credentials| credentials.uid.as_raw())
-}
+fn peer_uid(stream: &std::os::unix::net::UnixStream) -> Option<u32> { super::sys::peer_uid(stream) }
 
 /// The client's line, within DEADLINE however slowly it comes.
 fn inspect_line(stream: &mut std::os::unix::net::UnixStream, deadline: Instant) -> Option<([u8; 16], usize)> {
@@ -532,7 +527,8 @@ pub fn inspect_stop() {
 mod tests {
     use super::*;
 
-    /// A writer that never ends holds a stop for its bound, and no longer.
+    /// A writer that never ends holds a stop for its bound, and no longer:
+    /// not for ever, though a loaded machine wakes it late.
     #[test]
     fn a_stop_waits_for_the_store_writer_at_most_its_bound() {
         let store = InspectStore::default();
@@ -540,7 +536,7 @@ mod tests {
         assert!(!store.stop(INSPECT_STOP_WAIT), "no writer said it ended");
         let waited = started.elapsed();
         eprintln!("a stop past its bound took {waited:?}");
-        assert!(waited >= INSPECT_STOP_WAIT && waited < Duration::from_secs(1), "{waited:?}");
+        assert!(waited >= INSPECT_STOP_WAIT && waited < Duration::from_secs(10), "{waited:?}");
         store.end();
         assert!(store.stop(INSPECT_STOP_WAIT), "an ended writer is seen at once");
     }

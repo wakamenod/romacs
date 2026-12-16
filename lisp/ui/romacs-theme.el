@@ -318,10 +318,6 @@ derived by `romacs-theme-rules'."
 
 ;;;; Faces
 
-(defun romacs-theme--face (face &rest attributes)
-  "FACE's row: ATTRIBUTES under every display."
-  (list face (list (cons t attributes))))
-
 (defconst romacs-theme-face-table
   '(;; Core.
     (default :foreground (text fg) :background bg)

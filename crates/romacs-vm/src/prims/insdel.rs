@@ -42,7 +42,6 @@ fn list(cx: &mut Leaf<'_>, values: &[Value]) -> Value {
 pub(crate) fn found_overlays(cx: &Leaf<'_>, before: Value) -> Value {
     cx.pair(before).map_or(Value::NIL, |(_, overlays)| overlays)
 }
-fn flag(b: bool) -> Value { if b { Value::TRUE } else { Value::NIL } }
 pub(super) fn fixnum(n: i64) -> Value { Value::integer(n).expect("buffer position") }
 
 fn insert_family(cx: &mut Leaf<'_>, kind: i64, args: &[Value]) -> Next {
@@ -153,7 +152,7 @@ fn insert_printed(cx, text: Value) -> Step {
 /// entry, the deletion, the after entry. EXTRACT returns the text.
 fn delete_steps(cx: &mut Leaf<'_>, extract: bool, from: i64, to: i64) -> Next {
     let prepared = cx.prepare_change(from, to)?;
-    let caller = [flag(extract), fixnum(to - from)];
+    let caller = [Value::from_bool(extract), fixnum(to - from)];
     match change::before(cx, from, to, Some(from), prepared, Resume::DeleteEdit, &caller)? {
         Entered::Called(step) => Ok(step),
         Entered::Done(preserve, overlays) => delete_one(cx, &caller, preserve, overlays),
@@ -464,8 +463,8 @@ fn prepare_change(cx, beg: Value, end: Value) -> Step {
     if half_missing(cx)? { return install_half(cx, prepare_installed, vec![beg, end]); }
     let buffer = cx.current_buffer()?;
     let hooks = list(cx, &prepared.modification_hooks);
-    let args = cx.step_vec(&[buffer, beg, end, hooks, flag(prepared.undoable), Value::NIL]);
-    let saved = cx.step_vec(&[flag(prepared.inhibited)]);
+    let args = cx.step_vec(&[buffer, beg, end, hooks, Value::from_bool(prepared.undoable), Value::NIL]);
+    let saved = cx.step_vec(&[Value::from_bool(prepared.inhibited)]);
     Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: change_prepared, saved })
 }}
 
@@ -496,11 +495,11 @@ fn replace_range(cx, from: Value, to: Value, source: Value, adjust: Value) -> St
         return install_half(cx, replace_installed, vec![from, to, source, adjust]);
     }
     let mut saved = vec![Value::NIL; REPLACE_WIDTH];
-    saved.copy_from_slice(&[from, fixnum(end - start), source, adjust, flag(prepared.inhibited), prepared.behind, prepared.in_front]);
+    saved.copy_from_slice(&[from, fixnum(end - start), source, adjust, Value::from_bool(prepared.inhibited), prepared.behind, prepared.in_front]);
     if !prepared.before { return replace_edit(cx, start, &saved, Value::NIL); }
     let buffer = cx.current_buffer()?;
     let hooks = list(cx, &prepared.modification_hooks);
-    let args = cx.step_vec(&[buffer, from, to, hooks, flag(prepared.undoable), from]);
+    let args = cx.step_vec(&[buffer, from, to, hooks, Value::from_bool(prepared.undoable), from]);
     Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: replace_prepared, saved })
 }}
 

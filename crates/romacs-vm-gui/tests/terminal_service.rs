@@ -82,6 +82,23 @@ impl View {
     }
 }
 
+/// TEXT with each run of spaces made one: BSD's od pads its columns wider
+/// than GNU's.
+fn single_spaced(text: &str) -> String {
+    text.split(' ').filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// Whether the shell's directory CWD is DIR.
+#[cfg(target_os = "linux")]
+fn same_directory(cwd: Option<&str>, dir: &str) -> bool { cwd == Some(dir) }
+
+/// Whether the shell's directory CWD is DIR, as the kernel names it:
+/// macOS's /tmp is a link to /private/tmp.
+#[cfg(target_os = "macos")]
+fn same_directory(cwd: Option<&str>, dir: &str) -> bool {
+    cwd.and_then(|cwd| std::fs::canonicalize(cwd).ok()).is_some_and(|cwd| std::fs::canonicalize(dir).is_ok_and(|dir| dir == cwd))
+}
+
 fn wait(service: &mut Service, id: u64, view: &mut View, predicate: impl Fn(&View) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -266,14 +283,14 @@ fn protocol_reports_cursor_shape_title_cwd_bell_and_osc52() {
             if batch.title.is_some() {
                 saw_title = batch.title.clone();
             }
-            if batch.cwd.as_deref() == Some("/tmp") {
+            if same_directory(batch.cwd.as_deref(), "/tmp") {
                 saw_cwd = batch.cwd.clone();
             }
         }
         if view.text.contains("V3_DONE")
             && view.state.cursor_shape == TerminalCursorShape::Beam
             && saw_title.as_deref() == Some("romacs-v3")
-            && saw_cwd.as_deref() == Some("/tmp")
+            && same_directory(saw_cwd.as_deref(), "/tmp")
             && saw_clip.as_deref() == Some("hello")
             && saw_bell >= 1
         {
@@ -301,7 +318,7 @@ fn real_raw_input_and_bounded_close() {
     wait(&mut service, id, &mut view, |v| v.text.contains("RAW_READY\n"));
     service.send(id, &[0, 3, 255]).unwrap();
     wait(&mut service, id, &mut view, |v| !v.state.running);
-    assert!(view.text.contains("00 03 ff"), "{}", view.text);
+    assert!(single_spaced(&view.text).contains("00 03 ff"), "{}", view.text);
     service.close(id).unwrap();
 
     let id = service.create("/bin/sh", "/", 32, 5).unwrap();
@@ -318,13 +335,12 @@ fn real_raw_input_and_bounded_close() {
     let start = Instant::now();
     service.close(id).unwrap();
     assert!(start.elapsed() < Duration::from_millis(500));
-    #[cfg(target_os = "linux")]
-    {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while std::path::Path::new(&format!("/proc/{pid}")).exists() {
-            assert!(Instant::now() < deadline, "closed shell {pid} was not reaped");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+    // A null signal reaches a process until it is reaped, a zombie too.
+    let shell = rustix::process::Pid::from_raw(pid.try_into().unwrap()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while rustix::process::test_kill_process(shell).is_ok() {
+        assert!(Instant::now() < deadline, "closed shell {pid} was not reaped");
+        std::thread::sleep(Duration::from_millis(10));
     }
     assert!(service.close(id).is_err());
 }
@@ -347,9 +363,9 @@ fn real_queries_reply_without_term_callback_deadlock() {
     let mut view = View::new();
     service.send(id, b"stty raw -echo; printf 'QUERY_READY\\r\\n'; printf '\\033[18t'; dd bs=1 count=9 2>/dev/null | od -An -tx1; printf '\\033]4;1;rgb:12/34/56\\007\\033]4;1;?\\007'; dd bs=1 count=25 2>/dev/null | od -An -tx1; stty sane; exit\n").unwrap();
     wait(&mut service, id, &mut view, |v| !v.state.running);
-    assert!(view.text.contains("1b 5b 38 3b 38 3b 34 30 74"), "{}", view.text);
-    assert!(view.text.contains("1b 5d 34 3b 31 3b 72 67 62 3a 31 32 31 32 2f 33"), "{}", view.text);
-    assert!(view.text.contains("34 33 34 2f 35 36 35 36 07"), "{}", view.text);
+    assert!(single_spaced(&view.text).contains("1b 5b 38 3b 38 3b 34 30 74"), "{}", view.text);
+    assert!(single_spaced(&view.text).contains("1b 5d 34 3b 31 3b 72 67 62 3a 31 32 31 32 2f 33"), "{}", view.text);
+    assert!(single_spaced(&view.text).contains("34 33 34 2f 35 36 35 36 07"), "{}", view.text);
     service.close(id).unwrap();
 }
 
@@ -478,10 +494,8 @@ fn a_helper_runs_its_shell_on_the_pty_its_spawner_made() {
     let mut view = View::new();
     service.send(id, b"tty; echo TTY-DONE\n").unwrap();
     wait(&mut service, id, &mut view, |v| v.text.lines().any(|l| l == "TTY-DONE"));
-    let mut number: libc::c_uint = 0;
-    // SAFETY: TIOCGPTN writes the pty number into the int it is given.
-    assert_eq!(unsafe { libc::ioctl(std::os::fd::AsRawFd::as_raw_fd(&kept), libc::TIOCGPTN, &raw mut number) }, 0);
-    assert!(view.text.lines().any(|l| l == format!("/dev/pts/{number}")), "shell on wrong pty:\n{}", view.text);
+    let name = rustix::pty::ptsname(&kept, Vec::new()).unwrap();
+    assert!(view.text.lines().any(|l| l.as_bytes() == name.to_bytes()), "shell on wrong pty:\n{}", view.text);
     service.close(id).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     while !spawn::wait(&child.pidfd).is_some_and(spawn::Status::ended) {
@@ -688,6 +702,7 @@ fn direct_helper_pty_writer_drops_stale_input_gen_bypassing_service() {
 
     let (mut talk, helper_end) = UnixStream::pair().unwrap();
     channel::send_all(&our_ctrl, b"c", &[helper_end.as_fd()]).unwrap();
+    #[cfg(target_os = "linux")]
     drop(helper_end);
 
     let send_rec = |stream: &mut UnixStream, kind: u16, payload: &[u8]| {
@@ -716,6 +731,10 @@ fn direct_helper_pty_writer_drops_stale_input_gen_bypassing_service() {
     };
     let hello = read_next(&talk, &mut decoder);
     assert!(Hello::read(&hello).is_ok());
+    // Kept until the helper answers, as the service keeps it: macOS can
+    // flush a socket closed in flight.
+    #[cfg(target_os = "macos")]
+    drop(helper_end);
 
     // OPEN 80x24.
     let mut open = Vec::new();

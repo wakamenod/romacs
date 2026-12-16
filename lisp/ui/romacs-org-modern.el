@@ -134,9 +134,9 @@ height like `#+author:' and `#+date:'.")
 A relative remap cannot drop the theme's height, so the face copies the rest."
   (when (facep 'org-document-title)
     (let ((weight (face-attribute 'org-document-title :weight nil t)))
-      (romacs-ui-faces--set 'romacs-org-modern-title
-                            (list :foreground (face-foreground 'org-document-title nil t)
-                                  :weight (if (eq weight 'unspecified) 'bold weight))))))
+      (romacs-faces-derive 'romacs-org-modern-title
+                          (list :foreground (face-foreground 'org-document-title nil t)
+                                :weight (if (eq weight 'unspecified) 'bold weight))))))
 
 (add-hook 'romacs-chrome-faces-functions #'romacs-org-modern--title-face)
 

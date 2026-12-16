@@ -30,6 +30,18 @@ fn dir(test: &str) -> PathBuf {
     d
 }
 
+/// A FIFO at PATH, mode 600.
+#[cfg(target_os = "linux")]
+fn make_fifo(path: &std::path::Path) {
+    rustix::fs::mknodat(rustix::fs::CWD, path, rustix::fs::FileType::Fifo, rustix::fs::Mode::from_raw_mode(0o600), 0).expect("mkfifo");
+}
+
+/// A FIFO at PATH, mode 600, by mkfifo(1): macOS's rustix has no mknodat.
+#[cfg(target_os = "macos")]
+fn make_fifo(path: &std::path::Path) {
+    assert!(std::process::Command::new("mkfifo").args(["-m", "600"]).arg(path).status().expect("mkfifo").success());
+}
+
 fn lisp(path: &std::path::Path) -> String {
     serde_json::to_string(path.to_str().unwrap()).unwrap()
 }
@@ -39,8 +51,10 @@ fn lisp(path: &std::path::Path) -> String {
 /// decoding is proven in the loadup regime (real_ert_load.rs).
 const ORG: &str = "* Heading\nA body\n";
 
+/// A reviewed child must end, not end fast: its own bounds are a second
+/// or so, and a loaded machine starts and boots a child slowly.
 fn reviewed_child_output(child: std::process::Child, marker: &str) -> std::process::Output {
-    child_output_with_timeout(child, marker, std::time::Duration::from_secs(5))
+    child_output_with_timeout(child, marker, std::time::Duration::from_secs(30))
 }
 
 fn child_output_with_timeout(mut child: std::process::Child, marker: &str, timeout: std::time::Duration) -> std::process::Output {
@@ -63,6 +77,8 @@ fn child_output_with_timeout(mut child: std::process::Child, marker: &str, timeo
     output
 }
 
+// Linux's: the fault comes from a shim LD_PRELOAD puts before the C library; macOS has no such preload.
+#[cfg(target_os = "linux")]
 #[test]
 fn reviewed_must_report_target_close_failure_before_visit_success() {
     if std::env::var_os("ROMACS_FILEIO_CLOSE_CHILD").is_none() {
@@ -107,7 +123,7 @@ fn reviewed_must_bound_stalled_fifo_write_in_completed_subprocess() {
     use std::os::unix::fs::OpenOptionsExt as _;
     let d = dir("reviewed-stalled-fifo");
     let fifo = d.join("pipe");
-    rustix::fs::mknodat(rustix::fs::CWD, &fifo, rustix::fs::FileType::Fifo, rustix::fs::Mode::from_raw_mode(0o600), 0).unwrap();
+    make_fifo(&fifo);
     let _reader = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&fifo).unwrap();
     let mut vm = Vm::new();
     assert_eq!(eval(&mut vm, "(length (make-string 1048576 120))"), "1048576", "REVIEWED_FIFO_PAYLOAD_SUPPORTED");
@@ -252,6 +268,8 @@ fn write_region_returns_nil_for_all_visit_modes() {
     }
 }
 
+// Linux's: the fault comes from a shim LD_PRELOAD puts before the C library; macOS has no such preload.
+#[cfg(target_os = "linux")]
 #[test]
 fn write_region_fsync_default_and_explicit_nil_use_real_syscall() {
     if std::env::var_os("ROMACS_FILEIO_FSYNC_CHILD").is_none() {
@@ -281,6 +299,8 @@ fn write_region_fsync_default_and_explicit_nil_use_real_syscall() {
 fn write_region_devices_report_actual_write_results() {
     let mut vm = Vm::new();
     assert_eq!(eval(&mut vm, "(write-region \"x\" nil \"/dev/null\")"), "nil", "FILEIO8 null device");
+    // macOS has no /dev/full.
+    #[cfg(target_os = "linux")]
     assert_eq!(eval(&mut vm, "(condition-case e (write-region \"x\" nil \"/dev/full\") (error (list (car e) (nth 1 e) (nth 2 e))))"), "(file-error \"Write error\" \"No space left on device\")", "FILEIO8 full device");
 }
 
@@ -420,6 +440,11 @@ fn file_errors_carry_gnu_conditions_and_data() {
         (format!("(condition-case e (insert-file-contents {e} nil -1) (error e))"), "(wrong-type-argument file-offset -1)"),
         (format!("(with-temp-buffer (condition-case e (insert-file-contents {e} t 1) (error e)))"), "(error \"Attempt to visit less than an entire file\")"),
         (format!("(with-temp-buffer (insert \"q\") (condition-case e (insert-file-contents {e} t) (error e)))"), "(error \"Cannot do file visiting in a non-empty buffer\")"),
+        // fileio.c:4143: refused in an indirect buffer, ahead of read-only.
+        (format!("(with-current-buffer (make-indirect-buffer (get-buffer-create \"fio-base\") \"fio-ind\") (condition-case e (insert-file-contents {e} t) (error e)))"),
+         "(error \"Cannot do file visiting in an indirect buffer\")"),
+        (format!("(with-current-buffer (make-indirect-buffer (get-buffer-create \"fio-base2\") \"fio-ind2\") (setq buffer-read-only t) (condition-case e (insert-file-contents {e} t) (error e)))"),
+         "(error \"Cannot do file visiting in an indirect buffer\")"),
         (format!("(condition-case e (write-region \"x\" nil {e} nil nil 'foo) (error e))"), "(wrong-type-argument stringp foo)"),
     ] {
         assert_eq!(eval(&mut vm, &source), gnu, "{source}");
@@ -525,7 +550,7 @@ fn fifo_writes_deliver_to_readers_and_fail_closed_without_one() {
     use std::os::unix::fs::OpenOptionsExt as _;
     let d = dir("fifo");
     let fifo = d.join("pipe");
-    rustix::fs::mknodat(rustix::fs::CWD, &fifo, rustix::fs::FileType::Fifo, rustix::fs::Mode::from_raw_mode(0o600), 0).expect("mkfifo");
+    make_fifo(&fifo);
     // A reader, so a write would be delivered if it were attempted.
     let mut reader = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&fifo).unwrap();
     let f = lisp(&fifo);
@@ -547,7 +572,9 @@ fn fifo_writes_deliver_to_readers_and_fail_closed_without_one() {
     drop(reader);
     let mut vm = Vm::new();
     let no_reader = format!("(condition-case e (write-region \"x\" nil {}) (error (list (car e) (nth 1 e) (nth 2 e))))", lisp(&fifo));
-    assert_eq!(eval(&mut vm, &no_reader), "(file-error \"Opening output file\" \"No such device or address\")", "FILEIO8 no-reader fail-closed");
+    // ENXIO, in each C library's words.
+    let enxio = if cfg!(target_os = "macos") { "Device not configured" } else { "No such device or address" };
+    assert_eq!(eval(&mut vm, &no_reader), format!("(file-error \"Opening output file\" \"{enxio}\")"), "FILEIO8 no-reader fail-closed");
     assert_eq!(read, "((error \"VM2 insert-file-contents of a non-regular file is unsupported\") \"keep\")");
 }
 #[test]

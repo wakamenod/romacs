@@ -71,7 +71,7 @@ impl Vm {
             SelectedFrame => Ok(identity),
             // window.c Fwindow_vscroll: pixels, else canonical lines, a float when not whole.
             WindowVscroll => {
-                let window = self.decode_window(if n > 0 { self.mutator.stack[start] } else { Value::NIL }, true, false)?;
+                let window = self.decode_window(if n > 0 { self.mutator.stack[start] } else { Value::NIL }, crate::window::WindowReq::Live)?;
                 let pixels = n > 1 && self.mutator.stack[start + 1] != Value::NIL;
                 self.window_vscroll(window, pixels)
             }
@@ -108,7 +108,7 @@ impl Vm {
         let pixels = n > 2 && self.mutator.stack[start + 2] != Value::NIL;
         let line = f64::from(self.window_state.line.max(1));
         let next = (if pixels { amount } else { line * amount }).trunc().clamp(0.0, f64::from(u32::MAX)) as u32;
-        let window = self.decode_window(self.mutator.stack[start], true, false)?;
+        let window = self.decode_window(self.mutator.stack[start], crate::window::WindowReq::Live)?;
         let building_band = self.display_state.building_band;
         let (deferred, changed) = {
             let w = self.window_mut(window)?;

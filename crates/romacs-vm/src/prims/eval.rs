@@ -49,7 +49,7 @@ fn evaluate(cx: &mut Leaf<'_>, form: Value, lexical: Value, dispatch: Option<Val
 }
 
 /// The request's call: its entry released on every exit, an escape going on.
-const REQUEST: Protect = Protect { guard: Guard::NONE, then: returned, caught: returned, thrown: returned, unwound: Some(unwound), free_level: true };
+const REQUEST: Protect = Protect { guard: Guard::NONE, then: returned, caught: returned, thrown: returned, unwound: Some(unwound), frame: crate::step_call::CallFrame::Eval };
 
 fn release(cx: &mut Leaf<'_>, saved: &[Value]) -> Option<usize> {
     let entry = saved[0].integer_value().and_then(|entry| usize::try_from(entry).ok()).expect("a request entry");

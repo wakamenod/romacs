@@ -1,6 +1,16 @@
-//! A read shows the selected prompt and any new top-level peer windows.
+//! A read shows the selected prompt and any stale top-level peer windows.
 use super::{hand_typing, with_waiting};
 use crate::{Result, Vm};
+
+/// The last accepted scene for an unselected native frame.
+pub enum PeerScene {
+    /// The host has no visible display.
+    Hidden,
+    /// The frame needs its first scene or a resource was invalidated.
+    Missing,
+    /// Compare the last snapshot and its invalidation stamps with live state.
+    Shown(std::rc::Rc<romacs_layout_input::FrameSnapshot>, crate::DisplayAcceptance),
+}
 
 /// One redisplay request: the frozen frame, the selected window's id, and
 /// how long freezing the frame took (for latency traces).
@@ -49,21 +59,23 @@ pub(super) fn paint(vm: &mut Vm, started: std::time::Instant, frame: Result<roma
 }
 
 impl Vm {
-    /// Freeze unpainted peers before the selected frame, leaving the
+    /// Freeze new or stale peers before the selected frame, leaving the
     /// selected frame's metrics and input wishes in effect for the read.
-    pub(crate) fn show_new_peers(&mut self) -> Result<()> {
+    pub(crate) fn show_peers(&mut self) -> Result<()> {
         if self.initial_root_only() { return Ok(()); }
         for root in self.native_roots() {
             let id = root.id;
-            if !root.visible || id == self.selected_root_id() || !with_waiting(self, |w| w.host.needs_peer(id)) { continue; }
-            if self.root_size(id).is_none() { continue; }
+            if !root.visible || id == self.selected_root_id() { continue; }
+            let scene = with_waiting(self, |w| w.host.peer_scene(id));
+            if !self.peer_stale(scene).unwrap_or(true) || self.root_size(id).is_none() { continue; }
             // REENTRY(frame_title_for, clean): only native ids and dimensions are live
             let title = self.frame_title_for(id).ok().flatten();
             let Some((width, height)) = self.root_size(id) else { continue };
             // REENTRY(frame_snapshot_of, clean): the title and geometry are native data
             let frame = self.frame_snapshot_of(id, width, height);
             if self.root_size(id).is_none() { continue; }
-            let ends = with_waiting(self, |w| w.host.redisplay_peer(frame?, title))?;
+            let accepted = self.display_acceptance()?;
+            let ends = with_waiting(self, |w| w.host.redisplay_peer(frame?, title, accepted))?;
             self.display_apply_layout(&ends)?;
         }
         Ok(())

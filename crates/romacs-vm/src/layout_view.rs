@@ -139,7 +139,7 @@ impl<'a> ViewFaces<'a> {
     }
 
     /// The overlays over RANGE that apply to the window, with their faces,
-    /// as `Vm::face_overlays` finds them: read from their own properties,
+    /// as a full build's `ElementFaces::new` finds them: read from their own properties,
     /// since a plain view's overlays have no `category' and no
     /// `char-property-alias-alist' renames one (`Vm::is_plain_for_query`).
     fn overlays_in(&self, range: Range<usize>) -> Vec<crate::display::FaceOverlay> {

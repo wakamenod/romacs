@@ -95,14 +95,14 @@
 
 (defun romacs-agent-mail--apply-headers (arguments)
   "Apply explicit header overrides from ARGUMENTS in the current compose buffer."
-  (when-let* ((from (romacs-agent-mail--arg arguments "from")))
+  (when-let* ((from (romacs-mcp-arg arguments "from")))
     (save-excursion (message-replace-header "From" (romacs-agent-mail--resolve-from from))))
   (romacs-agent-mail--replace-or-remove-header arguments "to" "To")
   (romacs-agent-mail--replace-or-remove-header arguments "cc" "Cc")
   (romacs-agent-mail--replace-or-remove-header arguments "bcc" "Bcc")
-  (when-let* ((subject (romacs-agent-mail--arg arguments "subject")))
+  (when-let* ((subject (romacs-mcp-arg arguments "subject")))
     (save-excursion (message-replace-header "Subject" subject)))
-  (when-let* ((extra (romacs-agent-mail--arg arguments "headers")))
+  (when-let* ((extra (romacs-mcp-arg arguments "headers")))
     (unless (hash-table-p extra)
       (user-error "headers must be a JSON object of header name to string value"))
     (maphash (lambda (k v)
@@ -159,8 +159,8 @@
   "Build a fresh compose buffer from ARGUMENTS without changing windows."
   (require 'romacs-mail-send)
   (let* ((to (romacs-agent-mail--join-addrs arguments "to"))
-         (subject (or (romacs-agent-mail--arg arguments "subject") ""))
-         (from (romacs-agent-mail--resolve-from (romacs-agent-mail--arg arguments "from")))
+         (subject (or (romacs-mcp-arg arguments "subject") ""))
+         (from (romacs-agent-mail--resolve-from (romacs-mcp-arg arguments "from")))
          (other (delq nil
                       (list (and from (cons "From" from))
                             (when-let* ((cc (romacs-agent-mail--join-addrs arguments "cc")))
@@ -199,7 +199,7 @@
         (_ (user-error "Unknown compose mode %S; expected compose, reply, reply_all, or forward" mode))))
     (with-current-buffer buf
       (romacs-agent-mail--apply-headers arguments)
-      (romacs-agent-mail--insert-body mode (romacs-agent-mail--arg arguments "body") quote)
+      (romacs-agent-mail--insert-body mode (romacs-mcp-arg arguments "body") quote)
       (romacs-agent-mail--attach-files attachments)
       (romacs-agent-mail--apply-crypto arguments))
     buf))
@@ -386,7 +386,7 @@ Preserves existing attachments unless `attachments' is explicitly passed."
          (attachments (and has-atts
                            (romacs-agent-mail--validate-attachments
                             (romacs-agent-mail--string-list arguments "attachments"))))
-         (body (romacs-agent-mail--arg arguments "body")))
+         (body (romacs-mcp-arg arguments "body")))
     (with-current-buffer buf
       (romacs-agent-mail--apply-headers arguments)
       (let ((kept-parts (romacs-agent-mail--extract-mml-parts))

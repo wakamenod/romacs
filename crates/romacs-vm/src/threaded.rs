@@ -985,7 +985,8 @@ pub(crate) struct Frame {
 /// `NO_MARK` at or above `DERIVED` as signed `i32`, so `ret` tests for any
 /// `leave_return` work (`< DERIVED` native mark or `EXIT_FLAG` bit 31) in
 /// one signed compare.
-const NO_MARK: usize = (EXIT_FLAG - 1) as usize;
+const UNLISTED: u32 = EXIT_FLAG - 1;
+const NO_MARK: usize = UNLISTED as usize;
 const DERIVED: u32 = 1 << 30;
 const EXIT_FLAG: u32 = 1 << 31;
 impl Frame {
@@ -993,7 +994,7 @@ impl Frame {
     /// if it recorded one), and whether it recorded none, its entry read by `call`; None for a continuation's.
     #[inline]
     pub(crate) fn floor(&self) -> Option<(usize, bool)> {
-        (self.mark != NO_MARK as u32).then_some(((self.mark & !(DERIVED | EXIT_FLAG)) as usize, self.mark & DERIVED != 0))
+        (self.mark != UNLISTED).then_some(((self.mark & !(DERIVED | EXIT_FLAG)) as usize, self.mark & DERIVED != 0))
     }
     /// The callee's binding base when it was entered.
     pub(crate) fn entry_dynamic(&self) -> usize {
@@ -2588,7 +2589,7 @@ fn frame_room(e: &mut Engine<'_>, r: *mut Value, end: usize) -> Option<*mut Valu
 // non-LTO builds can tail-dispatch after the operation completes.
 #[inline(never)]
 fn leave_native(e: &mut Engine<'_>) {
-    if let Some(mark) = e.native_mark.take() { e.vm.trace_leave(mark); }
+    if let Some(mark) = e.native_mark.take() && mark != NO_MARK { e.vm.trace_leave(mark); }
     // A native target of `apply` has read its spread.
     e.spread_end = 0;
     e.call_flags &= !(CF_NATIVE | CF_SPREAD);
@@ -3062,7 +3063,7 @@ fn finish_fast_frame(en: &mut Engine<'_>, new: *mut Value, function: usize) {
 fn slow_derived_mark(en: &mut Engine<'_>) -> Option<usize> {
     if let Some(mark) = en.native_mark.take() {
         en.call_flags &= !CF_NATIVE;
-        if en.vm.profiler.active { arm_debug_on_call(en, mark); }
+        if mark != NO_MARK && en.vm.profiler.active { arm_debug_on_call(en, mark); }
         Some(mark)
     } else if en.apply_function.is_none() && !en.vm.profiler.active {
         en.vm.mutator.backtrace.derive_call().map(|mark| mark | DERIVED as usize)
@@ -3659,7 +3660,7 @@ static K_CODE: [Inst; 6] = [Inst::k(t2_call, 0), Inst::k(t2_resume, 1), Inst::k(
 /// GNU counts one level for `eval' and one for its form's `eval_sub',
 /// whose function call adds none; here `eval''s continuation activation and
 /// its request closure each hold a frame, and the callee a third. So while a
-/// `Protect::free_level` activation is live its engine counts one level
+/// non-counting activation is live its engine counts one level
 /// fewer: COUNTS false as it is pushed, true as its last continuation is done.
 fn count_level(e: &mut Engine<'_>, counts: bool) {
     if counts {
@@ -3685,7 +3686,7 @@ const K_UNWOUND: usize = 5;
 /// `K_THEN` holds a call's continuation index, or a protected call's
 /// `Protect` index plus one above this bit (`Continuations::protect`).
 const K_PROTECT_SHIFT: u32 = 32;
-/// In `K_THEN` below the shift, a `Protect::free_level` protect's bit: its
+/// In `K_THEN` below the shift, a non-counting protect's bit: its
 /// level (`count_level`) and its callee's frame (`call_window`) uncounted.
 const K_FREE_LEVEL: usize = 1;
 /// Where a continuation activation's call came back: which of its
@@ -3726,6 +3727,11 @@ enum Continue<'x> {
     /// A reading generated primitive (`read_body`): at the instruction, the
     /// primitive on the ARGC arguments at register offset START.
     Read(Box<(Pc<'x>, Imm, usize, usize)>),
+    // Keep payloads pointer-sized. A small enum here forces a stack return
+    // even in two words, preventing tail dispatch from cold_lent.
+    ResumeLoad,
+    UnwindLoad,
+    RetryLoad,
     /// A call retried at the instruction (`retry`): the function rooted at
     /// the frame's first index, the START and ARGC arguments, and whether
     /// the call came from a continuation's activation.
@@ -3813,6 +3819,9 @@ fn continue_lent(e: Eng<'_, '_>, to: Continue<'_>) -> Value {
         Continue::Collect(pc) => orchestrate(e, pc, collect_explicit, continue_at),
         Continue::CollectIdle(pc) => orchestrate(e, pc, collect_idle, continue_at),
         Continue::Read(read) => orchestrate(e, read, read_body, continue_at),
+        Continue::ResumeLoad => orchestrate(e, Some(false), lend::resume_load, continue_at),
+        Continue::UnwindLoad => orchestrate(e, Some(true), lend::resume_load, continue_at),
+        Continue::RetryLoad => orchestrate(e, None, lend::resume_load, continue_at),
         Continue::Retry(retry) => retry_call(e, retry),
         Continue::Drain(pc) => orchestrate(e, pc, drained, continue_at),
         Continue::DrainAfter(pc) => orchestrate(e, pc, drained_after, continue_at),
@@ -3820,12 +3829,12 @@ fn continue_lent(e: Eng<'_, '_>, to: Continue<'_>) -> Value {
         to => continue_at(e, to),
     }
 }
-/// Record a park site when the engine may park; false means the run stops now
-/// (kept out of line so `WaitRecord`'s stack temporary does not inhibit
-/// `park_or_block`'s tail dispatch).
+/// Record why a wait blocks in place. Keep the `WaitRecord` temporary
+/// out of `park_or_block` so it can tail-dispatch.
 #[inline(never)]
 fn should_block_parked(e: &mut Engine<'_>) -> bool {
     if e.vm.may_park() {
+        if e.park.as_ref().is_some_and(|wait| wait.site == crate::owner_turn::WaitSite::Prompt) { return false; }
         let Some(site) = e.vm.turn_blocks_at() else { return false };
         e.park = e.park.take().map(|wait| wait.at(site));
     }
@@ -3946,18 +3955,14 @@ fn generated_step<'x>(e: &mut Engine<'_>, pc: Pc<'x>, target: Value, start: usiz
     if matches!(prim::generated(target), Some(prim::PrimDesc { body: prim::Body::Reader(_), .. })) {
         return Continue::Read(Box::new((pc, Imm::new(e.vm, target).expect("a primitive"), base + start, argc)));
     }
-    // A leaf that runs Lisp (`Vm::leaf_lisp`: `eval`'s expansion, a
-    // watcher) nests at this engine's depth, as a lend does: published
-    // for the call, the old one back after it.
+    // Nested Lisp inherits the engine's depth for the duration of the leaf.
     let saved_depth = e.swap_eval_depth();
     let step = {
         let _native = crate::stall_sample::NativeGuard::enter(target.0);
         e.vm.call_generated(target, base + start, argc)
     };
     e.vm.mutator.eval_depth = saved_depth;
-    // A poll the call asked for (`Vm::poll_requested`) is `leave_native`'s,
-    // which every way out of the step reaches: its value, a collection, an
-    // escape (`route_escape`), or a call step's last continuation.
+    // Every exit reaches `leave_native`, which handles any requested poll.
     take_step(e, pc, target, step)
 }
 /// A reading generated primitive (`read`, `read-from-string`): its body
@@ -4022,32 +4027,14 @@ fn take_step<'x>(
             leave_native(e);
             return Continue::CollectIdle(pc);
         }
+        Ok(prim::Step::ResumeLoad { unwinding }) => return if unwinding { Continue::UnwindLoad } else { Continue::ResumeLoad },
+        Ok(prim::Step::RetryLoad) => return Continue::RetryLoad,
         Ok(prim::Step::Safepoint) => {
             leave_native(e);
             e.set_reg(pc.a(), Value::NIL);
             return Continue::PollAfter(pc);
         }
-        Ok(prim::Step::Done(value)) => {
-            leave_native(e);
-            if pc.is_k(1) && e.controls.len() > e.controls_base
-                && e.controls.last().is_some_and(|c| matches!(c.kind, ControlKind::HandlerBind { .. })) {
-                let control = e.controls.pop().unwrap();
-                release_control(e, &control);
-            }
-            // An unwound cleanup's end (`Protect::unwound`): its escape
-            // goes on, as `Op::ResumeExit` resumes a protect region's.
-            if pc.is_k(1) && e.controls.len() > e.controls_base
-                && e.controls.last().is_some_and(Control::is_cleanup) {
-                let Some(Control { kind: ControlKind::Resume { exit, diagnostic, marks }, .. }) = e.controls.pop() else { unreachable!("a cleanup's record resumes") };
-                e.vm.mutator.cleanup_ends(marks);
-                e.escape = Some(exit);
-                e.escape_hooked = true;
-                e.error = diagnostic;
-                return Continue::Stop;
-            }
-            e.set_reg(pc.a(), value);
-            return step_after(e, pc);
-        }
+        Ok(prim::Step::Done(value)) => return finish_step(e, pc, value),
         Ok(prim::Step::Call { f, args, then, saved }) => (f, args, then, saved),
         Ok(prim::Step::Protected { f, args, protect, saved }) => {
             protected = Some(protect);
@@ -4070,8 +4057,6 @@ fn take_step<'x>(
         }
     };
     let resuming = pc.is_k(1);
-    debug_assert!(!(resuming && protected.is_some_and(|protect| protect.free_level)),
-        "a free-level protect opens its own activation (`count_level`)");
     let base = e.frame_base();
     let offset = if resuming {
         base
@@ -4111,14 +4096,15 @@ fn take_step<'x>(
         e.regs = e.vm.mutator.stack.as_mut_ptr().wrapping_add(offset);
         e.function = K_FUNCTION;
         e.dynamic = e.vm.mutator.dynamic.len() - bound;
-        if protected.is_some_and(|protect| protect.free_level) {
-            count_level(e, false);
-            lend::admit_request(e, &saved);
-        }
+    }
+    let internal = protected.is_some_and(|p| p.frame != crate::step_call::CallFrame::Ordinary);
+    if let Some(p) = protected && internal {
+        count_level(e, false);
+        lend::internal_call(e, p.frame, &saved);
     }
     let index = match protected {
         Some(protect) => ((e.vm.mutator_rest.continuations.protect_index(protect) + 1) << K_PROTECT_SHIFT)
-            | (usize::from(protect.free_level) * K_FREE_LEVEL),
+            | (usize::from(internal) * K_FREE_LEVEL),
         None => e.vm.mutator_rest.continuations.index(then),
     };
     let count = |n: usize| Value::integer(n as i64).expect("register count");
@@ -4151,6 +4137,29 @@ fn take_step<'x>(
     } else {
         step_at(e, Pc::k_call())
     }
+}
+/// A completed continuation may still owe a handler exit or an unwind.
+#[inline]
+fn finish_step<'x>(e: &mut Engine<'_>, pc: Pc<'x>, value: Value) -> Continue<'x> {
+    leave_native(e);
+    if pc.is_k(1) && e.controls.len() > e.controls_base
+        && e.controls.last().is_some_and(|c| matches!(c.kind, ControlKind::HandlerBind { .. })) {
+        let control = e.controls.pop().unwrap();
+        release_control(e, &control);
+    }
+    // An unwound cleanup's end (`Protect::unwound`): its escape
+    // goes on, as `Op::ResumeExit` resumes a protect region's.
+    if pc.is_k(1) && e.controls.len() > e.controls_base
+        && e.controls.last().is_some_and(Control::is_cleanup) {
+        let Some(Control { kind: ControlKind::Resume { exit, diagnostic, marks }, .. }) = e.controls.pop() else { unreachable!("a cleanup's record resumes") };
+        e.vm.mutator.cleanup_ends(marks);
+        e.escape = Some(exit);
+        e.escape_hooked = true;
+        e.error = diagnostic;
+        return Continue::Stop;
+    }
+    e.set_reg(pc.a(), value);
+    step_after(e, pc)
 }
 /// Where a step continues once its Values are in registers or handler storage:
 /// PC, after any writes it queued.
@@ -5029,6 +5038,9 @@ fn grow_registers(e: &mut Engine<'_>, r: *mut Value, need: usize) -> Option<*mut
 /// in the frame across the load.
 #[inline(never)]
 fn autoload_call<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, retry: Box<(Pc<'x>, RootFrame, (usize, usize), bool)>) -> Continue<'x> {
+    if m.leaf((), |e, ()| e.vm.may_park()) {
+        return m.leaf(retry, lend::autoload_step);
+    }
     let loaded = nested_then(&mut m, gc.by_ref(), Nested::Autoload(&retry.1), (), |_, (), _| {});
     retried(&mut m, loaded, retry)
 }
@@ -5388,12 +5400,13 @@ impl Vm {
 // ARGS it owns, live in `reentrant_step`, so this handler keeps its sibling-call
 // dispatch: a frame kept here per call grew the native stack with every `eval`
 // a Lisp loop made (eval-buffer's readevalloop, one per top-level form).
-/// eval, load, require, macroexpand, autoload-do-load, the host read and the
-/// mode line format run Lisp with this frame suspended. The arguments are
-/// rooted copies (FRAME), the value goes to the call's register.
+/// Run a native Lisp caller with this frame suspended and its arguments rooted.
 #[inline(never)]
 fn loader_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, call): (Pc<'x>, Box<(Primitive, usize, usize)>)) -> Continue<'x> {
     let (p, start, argc) = *call;
+    if matches!(p, Primitive::EvalToplevel | Primitive::Load | Primitive::Require | Primitive::AutoloadDoLoad) && m.leaf((), |e, ()| e.vm.may_park()) {
+        return lend::start_load(&mut m, gc, pc, p, start, argc);
+    }
     let (frame, saved_depth) = m.leaf((start, argc), |e, (start, argc)| {
         let args = e.vm.mutator.stack[start..start + argc].to_vec();
         let frame = e.vm.root_frame(&args);
@@ -5417,22 +5430,7 @@ fn loader_body<'x, 'a, 'b>(mut m: Orch<'_, 'b, 'a>, mut gc: Gc<'_, 'b>, (pc, cal
                 true
             }
             Err(error) => {
-                // An `eval` form's own signal or throw crosses back unchanged;
-                // nothing has allocated since its engine stored it.
-                if let Some(escape) = e.vm.mutator.propagated_escape.take() {
-                    e.escape = Some(escape);
-                    e.escape_hooked = std::mem::take(&mut e.vm.mutator.propagated_escape_hooked);
-                    e.failed_eval_depth = e.vm.mutator.propagated_eval_depth.take();
-                    return false;
-                }
-                if error == "native stack exhausted while compiling Lisp" {
-                    native_stack_failure(e, &error);
-                    return false;
-                }
-                if let Some((condition, data)) = e.vm.primitive_condition(p, start, argc, &error) {
-                    e.escape = Some(Escape::Signal(condition, data));
-                }
-                e.error = Some(error);
+                lend::loader_error(e, p, start, argc, error);
                 false
             }
         }

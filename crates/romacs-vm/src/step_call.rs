@@ -6,6 +6,16 @@
 use crate::prim::{Protect, Then};
 use crate::Value;
 
+/// How a protected call appears to Lisp. Internal calls run at the
+/// caller's depth. Only a retry takes over its existing backtrace entry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallFrame {
+    Ordinary,
+    Eval,
+    Internal,
+    Retry,
+}
+
 /// Slots in the lookup cache: more than the continuations a hot path uses.
 const CACHE: usize = 64;
 /// Emptied Vecs kept: a request's `args` and `saved`, for the few requests

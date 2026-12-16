@@ -1024,7 +1024,7 @@ Exit with current input if prefix ARG is given."
 (defun romacs-complete--frame ()
   "The selected root's minibuffer layer, styled for the current prompt."
   (setq romacs-complete--layer
-        (or (romacs--minibuffer-host) (romacs-complete--host (romacs-layer--root-frame))))
+        (or (romacs--minibuffer-host) (romacs-complete--host (romacs-chrome-root-frame))))
   (romacs-complete--look romacs-complete--layer)
   romacs-complete--layer)
 

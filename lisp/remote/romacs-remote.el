@@ -230,7 +230,7 @@
   "Handle `file-in-directory-p' for FILE and DIR."
   (let ((f (file-truename (expand-file-name file)))
         (d (file-name-as-directory (file-truename (expand-file-name dir)))))
-    (string-prefix-p d f)))
+    (string-prefix-p d (file-name-as-directory f))))
 
 (defun romacs-remote--directory-files (directory &optional full match nosort count)
   "Handle `directory-files' for remote DIRECTORY."
@@ -300,14 +300,19 @@
       (signal 'file-error (list string "Permission denied" expanded))))
   nil)
 
+(defun romacs-remote--visited-attributes (file)
+  "Read fresh target attributes for FILE even when its link is cached."
+  (romacs--remote-invalidate file)
+  (romacs--remote-stat file t))
+
 (defun romacs-remote--verify-visited-file-modtime (&optional buf)
   "Handle `verify-visited-file-modtime' for remote buffer BUF."
   (with-current-buffer (or buf (current-buffer))
     (let ((mtime (visited-file-modtime))
           (file (buffer-file-name)))
       (cond ((or (null file) (equal mtime 0)) t)
-            ((equal mtime -1) (not (file-exists-p file)))
-            (t (when-let* ((attr (romacs--remote-stat file nil)))
+            ((equal mtime -1) (not (romacs-remote--visited-attributes file)))
+            (t (when-let* ((attr (romacs-remote--visited-attributes file)))
                  (time-equal-p mtime (file-attribute-modification-time attr))))))))
 
 (defun romacs-remote--set-visited-file-modtime (&optional time-list)
@@ -317,7 +322,7 @@
     (if time-list
         (set-visited-file-modtime time-list)
       (when-let* ((file (buffer-file-name))
-                  (attr (romacs--remote-stat file nil)))
+                  (attr (romacs-remote--visited-attributes file)))
         (set-visited-file-modtime (file-attribute-modification-time attr))))))
 
 (defun romacs-remote--make-nearby-temp-file (prefix &optional dir-flag suffix)

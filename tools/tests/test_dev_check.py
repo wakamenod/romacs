@@ -340,6 +340,17 @@ class Tests(unittest.TestCase):
                          [(('romacs-vm::all', 'no_remote_references::cells_only_shrink'), ['Vm.new_field: a cell no census names'])])
 
 
+class Functions(unittest.TestCase):
+    def test_a_grown_long_function_fails(self):
+        grown = ['long_functions: lisp/ui/a.el:1: f grew to 41 code lines from 40; fix: split it']
+        with patch.object(check.smells, 'functions_held_to_base', return_value=grown):
+            self.assertEqual(check.functions(ROOT, 'beta'), ('FAIL', '1 failing function finding(s)', grown))
+
+    def test_no_finding_is_ok(self):
+        with patch.object(check.smells, 'functions_held_to_base', return_value=[]):
+            self.assertEqual(check.functions(ROOT, 'beta')[0], 'ok')
+
+
 class Report(unittest.TestCase):
     def test_failures_come_first_and_decide_the_exit(self):
         lines, status = check.report([('forecast', 'ok', 'clean', []), ('structural', 'FAIL', '1 rule(s) broken', ['a: b'])])

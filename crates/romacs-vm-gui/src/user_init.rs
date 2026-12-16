@@ -23,8 +23,8 @@ pub fn identify(vm: &mut Vm, path: &Path) -> Result<(), String> {
     let directory = path.parent().ok_or("init path has no parent")?;
     let directory = format!("{}/", directory.to_str().ok_or("init directory is not UTF-8")?);
     vm.eval_source(&format!("(setq user-init-file {} user-emacs-directory {})",
-        serde_json::to_string(file).map_err(|error| error.to_string())?,
-        serde_json::to_string(&directory).map_err(|error| error.to_string())?))?;
+        romacs_vm_gui::startup::lisp_string(file),
+        romacs_vm_gui::startup::lisp_string(&directory)))?;
     Ok(())
 }
 
@@ -40,7 +40,7 @@ pub fn load(vm: &mut Vm, path: &Path) -> Result<bool, String> {
     // Through Lisp where the session has it (lisp/session/romacs-init-load.el):
     // an error's backtrace is kept as it happens, for the warning that says
     // so.  Its answer is nil, or the error worded as the loader words one.
-    let file = serde_json::to_string(path.to_str().ok_or("init path is not UTF-8")?).map_err(|error| error.to_string())?;
+    let file = romacs_vm_gui::startup::lisp_string(path.to_str().ok_or("init path is not UTF-8")?);
     let answer = vm.eval_source(&format!(
         "(if (fboundp 'romacs-init-load) (let ((said (romacs-init-load {file}))) (if (stringp said) (encode-coding-string said 'utf-8) said)) t)"))?;
     if answer.is_nil() { return Ok(true); }

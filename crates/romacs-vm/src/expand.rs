@@ -1,6 +1,7 @@
 //! Built-in surface forms lowered entirely in Rust, before IR emission.
 //! Fresh temporaries are excluded from both source symbols and lexical bindings.
 use crate::{Form, Result};
+use crate::repr::{call, is_nil, nil, progn, quote, sym as s};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 // A process-wide identity never reuses an ID, including across VMs.
@@ -16,19 +17,8 @@ pub(crate) fn raise_generated(next: u64) {
     NEXT_TEMP.fetch_max(next, Ordering::Relaxed);
 }
 
-fn s(name: &str) -> Form {
-    Form::Sym(name.into())
-}
 fn l(items: Vec<Form>) -> Form {
     Form::List(items)
-}
-fn call(name: &str, args: Vec<Form>) -> Form {
-    let mut items = vec![s(name)];
-    items.extend(args);
-    l(items)
-}
-fn progn(forms: &[Form]) -> Form {
-    call("progn", forms.to_vec())
 }
 fn binding(name: Form, value: Form, body: Form) -> Form {
     call("let", vec![l(vec![l(vec![name, value])]), body])
@@ -117,10 +107,6 @@ fn store(p: Place, value: Form) -> Form {
     call("let*", vec![l(bindings), p.store])
 }
 
-fn quote(form: Form) -> Form {
-    call("quote", vec![form])
-}
-
 /// What a part of a template expands to (backquote.el's tags 0, 1 and 2).
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Kind {
@@ -142,14 +128,6 @@ pub(crate) enum BadTemplate {
     Dotted(Form),
     /// A constant `quote' of this many operands, which `eval' refuses.
     Quote(usize),
-}
-
-fn is_nil(form: &Form) -> bool {
-    matches!(form, Form::Sym(name) if name == "nil") || matches!(form, Form::List(items) if items.is_empty())
-}
-
-fn nil() -> Form {
-    s("nil")
 }
 
 /// `car-safe'.
@@ -403,7 +381,7 @@ pub(crate) fn expand(f: &Form) -> Result<Option<Form>> {
         // own `defface' then leaves a face so declared alone.
         "defface" if args.len() >= 3 => {
             let spec = fresh.symbol();
-            binding(spec.clone(), args[1].clone(), progn(&[
+            binding(spec.clone(), args[1].clone(), progn(vec![
                 call("put", vec![quote(args[0].clone()), quote(s("face-defface-spec")), spec.clone()]),
                 call("put", vec![quote(args[0].clone()), quote(s("face-documentation")), args[2].clone()]),
                 call("#:vm2-defface", vec![quote(args[0].clone()), spec]),
@@ -426,7 +404,7 @@ pub(crate) fn expand(f: &Form) -> Result<Option<Form>> {
         "save-current-buffer" => binding(
             s("#:vm2-current-buffer"),
             call("current-buffer", vec![]),
-            progn(args),
+            progn(args.to_vec()),
         ),
         // subr.el's `declare-function' tells the byte compiler a function
         // exists and expands to nil; files of Romacs's own Lisp that a
@@ -439,7 +417,7 @@ pub(crate) fn expand(f: &Form) -> Result<Option<Form>> {
             binding(temp.clone(), call("#:vm2-temp-buffer", vec![]),
                 call("unwind-protect", vec![
                     binding(s("#:vm2-current-buffer"), temp.clone(),
-                        binding(s("font-lock-defaults"), s("nil"), progn(args))),
+                        binding(s("font-lock-defaults"), s("nil"), progn(args.to_vec()))),
                     call("#:vm2-temp-buffer", vec![temp]),
                 ]))
         }
@@ -447,7 +425,7 @@ pub(crate) fn expand(f: &Form) -> Result<Option<Form>> {
             if args.is_empty() {
                 return Err(format!("{head} needs a condition"));
             }
-            let body = progn(&args[1..]);
+            let body = progn(args[1..].to_vec());
             if head == "when" {
                 call("if", vec![args[0].clone(), body])
             } else {
@@ -502,7 +480,7 @@ pub(crate) fn expand(f: &Form) -> Result<Option<Form>> {
                         call("if", vec![tmp.clone(), tmp, tail]),
                     )
                 } else {
-                    call("if", vec![items[0].clone(), progn(&items[1..]), tail])
+                    call("if", vec![items[0].clone(), progn(items[1..].to_vec()), tail])
                 };
             }
             tail
@@ -520,7 +498,7 @@ pub(crate) fn expand(f: &Form) -> Result<Option<Form>> {
             let tmp = fresh.symbol();
             let mut body = args[index + 1..].to_vec();
             body.push(tmp.clone());
-            let saved = binding(tmp, args[index].clone(), progn(&body));
+            let saved = binding(tmp, args[index].clone(), progn(body));
             if index == 0 {
                 saved
             } else {
@@ -542,7 +520,7 @@ pub(crate) fn expand(f: &Form) -> Result<Option<Form>> {
             let result = spec.get(2).cloned().unwrap_or_else(|| s("nil"));
             if head == "dotimes" {
                 let counter = fresh.symbol();
-                let iteration = binding(var.clone(), counter.clone(), progn(&body));
+                let iteration = binding(var.clone(), counter.clone(), progn(body));
                 let advance = call(
                     "setq",
                     vec![counter.clone(), call("1+", vec![counter.clone()])],
@@ -570,7 +548,7 @@ pub(crate) fn expand(f: &Form) -> Result<Option<Form>> {
                     "setq",
                     vec![tmp.clone(), call("cdr", vec![tmp.clone()])],
                 ));
-                let iteration = binding(var, call("car", vec![tmp.clone()]), progn(&body));
+                let iteration = binding(var, call("car", vec![tmp.clone()]), progn(body));
                 let loop_form = call("while", vec![tmp.clone(), iteration]);
                 // GNU 32.0.50's dolist result is outside the iteration binding.
                 binding(tmp, spec[1].clone(), call("progn", vec![loop_form, result]))
@@ -685,7 +663,7 @@ pub(crate) fn expand(f: &Form) -> Result<Option<Form>> {
                 let Some(p) = place(&pair[0], &mut fresh)? else { return Ok(None) };
                 forms.push(store(p, pair[1].clone()));
             }
-            progn(&forms)
+            progn(forms)
         }
         "cl-incf" | "cl-decf" => {
             if !(1..=2).contains(&args.len()) {

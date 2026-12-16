@@ -49,13 +49,6 @@ shell (`romacs-agent-remote-relay-command' when it is left out); or
                                     (list :tag "Relay URL" (const :url) string)))
   :group 'romacs-agent-remote)
 
-(defcustom romacs-agent-remote-host nil
-  "A machine's relay URL, as `romacs-relay connect' takes it
-\\(wss://HOST/agents), or nil: a host of `romacs-agent-remote-hosts' named
-by its URL."
-  :type '(choice (const :tag "None" nil) string) :group 'romacs-agent-remote)
-(make-obsolete-variable 'romacs-agent-remote-host 'romacs-agent-remote-hosts "0.0.22")
-
 (defcustom romacs-agent-remote-relay "romacs-relay"
   "The `romacs-relay' program here, which `romacs-relay connect' runs."
   :type 'string :group 'romacs-agent-remote)
@@ -587,14 +580,12 @@ there and holds its sessions, never one started for it (`:owner')."
 
 (defun romacs-agent-remote--hosts ()
   "Every other machine named, each (NAME . PLACE): those of
-`romacs-agent-machines' but this one, then `romacs-agent-remote-hosts',
-then `romacs-agent-remote-host' as a machine named by its URL; the first
-of a name wins."
+`romacs-agent-machines' but this one, then `romacs-agent-remote-hosts';
+the first of a name wins."
   (cl-remove-duplicates
    (append (mapcar (lambda (entry) (cons (car entry) (romacs-agent-remote--machine-place entry)))
                    (romacs-agent-machines-other))
-           romacs-agent-remote-hosts
-           (and romacs-agent-remote-host (list (list romacs-agent-remote-host :url romacs-agent-remote-host))))
+           romacs-agent-remote-hosts)
    :key #'car :test #'equal :from-end t))
 
 (defun romacs-agent-remote--socket (name)
@@ -665,22 +656,6 @@ another place is another machine's: let go of, its relay with it."
                      :name name :place (if (stringp place) (copy-sequence place)
                                          (mapcar (lambda (x) (if (stringp x) (copy-sequence x) x)) place)))
                romacs-agent-remote--sources))))
-
-(defun romacs-agent-remote-connect (&optional socket host)
-  "Show another machine's agent sessions on the board: HOST, a name of
-`romacs-agent-remote-hosts' (the first by default), or, given SOCKET, the
-service whose socket it is, named HOST, else by its file name.  Its
-service is connected afresh, the editor not waiting, and each chat of it
-shown is followed afresh once it is.  Machines connected before stay so.
-The source."
-  (let* ((name (or host socket (car (car (romacs-agent-remote--hosts)))
-                   (user-error "No machine named: set `romacs-agent-machines'")))
-         (place (or socket (cdr (assoc name (romacs-agent-remote--hosts)))
-                    (user-error "No machine %s in `romacs-agent-machines'" name)))
-         (source (romacs-agent-remote--host-source name place)))
-    (setq romacs-agent-remote--source source romacs-agent-board-source source)
-    (romacs-agent-remote--open source)
-    source))
 
 (defun romacs-agent-remote-source (name)
   "The source of NAME, another machine (`romacs-agent-remote--hosts'),

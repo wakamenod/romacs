@@ -363,11 +363,9 @@ class LongFilesTest(unittest.TestCase):
                 (repo / 'crates/a/src/lib.rs').write_text(big_rs + 'fn extra() {}\n')
                 (repo / 'lisp/agents/a.el').write_text(big_el + '(defun extra () nil)\n')
                 found = smells.functions_held_to_base(repo, 'trunk')
-                failing, warned = smells.lisp_functions.held(found)
-                self.assertEqual(warned, [])
-                self.assertEqual(len(failing), 2)
-                self.assertIn('crates/a/src/lib.rs grew to', failing[0])
-                self.assertIn('lisp/agents/a.el grew to', failing[1])
+                self.assertEqual(len(found), 2)
+                self.assertIn('crates/a/src/lib.rs grew to', found[0])
+                self.assertIn('lisp/agents/a.el grew to', found[1])
 
 
 class RulesTest(unittest.TestCase):

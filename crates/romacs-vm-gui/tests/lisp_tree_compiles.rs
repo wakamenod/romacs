@@ -4,10 +4,14 @@
 //! This check compares the recorded diagnostics, reports recovered libraries,
 //! and lets a trunk recorder remove their rows.
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
+#[cfg(target_os = "linux")]
 use std::process::Command;
 
 const BASELINE: &str = "crates/romacs-vm-gui/tests/lisp_tree_compile_failures.txt";
+#[cfg(target_os = "linux")]
 const KNOWN: &str = include_str!("lisp_tree_compile_failures.txt");
 
 /// What starts the reason a unit refuses a constant it cannot keep
@@ -15,6 +19,7 @@ const KNOWN: &str = include_str!("lisp_tree_compile_failures.txt");
 const UNSERIALISABLE: &str = "a constant that cannot be serialised";
 
 /// Compile processes at a time.
+#[cfg(target_os = "linux")]
 const JOBS: usize = 4;
 
 /// The path and diagnostic on a baseline row.
@@ -26,6 +31,7 @@ fn entry(line: &str) -> Option<(&str, &str)> {
     Some(line.split_once(": ").unwrap_or_else(|| panic!("{BASELINE}: expected PATH: diagnostic in {line:?}")))
 }
 
+#[cfg(target_os = "linux")]
 fn known() -> BTreeMap<&'static str, &'static str> {
     KNOWN.lines().filter_map(entry).collect()
 }
@@ -39,6 +45,7 @@ fn diagnostic(reason: &str) -> &str {
 
 /// The repository's runtime tree, by its true name: the summary names
 /// files by theirs.
+#[cfg(target_os = "linux")]
 fn tree() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
 }
@@ -48,6 +55,7 @@ fn tree() -> PathBuf {
 /// world's identity, and holds only while its observed inputs do, so a run
 /// compiles what changed since the last and decides the rest without a
 /// compile process (`--compile-lisp-tree`).
+#[cfg(target_os = "linux")]
 fn kept_store() -> PathBuf {
     use std::os::unix::fs::DirBuilderExt;
     let store = Path::new(env!("CARGO_TARGET_TMPDIR")).join("lisp-tree-store");
@@ -59,6 +67,7 @@ fn kept_store() -> PathBuf {
 
 /// `--compile-lisp-tree` over TREE into STORE, in the fresh private HOME
 /// under ROOT: its summary.
+#[cfg(target_os = "linux")]
 fn compile_tree(tree: &Path, root: &Path, store: &Path) -> serde_json::Value {
     let home = root.join("home");
     for dir in ["config", "cache", "data", "state", "tmp"] {
@@ -106,6 +115,7 @@ fn findings(errors: &BTreeMap<String, String>, known: &BTreeMap<&str, &str>) -> 
     }).collect()
 }
 
+#[cfg(target_os = "linux")]
 fn recording(tree: &Path) -> bool {
     if std::env::var_os("ROMACS_RECORD_LISP_COMPILE_FAILURES").as_deref() != Some("1".as_ref()) {
         return false;
@@ -127,6 +137,7 @@ fn retained(baseline: &str, errors: &BTreeMap<String, String>) -> String {
     baseline.split_inclusive('\n').filter(|line| entry(line).is_none_or(|(file, _)| errors.contains_key(file))).collect()
 }
 
+#[cfg(target_os = "linux")]
 fn record_fixes(path: &Path, baseline: &str, errors: &BTreeMap<String, String>) {
     let updated = retained(baseline, errors);
     if updated == baseline {
@@ -140,6 +151,8 @@ fn record_fixes(path: &Path, baseline: &str, errors: &BTreeMap<String, String>) 
     });
 }
 
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#[cfg(target_os = "linux")]
 #[test]
 fn every_file_of_the_lisp_tree_compiles_but_the_known_failures() {
     let tree = tree();

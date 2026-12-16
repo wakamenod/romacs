@@ -153,6 +153,16 @@ impl Form {
     }
 }
 
+/// The symbol NAME as a form.
+pub(crate) fn sym(name: &str) -> Form { Form::Sym(name.into()) }
+pub(crate) fn nil() -> Form { sym("nil") }
+/// The call of HEAD on ARGS.
+pub(crate) fn call(head: &str, args: Vec<Form>) -> Form { Form::List(std::iter::once(sym(head)).chain(args).collect()) }
+pub(crate) fn quote(form: Form) -> Form { call("quote", vec![form]) }
+pub(crate) fn progn(forms: Vec<Form>) -> Form { call("progn", forms) }
+/// Whether FORM reads as nil: the symbol or the empty list.
+pub(crate) fn is_nil(form: &Form) -> bool { matches!(form, Form::Sym(s) if s == "nil") || matches!(form, Form::List(v) if v.is_empty()) }
+
 /// Two-bit fixnums and three-bit reference tags; private indices move at collection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, romacs_snapshot::Snapshot)]
 pub(crate) struct Value(pub(crate) u64);
@@ -190,6 +200,11 @@ impl Imm {
 impl Value {
     pub const NIL: Self = Self(0);
     pub const TRUE: Self = Self(2);
+    /// t for true, nil for false.
+    #[inline]
+    pub const fn from_bool(b: bool) -> Self {
+        if b { Self::TRUE } else { Self::NIL }
+    }
     pub(crate) const UNBOUND: Self = Self(7);
     pub const MAX_FIXNUM: i64 = (1i64 << 61) - 1;
     pub const MIN_FIXNUM: i64 = -(1i64 << 61);

@@ -8,7 +8,6 @@ use romacs_store::{Buffer as StoreBuffer, Insert, Op, Piece, Place, PropSet, Run
 use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
-use unicode_segmentation::UnicodeSegmentation;
 pub(crate) mod spans;
 
 /// The store buffer type backing both multibyte and unibyte VM buffers.
@@ -1758,36 +1757,6 @@ impl TextBody {
         self.apply_store_overwrite(r.start.0..r.end.0, piece)?;
         self.edit_derived(start, end, inserted);
         Ok(())
-    }
-    /// Cursor movement is grapheme based, independently of Lisp scalar indexing.
-    pub fn next_grapheme(&self, at: ByteOffset) -> Result<ByteOffset> {
-        self.boundary(at)?;
-        let text = self.slice(ByteOffset(0)..ByteOffset(self.len_bytes()))?;
-        Ok(text
-            .grapheme_indices(true)
-            .map(|(b, g)| b + g.len())
-            .find(|&b| b > at.0)
-            .map(ByteOffset)
-            .unwrap_or_else(|| ByteOffset(self.len_bytes())))
-    }
-    pub fn previous_grapheme(&self, at: ByteOffset) -> Result<ByteOffset> {
-        self.boundary(at)?;
-        let text = self.slice(ByteOffset(0)..ByteOffset(self.len_bytes()))?;
-        Ok(ByteOffset(
-            text.grapheme_indices(true)
-                .map(|(b, _)| b)
-                .take_while(|&b| b < at.0)
-                .last()
-                .unwrap_or(0),
-        ))
-    }
-    pub fn grapheme_offset(&self, at: ByteOffset) -> Result<GraphemeOffset> {
-        self.boundary(at)?;
-        let text = self.slice(ByteOffset(0)..ByteOffset(self.len_bytes()))?;
-        if at.0 != self.len_bytes() && !text.grapheme_indices(true).any(|(b, _)| b == at.0) {
-            return Err("not a grapheme boundary".into());
-        }
-        Ok(GraphemeOffset(text[..at.0].graphemes(true).count()))
     }
     pub(crate) fn storage_bytes(&self, _capacity: bool) -> usize {
         self.store.props().count() * 64 + self.len_bytes()

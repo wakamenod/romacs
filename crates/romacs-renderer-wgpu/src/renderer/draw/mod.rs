@@ -13,18 +13,9 @@ pub struct DrawContext<'r, 't> {
 }
 
 impl WgpuRenderer {
-    /// Copy an already-validated composition into the native content viewport.
-    /// No scaling, alpha blending, or native-window calls occur here.
+    /// Copy an already-validated composition into the native content viewport;
+    /// whole-frame opacity is applied once, after composition and postprocessing.
     pub fn place_native_content(
-        &mut self,
-        placement: super::NativeContentPlacement<'_>,
-        background: romacs_display_protocol::Color,
-    ) {
-        self.place_native_content_with_opacity(placement, background, 1.0);
-    }
-
-    /// Whole-frame opacity is applied once, after composition and postprocessing.
-    pub fn place_native_content_with_opacity(
         &mut self,
         placement: super::NativeContentPlacement<'_>,
         mut background: romacs_display_protocol::Color,
@@ -38,7 +29,7 @@ impl WgpuRenderer {
             draw.target,
             &draw.parameters,
             placement.source.bind_group(),
-            super::paint::BlitPlacement::NativeContent(background),
+            background,
         );
     }
 
@@ -55,16 +46,5 @@ impl WgpuRenderer {
             target,
             parameters,
         }
-    }
-}
-
-impl DrawContext<'_, '_> {
-    pub fn blit_retained(&mut self, source: &wgpu::BindGroup) {
-        self.renderer.paint_blit(
-            self.target,
-            &self.parameters,
-            source,
-            super::paint::BlitPlacement::Retained,
-        );
     }
 }

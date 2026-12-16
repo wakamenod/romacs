@@ -12,6 +12,7 @@
 
 pub mod client;
 pub mod server;
+mod sys;
 
 /// Zero-dependency Python 3 fallback agent speaking `RMTR` (`Codec::Json`).
 pub const FALLBACK_PYTHON_AGENT: &str = include_str!("fallback_agent.py");

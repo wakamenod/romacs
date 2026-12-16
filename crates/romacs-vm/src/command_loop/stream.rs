@@ -13,6 +13,7 @@
 //! idle).
 use super::keyseq::KeyseqFrame;
 use crate::Value;
+use romacs_core::TurnId;
 
 /// A stream's index in the table, stable while the stream lives.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, romacs_snapshot::Snapshot)]
@@ -33,11 +34,20 @@ pub(crate) const MAIN: StreamId = StreamId(0);
 /// entries, in table order; `forwarded_tests` checks the count).
 pub(crate) const CELL_COUNT: usize = 11;
 
+type Context = [Value; CELL_COUNT];
+
 /// One input stream's durable state.
 #[derive(romacs_snapshot::Snapshot)]
 pub(crate) struct InputStream {
     /// The context cells, nil in a new stream as `init_kboard` leaves them.
-    cells: [Value; CELL_COUNT],
+    context: Context,
+    /// The most recent command, if it is waiting. The next command
+    /// inherits its history even if it has yet to finish.
+    #[snapshot(fresh)]
+    pending: Option<u64>,
+    /// The user's context while an older command runs again.
+    #[snapshot(fresh)]
+    newer: Option<Context>,
     keys: Vec<Value>,
     single_key_start: usize,
     raw_keys: Vec<Value>,
@@ -45,26 +55,50 @@ pub(crate) struct InputStream {
 
 impl Default for InputStream {
     fn default() -> Self {
-        Self { cells: [Value::NIL; CELL_COUNT], keys: Vec::new(), single_key_start: 0, raw_keys: Vec::new() }
+        Self { context: [Value::NIL; CELL_COUNT], pending: None, newer: None,
+            keys: Vec::new(), single_key_start: 0, raw_keys: Vec::new() }
     }
 }
 
 impl InputStream {
+    fn exchange_keys(&mut self, state: &mut CommandKeys) {
+        std::mem::swap(&mut self.keys, &mut state.keys);
+        std::mem::swap(&mut self.single_key_start, &mut state.single_key_start);
+        std::mem::swap(&mut self.raw_keys, &mut state.raw_keys);
+    }
+
+    fn restore_newer(&mut self) {
+        if let Some(newer) = self.newer.take() { self.context = newer; }
+    }
+
     pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
-        self.cells.iter_mut().chain(&mut self.keys).chain(&mut self.raw_keys).for_each(visit);
+        if let Some(newer) = &mut self.newer { newer.iter_mut().for_each(&mut *visit); }
+        self.context.iter_mut().chain(&mut self.keys).chain(&mut self.raw_keys).for_each(visit);
     }
 }
 
 /// The keys of one in-flight command, kept with that command across lends.
 #[derive(Default)]
 pub(crate) struct CommandKeys {
+    context: Option<Context>,
     keys: Vec<Value>,
     single_key_start: usize,
     raw_keys: Vec<Value>,
 }
 
 impl CommandKeys {
+    /// The caller's value, captured after the turn lent its dynamic
+    /// bindings back. A temporary prefix binding is not the user's prefix.
+    pub(super) fn outer(&self, vm: &crate::Vm, name: super::Known) -> Value {
+        let cell = vm.known_slot_peek(name).and_then(|slot| super::stream_cell(vm, slot));
+        match (&self.context, cell) {
+            (Some(context), Some(i)) => context[usize::from(i)],
+            _ => Value::NIL,
+        }
+    }
+
     pub(crate) fn visit_values(&mut self, visit: &mut impl FnMut(&mut Value)) {
+        if let Some(context) = &mut self.context { context.iter_mut().for_each(&mut *visit); }
         self.keys.iter_mut().chain(&mut self.raw_keys).for_each(visit);
     }
 }
@@ -83,8 +117,10 @@ pub(crate) enum Store<'a> {
     SingleStart(usize),
     /// The raw keys of the read that ended.
     RawKeys(&'a [Value]),
-    /// Exchange an in-flight command's keys as its turn parks or resumes.
-    ExchangeKeys(&'a mut CommandKeys),
+    BeginCommand,
+    Park(&'a mut CommandKeys, Option<TurnId>),
+    Resume(&'a mut CommandKeys, TurnId),
+    EndCommand,
 }
 
 /// The streams (GNU's `all_kboards`), reached through `Vm::streams` and
@@ -104,10 +140,14 @@ impl Streams {
     fn stream(&self, id: StreamId) -> &InputStream {
         &self.table[id.0]
     }
+    pub(crate) fn pending_command(&self, id: StreamId) -> Option<TurnId> {
+        self.stream(id).pending.map(TurnId)
+    }
+
     /// STREAM's context cell I.
     #[inline]
     pub(crate) fn cell(&self, id: StreamId, i: u16) -> Value {
-        self.stream(id).cells[usize::from(i)]
+        self.stream(id).context[usize::from(i)]
     }
     /// STREAM's keys (`this_command_keys`).
     pub(crate) fn keys(&self, id: StreamId) -> &[Value] {
@@ -135,7 +175,7 @@ impl Streams {
     pub(crate) fn store(&mut self, id: StreamId, store: Store<'_>) {
         let stream = &mut self.table[id.0];
         match store {
-            Store::Cell(i, value) => stream.cells[usize::from(i)] = value,
+            Store::Cell(i, value) => stream.context[usize::from(i)] = value,
             Store::PushKey(event) => stream.keys.push(event),
             Store::Keys(keys, start) => {
                 stream.keys = keys.to_vec();
@@ -144,11 +184,29 @@ impl Streams {
             Store::TruncateKeys(n) => stream.keys.truncate(n),
             Store::SingleStart(n) => stream.single_key_start = n,
             Store::RawKeys(keys) => stream.raw_keys = keys.to_vec(),
-            Store::ExchangeKeys(state) => {
-                std::mem::swap(&mut stream.keys, &mut state.keys);
-                std::mem::swap(&mut stream.single_key_start, &mut state.single_key_start);
-                std::mem::swap(&mut stream.raw_keys, &mut state.raw_keys);
-            },
+            Store::BeginCommand => stream.pending = None,
+            Store::Park(state, command) => {
+                stream.exchange_keys(state);
+                if let Some(turn) = command {
+                    state.context = Some(stream.context);
+                    if stream.newer.is_none() { stream.pending = Some(turn.0); }
+                    stream.restore_newer();
+                }
+            }
+            Store::Resume(state, turn) => {
+                stream.exchange_keys(state);
+                // With no intervening command the stream is still ours.
+                // Otherwise even a Lisp error handler resetting prefix-arg
+                // must run in our context and leave the user's alone.
+                if let Some(own) = state.context.take() {
+                    if stream.pending == Some(turn.0) {
+                        stream.pending = None;
+                    } else {
+                        stream.newer = Some(std::mem::replace(&mut stream.context, own));
+                    }
+                }
+            }
+            Store::EndCommand => stream.restore_newer(),
         }
     }
     /// Every Value the streams hold, for the collector to mark and rewrite.
@@ -174,6 +232,15 @@ pub(crate) struct Act {
     pub(super) keyseq: Option<KeyseqFrame>,
 }
 
+/// Only the outermost command read can lend its empty key sequence.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Prompt {
+    #[default]
+    Ordinary,
+    First,
+    HandOff,
+}
+
 impl Act {
     /// An activation with nothing done yet, reading a key sequence with KEYSEQ.
     pub(super) fn new(keyseq: Option<KeyseqFrame>) -> Self {
@@ -187,6 +254,7 @@ impl Act {
 #[derive(Default)]
 pub(crate) struct Reads {
     acts: Vec<Act>,
+    pub(super) prompt: Prompt,
     /// The reader's Lisp calls so far: a map taken at one count is current
     /// while the count stays (no Lisp ran since).
     pub(super) callouts: u64,
@@ -206,6 +274,15 @@ impl Reads {
     /// The activation at AT.
     pub(super) fn act(&mut self, at: usize) -> &mut Act {
         &mut self.acts[at]
+    }
+    pub(crate) fn first_prompt_key(&self) -> bool {
+        self.prompt == Prompt::First && matches!(self.acts.as_slice(), [act] if act.keyseq.as_ref().is_some_and(KeyseqFrame::untouched))
+    }
+    pub(super) fn take_handoff(&mut self) -> bool {
+        self.idle() && std::mem::take(&mut self.prompt) == Prompt::HandOff
+    }
+    pub(super) fn handing_off(&self, at: usize) -> bool {
+        at == 0 && self.prompt == Prompt::HandOff
     }
     /// Whether no read is in progress, as a world image requires.
     pub(crate) fn idle(&self) -> bool {

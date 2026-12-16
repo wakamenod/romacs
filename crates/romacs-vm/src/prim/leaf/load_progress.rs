@@ -3,7 +3,7 @@ use super::*;
 use crate::prim::Out;
 
 impl Leaf<'_> {
-    /// Each step the loader has entered and not finished, outermost first,
+    /// Each step the loader has entered and not finished, in entry order across turns,
     /// as (FILE LINE ORDINAL BYTE).
     pub(crate) fn loads_in_progress(&mut self) -> Out {
         let entered: Vec<(String, usize, usize, usize)> = self.vm.loads_entered()

@@ -18,8 +18,11 @@ fn directory_files_and_attributes_matches_gnu() {
     let mut vm = Vm::new();
     vm.install_lisp_prelude().unwrap();
     let dir = root.to_str().unwrap();
+    // The link's own mode: rwx for all on Linux; macOS gives a link the umask's.
+    let link = std::os::unix::fs::PermissionsExt::mode(&std::fs::symlink_metadata(root.join("dangling")).unwrap().permissions());
+    let link_mode: String = std::iter::once('l').chain((0..9).rev().map(|bit| if link >> bit & 1 == 1 { char::from(b"xwr"[bit % 3]) } else { '-' })).collect();
     let expected = format!(
-        "(((\"a.txt\" nil 2 \"-rw-r--r--\") (\"b.txt\" nil 1 \"-rw-r--r--\") (\"dangling\" \"missing\" 7 \"lrwxrwxrwx\") (\"sub\" t {} \"drwxr-xr-x\")) (\"{dir}/a.txt\") t t file-missing (\".\" \"..\" \"a.txt\" \"b.txt\" \"dangling\" \"sub\") 2)",
+        "(((\"a.txt\" nil 2 \"-rw-r--r--\") (\"b.txt\" nil 1 \"-rw-r--r--\") (\"dangling\" \"missing\" 7 \"{link_mode}\") (\"sub\" t {} \"drwxr-xr-x\")) (\"{dir}/a.txt\") t t file-missing (\".\" \"..\" \"a.txt\" \"b.txt\" \"dangling\" \"sub\") 2)",
         std::fs::symlink_metadata(root.join("sub")).map(|m| std::os::unix::fs::MetadataExt::size(&m)).unwrap()
     );
     if let Ok(oracle) = std::env::var("ROMACS_GNU_ORACLE") {

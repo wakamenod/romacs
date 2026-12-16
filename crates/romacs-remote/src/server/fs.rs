@@ -279,6 +279,16 @@ pub fn write_file(
     if atomic && !append && offset.is_none() {
         return write_file_atomic(path, data, mode);
     }
+    write_in_place(path, data, offset, append, mode)
+}
+
+fn write_in_place(
+    path: &Path,
+    data: &[u8],
+    offset: Option<u64>,
+    append: bool,
+    mode: Option<u32>,
+) -> Result<Response, RpcError> {
     let mut opts = OpenOptions::new();
     opts.create(true).write(true);
     if append {
@@ -294,40 +304,62 @@ pub fn write_file(
         file.seek(SeekFrom::Start(pos)).map_err(|e| RpcError::from_io(&e))?;
     }
     file.write_all(data).map_err(|e| RpcError::from_io(&e))?;
-    let attr = stat_path(path, false).ok().flatten();
+    let attr = stat_path(path, true).ok().flatten();
     Ok(Response::WriteOk { written: data.len() as u64, attr })
 }
 
+/// Replaces the file PATH resolves to through a temporary and a rename, so a
+/// symlink stays a link. A hard-linked file, or one another user owns, is
+/// truncated in place instead: a rename would split the link or change owner.
 fn write_file_atomic(path: &Path, data: &[u8], mode: Option<u32>) -> Result<Response, RpcError> {
-    let existing_mode = fs::metadata(path).ok().map(|m| m.mode() & 0o7777);
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("tmp");
+    let target = if path.is_symlink() {
+        fs::canonicalize(path).map_err(|e| RpcError::from_io(&e))?
+    } else {
+        path.to_path_buf()
+    };
+    let meta = fs::metadata(&target).ok();
+    if meta.as_ref().is_some_and(|m| !replaceable(m)) {
+        return write_in_place(path, data, None, false, mode);
+    }
+    let mode = mode.or(meta.map(|m| m.mode() & 0o7777));
+    replace_via_temp(&target, data, mode).map_err(|e| RpcError::from_io(&e))?;
+    let attr = stat_path(path, true).ok().flatten();
+    Ok(Response::WriteOk { written: data.len() as u64, attr })
+}
+
+fn replaceable(meta: &fs::Metadata) -> bool {
+    meta.nlink() <= 1 && meta.uid() == rustix::process::geteuid().as_raw()
+}
+
+fn replace_via_temp(target: &Path, data: &[u8], mode: Option<u32>) -> std::io::Result<()> {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let fname = target.file_name().and_then(|s| s.to_str()).unwrap_or("tmp");
     let pid = std::process::id();
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos());
     let tmp = parent.join(format!(".{fname}.romacs-tmp-{pid}-{nanos}"));
+    let res = write_temp(&tmp, data, mode).and_then(|()| fs::rename(&tmp, target));
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
+}
+
+/// Writes DATA to a new file at TMP and syncs it. MODE also goes through
+/// fchmod, which the umask does not filter, so a 0664 file keeps its group bit.
+fn write_temp(tmp: &Path, data: &[u8], mode: Option<u32>) -> std::io::Result<()> {
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
-    if let Some(m) = mode.or(existing_mode) {
+    if let Some(m) = mode {
         opts.mode(m);
     }
-    let write_res = (|| -> std::io::Result<()> {
-        let mut f = opts.open(&tmp)?;
-        f.write_all(data)?;
-        f.flush()?;
-        Ok(())
-    })();
-    if let Err(e) = write_res {
-        let _ = fs::remove_file(&tmp);
-        return Err(RpcError::from_io(&e));
+    let mut f = opts.open(tmp)?;
+    if let Some(m) = mode {
+        f.set_permissions(fs::Permissions::from_mode(m))?;
     }
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(RpcError::from_io(&e));
-    }
-    let attr = stat_path(path, false).ok().flatten();
-    Ok(Response::WriteOk { written: data.len() as u64, attr })
+    f.write_all(data)?;
+    f.sync_all()
 }
 
 pub fn mkdir(path: &Path, parents: bool, mode: Option<u32>) -> Result<Response, RpcError> {
@@ -583,4 +615,61 @@ fn read_proc_info(pid: u32, base: &Path, ids: &IdNames) -> Option<SysProcInfo> {
     };
     let user = ids.user(uid).map_or_else(|| uid.to_string(), str::to_owned);
     Some(SysProcInfo { pid, ppid, uid, user, comm, args, state })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn save(path: &Path, data: &[u8]) {
+        write_file(path, data, None, false, true, None).expect("atomic write");
+    }
+
+    #[test]
+    fn atomic_write_keeps_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        let link = dir.path().join("link");
+        fs::write(&real, b"old").unwrap();
+        symlink(&real, &link).unwrap();
+        let response = write_file(&link, b"new", None, false, true, None).unwrap();
+        let Response::WriteOk { attr: Some(attr), .. } = response else { panic!("missing attributes") };
+        assert_eq!(attr.inode, fs::metadata(&real).unwrap().ino());
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(&real).unwrap(), b"new");
+    }
+
+    #[test]
+    fn atomic_write_does_not_replace_a_dangling_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link");
+        symlink("missing", &link).unwrap();
+        assert!(write_file(&link, b"new", None, false, true, None).is_err());
+        assert_eq!(fs::read_link(link).unwrap(), Path::new("missing"));
+    }
+
+    #[test]
+    fn atomic_write_keeps_mode_under_umask() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f");
+        fs::write(&file, b"old").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o664)).unwrap();
+        let old = rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
+        save(&file, b"new");
+        rustix::process::umask(old);
+        assert_eq!(fs::metadata(&file).unwrap().mode() & 0o7777, 0o664);
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+    }
+
+    #[test]
+    fn atomic_write_keeps_hard_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        fs::write(&a, b"old").unwrap();
+        fs::hard_link(&a, &b).unwrap();
+        save(&a, b"new");
+        assert_eq!(fs::read(&b).unwrap(), b"new");
+        assert_eq!(fs::metadata(&a).unwrap().nlink(), 2);
+    }
 }

@@ -489,7 +489,7 @@ pub(super) fn gate(what: impl FnOnce() -> String) -> io::Result<()> {
 pub fn encoded(data: &[u8]) -> Json {
     match std::str::from_utf8(data) {
         Ok(text) => json!(text),
-        Err(_) => json!({"hex": data.iter().map(|b| format!("{b:02x}")).collect::<String>()}),
+        Err(_) => json!({"hex": crate::digest::hex(data)}),
     }
 }
 
@@ -499,11 +499,6 @@ pub(super) fn path_json(path: &Path) -> Json {
 
 pub(super) fn errno(error: &io::Error) -> Json {
     json!({"errno": error.raw_os_error()})
-}
-
-pub(super) fn sha256(data: &[u8]) -> String {
-    use sha2::Digest;
-    sha2::Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// A file's content as a record: its length and digest, or the error.
@@ -517,7 +512,7 @@ pub(super) fn file_read(path: &Path, result: &io::Result<impl AsRef<[u8]>>) {
         return;
     }
     let result = match result {
-        Ok(data) => json!({"len": data.as_ref().len(), "sha256": sha256(data.as_ref())}),
+        Ok(data) => json!({"len": data.as_ref().len(), "sha256": crate::digest::sha256_hex(data.as_ref())}),
         Err(e) => errno(e),
     };
     if keyed_path(path, "read") {
@@ -637,8 +632,12 @@ fn replay_probe(kind: &str, path: PathBuf) -> Option<()> {
         "readlink" => { let _ = fs::read_link(path); }
         "entry-type" => { let _ = fs::entry_type(&path); }
         "statvfs" => { let _ = fs::statvfs(&std::ffi::CString::new(path.into_os_string().into_vec()).ok()?); }
+        #[cfg(target_os = "linux")]
         "fs-type" => { let _ = fs::filesystem_type(&path); }
+        #[cfg(target_os = "linux")]
         "dir-flags" => { let _ = fs::directory_flags(&path); }
+        #[cfg(target_os = "macos")]
+        "case-sensitive" => { let _ = fs::case_sensitive(&path); }
         "acl" => { let _ = fs::posix_acl(&path); }
         access => {
             let mut words = access.strip_prefix("access ")?.split(' ');

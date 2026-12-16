@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::camera::{
-    CameraCancelled, camera_candidates, camera_occluders, camera_project, camera_target_points,
-    camera_views, camera_visibility, camera_visibility_cancellable,
+    CameraCancelled, camera_candidates, camera_occluders_cancellable, camera_target_points,
+    camera_views_cancellable, camera_visibility_cancellable,
 };
 use super::obj::{ObjError, ObjLimits, ObjMesh, parse_number, parse_obj};
 use super::scene::{
@@ -11,12 +11,20 @@ use super::scene::{
     face_normal, ldexp, remaining_limits, triangle_frame,
 };
 use super::validate::{
-    CameraRequest, SceneBudget, SceneValidationError, format_revision_lisp, parse_manifest,
-    validate_scene_geometry, validate_scene_geometry_cancellable,
+    CameraRequest, ParsedManifest, SceneBudget, SceneValidationError, ValidatedScene,
+    format_revision_lisp, parse_manifest, validate_scene_geometry_cancellable,
 };
 
 fn mesh(text: &str) -> ObjMesh {
     parse_obj(text.as_bytes(), remaining_limits(&[])).unwrap()
+}
+
+fn validate(
+    manifest: ParsedManifest,
+    meshes: &[&ObjMesh],
+    camera: Option<CameraRequest<'_>>,
+) -> Result<ValidatedScene, SceneValidationError> {
+    validate_scene_geometry_cancellable(manifest, meshes, camera, &|| false)
 }
 
 fn assert_vec3_exact(got: [f64; 3], expected: [f64; 3], ctx: &str) {
@@ -80,11 +88,6 @@ fn compensated_triangle_frame_and_barycentric_match_gnosis_numeric() {
 
 #[test]
 fn camera_projection_candidates_and_occlusion() {
-    let p = camera_project([0.0, -90.0, 2.0], [0.0, 0.0, 1.0]);
-    assert!((p[0]).abs() < 1e-12);
-    assert!((p[1] - 1.6).abs() < 1e-12);
-    assert!((p[2]).abs() < 1e-12);
-
     let cands = camera_candidates([10.0, -90.0, 1.0], [25.0, 15.0, 0.1]);
     // Matches gnosis-model-camera-candidates's rounding guard: 1.1 - 1.0 > 0.1 in f64.
     assert_eq!(cands.len(), 6);
@@ -99,7 +102,7 @@ fn camera_projection_candidates_and_occlusion() {
     let target = mesh("v -0.01 -0.01 0\nv 0.01 -0.01 0\nv 0 0.01 0\nf 1 2 3\n");
     let wall = mesh("v 0.05 -0.5 0.5\nv 0.8 -0.5 0.5\nv 0.05 0.5 0.5\nf 1 2 3\n");
     let points = camera_target_points(&target, [0.0; 3], 1.0, None);
-    let occ = camera_occluders(
+    let occ = camera_occluders_cancellable(
         &[&target, &wall],
         0,
         None,
@@ -107,11 +110,14 @@ fn camera_projection_candidates_and_occlusion() {
         1.0,
         &points,
         &[[0.0, 0.0, 1.0], [-25.0, 0.0, 1.0]],
-    );
+        &mut || false,
+    )
+    .unwrap();
     assert_eq!(occ.len(), 1);
-    assert_eq!(camera_visibility(&occ, [0.0, 0.0, 1.0], &points), (4, 4));
-    assert_eq!(camera_visibility(&occ, [-25.0, 0.0, 1.0], &points), (0, 4));
-    let views = camera_views(
+    let visible = |view| camera_visibility_cancellable(&occ, view, &points, &mut || false).unwrap();
+    assert_eq!(visible([0.0, 0.0, 1.0]), (4, 4));
+    assert_eq!(visible([-25.0, 0.0, 1.0]), (0, 4));
+    let views = camera_views_cancellable(
         &[&target, &wall],
         0,
         None,
@@ -120,7 +126,9 @@ fn camera_projection_candidates_and_occlusion() {
         [0.0, 0.0, 1.0],
         [25.0, 0.0, 0.0],
         &points,
-    );
+        &mut || false,
+    )
+    .unwrap();
     assert_eq!(views, vec![[25.0, 0.0, 1.0], [15.0, 0.0, 1.0], [10.0, 0.0, 1.0]]);
 }
 
@@ -133,7 +141,7 @@ fn camera_visibility_handles_over_20k_occluders_without_bailout() {
         triangles: vec![[0, 1, 2]; 25_000],
     };
     let points = camera_target_points(&target, [0.0; 3], 1.0, None);
-    let views = camera_views(
+    let views = camera_views_cancellable(
         &[&target, &wall],
         0,
         None,
@@ -142,7 +150,9 @@ fn camera_visibility_handles_over_20k_occluders_without_bailout() {
         [0.0, 0.0, 1.0],
         [25.0, 0.0, 0.0],
         &points,
-    );
+        &mut || false,
+    )
+    .unwrap();
     assert!(views.contains(&[25.0, 0.0, 1.0]));
     assert!(!views.iter().any(|v| v[0] < 0.0));
 }
@@ -163,7 +173,7 @@ fn manifest_and_scene_validation_covers_v2_targets_and_revision_lisp() {
     }"#;
     let parsed = parse_manifest(json, None, None).unwrap();
     let quad = mesh("v 0 0 0\nv 10 0 0\nv 10 10 0\nv 0 10 0\nf -4 -3 -2 -1\n");
-    let validated = validate_scene_geometry(
+    let validated = validate(
         parsed,
         &[&quad],
         Some(CameraRequest {
@@ -221,8 +231,11 @@ fn scene_budget_and_validate_geometry_enforce_cumulative_vertex_and_triangle_cap
         triangles: vec![[0, 1, 2]],
     };
     let parsed = parse_manifest(two_objects, None, None).unwrap();
-    let err = validate_scene_geometry(parsed, &[&mesh_verts, &mesh_verts], None).unwrap_err();
-    assert!(err.contains("vertices"), "expected vertex cap error, got: {err}");
+    let err = validate(parsed, &[&mesh_verts, &mesh_verts], None).unwrap_err();
+    assert!(
+        matches!(&err, SceneValidationError::Invalid(msg) if msg.contains("vertices")),
+        "expected vertex cap error, got: {err:?}"
+    );
 
     // SceneBudget tracks remaining limits incrementally across repeated or distinct meshes.
     let mut budget = SceneBudget::default();
@@ -240,8 +253,11 @@ fn scene_budget_and_validate_geometry_enforce_cumulative_vertex_and_triangle_cap
         triangles: vec![[0, 1, 2]; tri_half_plus],
     };
     let parsed_tris = parse_manifest(two_objects, None, None).unwrap();
-    let err_tris = validate_scene_geometry(parsed_tris, &[&mesh_tris, &mesh_tris], None).unwrap_err();
-    assert!(err_tris.contains("triangles"), "expected triangle cap error, got: {err_tris}");
+    let err_tris = validate(parsed_tris, &[&mesh_tris, &mesh_tris], None).unwrap_err();
+    assert!(
+        matches!(&err_tris, SceneValidationError::Invalid(msg) if msg.contains("triangles")),
+        "expected triangle cap error, got: {err_tris:?}"
+    );
 
     // Cancellation propagates cleanly from validate_scene_geometry_cancellable.
     let single = br#"{
@@ -266,7 +282,7 @@ fn camera_visibility_and_scene_validation_abort_promptly_inside_camera_scan() {
         triangles: vec![[0, 1, 2]; 2_048],
     };
     let points = camera_target_points(&target, [0.0; 3], 1.0, None);
-    let occ = camera_occluders(
+    let occ = camera_occluders_cancellable(
         &[&target, &wall],
         0,
         None,
@@ -274,7 +290,9 @@ fn camera_visibility_and_scene_validation_abort_promptly_inside_camera_scan() {
         1.0,
         &points,
         &[[0.0, 0.0, 1.0]],
-    );
+        &mut || false,
+    )
+    .unwrap();
     assert_eq!(occ.len(), 2_048);
 
     // Cancel after 3 polls inside camera_visibility_cancellable (entry + 512 triangles),
@@ -338,7 +356,7 @@ fn v2_scenes_project_fallback_object_targets_for_untargeted_meshes() {
     }"#;
     let quad = mesh("v 0 0 0\nv 10 0 0\nv 10 10 0\nv 0 10 0\nf -4 -3 -2 -1\n");
     let views_of = |target_id| {
-        validate_scene_geometry(
+        validate(
             parse_manifest(json, None, None).unwrap(),
             &[&quad, &quad, &quad],
             Some(CameraRequest {
@@ -355,7 +373,7 @@ fn v2_scenes_project_fallback_object_targets_for_untargeted_meshes() {
     // replaces it, and its views are the authored region's.
     assert!(views_of("hyoid").is_ok());
     assert_eq!(
-        views_of("nothing").err().as_deref(),
-        Some("Model target is absent from its pinned scene")
+        views_of("nothing").err(),
+        Some(SceneValidationError::Invalid("Model target is absent from its pinned scene".to_owned()))
     );
 }

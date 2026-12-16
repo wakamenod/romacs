@@ -152,16 +152,6 @@ class ChangedFilter(unittest.TestCase):
         self.write('Cargo.lock')
         self.assertIsNone(changed_filter(self.repo))
 
-    def test_the_crate_rules_and_structural_names_stay_readable_here(self):
-        # tools/dev-check reads them from the gate it loads as a module.
-        import importlib.machinery
-        import importlib.util
-        loader = importlib.machinery.SourceFileLoader('romacs_gate', str(ROOT / 'tools/gate'))
-        gate = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-        loader.exec_module(gate)
-        self.assertEqual((gate.STRUCTURAL, gate.SLOW_RULES), (impact.STRUCTURAL, impact.SLOW_RULES))
-        self.assertEqual(gate.crate_rules({'crates/romacs-display-runtime/src/x.rs'}), impact.CRATE_RULES)
-
 
 if __name__ == '__main__':
     unittest.main()

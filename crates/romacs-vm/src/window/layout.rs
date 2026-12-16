@@ -31,7 +31,7 @@ impl Vm {
     /// height `window--resize-mini-window` prepared (its new pixel size)
     /// while it and the root window's prepared size still fill their height.
     pub(crate) fn resize_mini_window_internal(&mut self, window: Value) -> Result<()> {
-        let w = self.decode_window(window, true, false)?;
+        let w = self.decode_window(window, super::WindowReq::Live)?;
         let frame = self.window(w)?.frame;
         let (minibuffer, root) = { let f = self.frame(frame)?; (f.minibuffer, f.root) };
         if minibuffer != w { return Err("Not a valid minibuffer window".into()); }

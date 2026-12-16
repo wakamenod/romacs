@@ -117,7 +117,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
 
 /// Show `text` in the echo area.
 pub fn show(vm: &mut Vm, message: &str) -> Result<(), String> {
-    let text = serde_json::to_string(message).map_err(|error| error.to_string())?;
+    let text = crate::startup::lisp_string(message);
     vm.set_echo_area_message(Some(message));
     display(vm, &format!("(romacs--echo-display {text})"))
 }

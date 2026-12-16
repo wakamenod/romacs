@@ -23,7 +23,7 @@
 //!    the file stops at its first form that signals. At the pin GNU has no
 //!    per-form fallback in eager mode either: `internal-macroexpand-for-load`
 //!    (macroexp.el:947) signals "Eager macro-expansion failure" and the load
-//!    aborts (measured on GNU 32.0.50, see LOADUP.md). So a file is COMPLETE
+//!    aborts (measured on GNU 32.0.50 with evidence/loadup/gnu-probe/q.el). So a file is COMPLETE
 //!    only if `load` returned normally, which in VM2's loader means every form
 //!    was read and evaluated without error.
 //!
@@ -46,7 +46,7 @@
 //! Load sites are found in loadup.el's text by [`load_sites`]: an open paren,
 //! the symbol `load`, then whitespace, outside strings, comments and character
 //! literals. Their number and names are cross-checked against GNU's own reader
-//! in the evidence (LOADUP.md).
+//! by evidence/loadup/gnu-probe/sites.el.
 use romacs_vm::Vm;
 use std::path::{Path, PathBuf};
 
@@ -555,7 +555,7 @@ pub fn load_path(vm: &mut Vm) -> Result<Vec<String>, String> {
 /// always use C-locale byte order, regardless of the GNU builder's locale.
 /// Non-C GNU builds can order mixed-case/punctuation names differently,
 /// changing load-path precedence; the pin's names agree under en_US.UTF-8
-/// (measured, LOADUP.md).
+/// (measured).
 pub fn update_subdirs(dir: &Path, skip: &[String]) -> Result<SubdirsEl, String> {
     use std::os::unix::ffi::OsStrExt;
     let mut names: Vec<std::ffi::OsString> = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?
@@ -998,7 +998,7 @@ mod tests {
     /// GNU's `lisp/` immediate subdirectories at the pin, in the order GNU's
     /// `build-aux/update-subdirs` writes them into `lisp/subdirs.el`: reverse
     /// glob order, `obsolete` LAST, `term` excluded. Byte-compared against the
-    /// script's own output on this tree in evidence/loadup/LOADUP.md.
+    /// script's own output on this tree.
     const GNU_SUBDIRS: [&str; 17] = [
         "vc", "use-package", "url", "textmodes", "progmodes", "org", "net", "mail",
         "leim", "language", "international", "image", "gnus", "eshell",

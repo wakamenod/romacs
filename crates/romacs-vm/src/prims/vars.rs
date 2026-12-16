@@ -169,8 +169,8 @@ pub(crate) fn function_p(cx: &mut Leaf<'_>, object: Value) -> std::result::Resul
 // every other constant signals setting-constant. A plain variable's value cell
 // is its current binding, a `let' binding included (set_internal); a localized
 // variable's default cell is written whatever buffer is current. VM2 holds
-// both in the slot at the end of the alias chain (Leaf::default_cell_set).
-// Variable watchers are not modelled (ledger/divergences VM2-VARALIAS1).
+// both in the slot at the end of the alias chain (Leaf::default_cell_set),
+// which notifies variable watchers.
 defsubr! { name = "set-default", gnu = "data.c:2130", effect = Global,
 fn set_default(cx, symbol: Value, value: Value) {
     let symbol = self::symbol(cx, symbol)?;

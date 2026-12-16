@@ -109,14 +109,6 @@ impl SyntaxClass {
     pub fn from_code(n: i64) -> Option<SyntaxClass> {
         SyntaxClass::from_gnu_discriminant((n & 0xFF) as u8)
     }
-
-    /// Parse a public syntax class integer, as accepted by
-    /// `syntax-class-to-char`.  Unlike syntax table entries, GNU rejects raw
-    /// integers outside 0..Smax here instead of masking flag bits.
-    pub fn from_plain_code(n: i64) -> Option<SyntaxClass> {
-        let code = u8::try_from(n).ok()?;
-        SyntaxClass::from_gnu_discriminant(code)
-    }
 }
 
 /// Return the GNU standard syntax-table class for an Emacs character

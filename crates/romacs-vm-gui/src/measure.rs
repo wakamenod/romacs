@@ -28,6 +28,13 @@ impl romacs_vm::LayoutHost for Host {
     }
 }
 
+/// The frame's character cell, line height and column width, in the
+/// default face, from the engine that paints.
+pub fn frame_cell(vm: &romacs_vm::Vm, engine: &RefCell<romacs_layout::LayoutEngine>) -> Result<(u32, u32), String> {
+    let face = vm.display_default_face()?;
+    engine.borrow_mut().frame_metrics(&face)
+}
+
 #[cfg(test)]
 mod tests {
     //! The VM's answers for a displayed window against the host's real

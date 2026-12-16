@@ -21,15 +21,41 @@ pub fn set_nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
     set_blocking(fd, false)
 }
 
+/// Whether this system can run worker VMs: their channel is a unix
+/// `SOCK_SEQPACKET` pair, which macOS lacks.
+// HOST(pure): a constant of the system it was built for
+#[must_use]
+pub fn workers_possible() -> bool {
+    cfg!(target_os = "linux")
+}
+
 /// A connected pair of close-on-exec, nonblocking `SOCK_SEQPACKET` sockets:
 /// one packet per `send_packet`, received whole or not at all; a full
-/// buffer makes a send fail with `WouldBlock` rather than wait.
+/// buffer makes a send fail with `WouldBlock` rather than wait. macOS has
+/// no unix `SOCK_SEQPACKET`, so there worker VMs are refused here, before
+/// any process starts.
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
 pub fn socketpair() -> io::Result<(OwnedFd, OwnedFd)> {
-    use rustix::net::{AddressFamily, SocketFlags, SocketType};
     gate(|| "socketpair".into())?;
-    rustix::net::socketpair(AddressFamily::UNIX, SocketType::SEQPACKET, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None).map_err(os)
+    if !workers_possible() {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "worker VMs are not available on this system yet (no SOCK_SEQPACKET)"));
+    }
+    super::platform::socketpair(rustix::net::SocketType::SEQPACKET, true).map_err(os)
 }
+
+/// What a send to a worker passes: no SIGPIPE (macOS's sockets carry
+/// `SO_NOSIGPIPE` instead).
+#[cfg(target_os = "linux")]
+const SEND: rustix::net::SendFlags = rustix::net::SendFlags::NOSIGNAL;
+#[cfg(target_os = "macos")]
+const SEND: rustix::net::SendFlags = rustix::net::SendFlags::empty();
+
+/// What a receive from a worker passes: descriptors close-on-exec as they
+/// arrive, which only Linux can ask.
+#[cfg(target_os = "linux")]
+const RECEIVE: rustix::net::RecvFlags = rustix::net::RecvFlags::CMSG_CLOEXEC;
+#[cfg(target_os = "macos")]
+const RECEIVE: rustix::net::RecvFlags = rustix::net::RecvFlags::empty();
 
 /// BYTES as one packet on SOCKET, with FD passed beside it (`SCM_RIGHTS`);
 /// `WouldBlock` when the peer's buffer is full (a bounded queue).
@@ -41,7 +67,7 @@ pub fn send_packet(socket: BorrowedFd<'_>, bytes: &[u8], fd: Option<BorrowedFd<'
 
 /// `send_packet`'s sendmsg.
 fn sendmsg_packet(socket: BorrowedFd<'_>, bytes: &[u8], fd: Option<BorrowedFd<'_>>) -> io::Result<()> {
-    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage};
     let fds = fd.as_slice();
     let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut control = SendAncillaryBuffer::new(&mut space);
@@ -49,7 +75,7 @@ fn sendmsg_packet(socket: BorrowedFd<'_>, bytes: &[u8], fd: Option<BorrowedFd<'_
         control.push(SendAncillaryMessage::ScmRights(fds));
     }
     loop {
-        match rustix::net::sendmsg(socket, &[io::IoSlice::new(bytes)], &mut control, SendFlags::NOSIGNAL) {
+        match rustix::net::sendmsg(socket, &[io::IoSlice::new(bytes)], &mut control, SEND) {
             Ok(_) => return Ok(()),
             Err(rustix::io::Errno::INTR) => {}
             Err(error) => return Err(os(error)),
@@ -63,12 +89,12 @@ fn sendmsg_packet(socket: BorrowedFd<'_>, bytes: &[u8], fd: Option<BorrowedFd<'_
 // HOST(block): one packet, consumed; an inherited socket whose O_NONBLOCK could not be set can wait
 // (rule 2); on socketpair's nonblocking sockets it never does: a take. SCM_RIGHTS fds are part of it
 pub fn recv_packet(socket: BorrowedFd<'_>, capacity: usize) -> io::Result<Option<(Vec<u8>, Vec<OwnedFd>)>> {
-    use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags};
+    use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, ReturnFlags};
     let mut bytes = vec![0u8; capacity];
     let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(8))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let received = loop {
-        match rustix::net::recvmsg(socket, &mut [io::IoSliceMut::new(&mut bytes)], &mut control, RecvFlags::CMSG_CLOEXEC) {
+        match rustix::net::recvmsg(socket, &mut [io::IoSliceMut::new(&mut bytes)], &mut control, RECEIVE) {
             Ok(received) => break received,
             Err(rustix::io::Errno::INTR) => {}
             Err(error) => return Err(os(error)),
@@ -106,7 +132,7 @@ pub fn pidfd_send_signal(pidfd: BorrowedFd<'_>, signal: i32, group: bool) -> io:
 pub fn set_parent_death_signal(signal: i32) -> io::Result<()> {
     gate(|| "pdeathsig".into())?;
     let signal = rustix::process::Signal::from_named_raw(signal).ok_or_else(|| io::Error::from_raw_os_error(libc::EINVAL))?;
-    rustix::process::set_parent_process_death_signal(Some(signal)).map_err(os)
+    super::platform::parent_death_signal(signal).map_err(os)
 }
 
 // HOST(pure): a process, user or system query
@@ -189,10 +215,9 @@ pub fn limit_termination(seconds: u32) {
 // HOST(acquisition): installs the SIGUSR1 and SIGTERM handlers and makes the wake pipe
 pub fn catch_isolate_signals() -> io::Result<()> {
     if WAKE_READ.load(Ordering::SeqCst) < 0 {
-        use rustix::pipe::PipeFlags;
         use std::os::fd::IntoRawFd;
         gate(|| "isolate wake pipe".into())?;
-        let (read, write) = rustix::pipe::pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).map_err(os)?;
+        let (read, write) = super::platform::pipe(true).map_err(os)?;
         // For the process's life: a handler may write to it at any time.
         WAKE_WRITE.store(write.into_raw_fd(), Ordering::SeqCst);
         WAKE_READ.store(read.into_raw_fd(), Ordering::SeqCst);
@@ -344,7 +369,10 @@ static FORKED: AtomicBool = AtomicBool::new(false);
 /// caller (/proc/self/task): those a fork from the caller would lose.
 // HOST(pure): reads /proc/self/task
 pub fn other_threads() -> io::Result<Vec<i32>> {
-    let (main, caller) = (std::process::id() as i32, rustix::thread::gettid().as_raw_nonzero().get());
+    if cfg!(target_os = "macos") {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "listing a process's threads is not available on this system"));
+    }
+    let (main, caller) = (std::process::id() as i32, sys::thread_id());
     let mut others = Vec::new();
     for entry in std::fs::read_dir("/proc/self/task")? {
         let tid = entry?.file_name().to_string_lossy().parse::<i32>().map_err(io::Error::other)?;
@@ -401,6 +429,11 @@ impl Drop for RestoreForkMask {
 /// (`_exit`), and ends at once if that thread was gone before it could ask.
 // HOST(acquisition): starts a child process (a spawn)
 pub(crate) fn fork_threaded() -> io::Result<i32> {
+    // macOS has no parent-death signal, without which the child could
+    // outlive the thread: no fork there.
+    if cfg!(target_os = "macos") {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "a fork that dies with its thread is not available on this system"));
+    }
     let parent = std::process::id();
     let pid = crate::world::arena::across_fork(|| romacs_allocator::file_heap::lazily(fork))?;
     if pid == 0 && (set_parent_death_signal(libc::SIGKILL).is_err() || std::os::unix::process::parent_id() != parent) {
@@ -456,11 +489,12 @@ pub fn forked_child_reset(zygote: i32) -> io::Result<()> {
 /// The calling thread's id.
 // HOST(pure): a process, user or system query
 pub fn thread_id() -> i32 {
-    crate::host_calls::counted("tid", || rustix::thread::gettid().as_raw_nonzero().get())
+    crate::host_calls::counted("tid", sys::thread_id)
 }
 
 /// The processors thread TID may run on: how many, and a digest of which;
 /// None once it is gone.
+#[cfg(target_os = "linux")]
 // HOST(pure): a process, user or system query
 pub fn thread_affinity(tid: i32) -> Option<(u32, u64)> {
     use std::hash::{Hash, Hasher};
@@ -473,6 +507,12 @@ pub fn thread_affinity(tid: i32) -> Option<(u32, u64)> {
     }
     Some((count, digest.finish()))
 }
+
+/// None: macOS binds no thread to processors.
+#[cfg(target_os = "macos")]
+#[must_use]
+// HOST(pure): a process, user or system query
+pub fn thread_affinity(_tid: i32) -> Option<(u32, u64)> { None }
 
 /// PID's proportional set size, in kilobytes (/proc/PID/smaps_rollup);
 /// None once it is gone.

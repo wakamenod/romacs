@@ -916,8 +916,7 @@ all transcripts."
   "The source of the machine a new thread runs on: local when alone, else read."
   (let* ((board (or romacs-agent-board--drawn-source romacs-agent-board-source))
          (shown (and (not (eq board 'drawing)) (romacs-agent-board-source-machine board))))
-    (if (not (or shown (romacs-agent-machines-other) (bound-and-true-p romacs-agent-remote-hosts)
-                 (bound-and-true-p romacs-agent-remote-host)))
+    (if (not (or shown (romacs-agent-machines-other) (bound-and-true-p romacs-agent-remote-hosts)))
         romacs-agent-log-local
       (require 'romacs-agent-remote)
       (let* ((here (or (car (romacs-agent-machine-here)) (system-name)))
@@ -1074,13 +1073,6 @@ A parent:ID term matches threads directly delegated by session ID."
       (unless (frame-parameter (window-frame window) 'no-accept-focus)
         (unless (eq (window-frame window) (selected-frame)) (select-frame-set-input-focus (window-frame window)))
         (select-window window)))))
-
-(defun romacs-agent-board-open-threads (session)
-  "Show the agent board filtered to threads delegated by SESSION."
-  (with-current-buffer (romacs-agent-board--buffer)
-    (setq romacs-agent-board--words (list (concat "parent:" (romacs-agent-id session)))
-          romacs-agent-board--settled nil))
-  (romacs-agent-board--show))
 
 ;;;###autoload
 (defun romacs-agents ()

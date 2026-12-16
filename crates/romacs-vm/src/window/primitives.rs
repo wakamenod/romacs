@@ -2,7 +2,7 @@
 //! focused helpers so every function stays small and legible.
 use romacs_core::window_geometry;
 
-use super::SELECTED;
+use super::{SELECTED, WindowReq};
 use crate::{Primitive, Result, Value, Vm, data::Object};
 
 fn window_primitive_arity_ok(p: Primitive, n: usize) -> bool {
@@ -36,23 +36,20 @@ impl Vm {
         if p == Primitive::WindowResizeApply {
             return self.prim_window_resize_apply(args[0], args[1]);
         }
-        let live = matches!(
-            p,
+        let req = match p {
             Primitive::SetWindowPoint
-                | Primitive::SetWindowStart
-                | Primitive::WindowPoint
-                | Primitive::WindowStart
-                | Primitive::SetWindowMargins
-                | Primitive::WindowMargins
-        );
-        let dead_ok = matches!(
-            p,
+            | Primitive::SetWindowStart
+            | Primitive::WindowPoint
+            | Primitive::WindowStart
+            | Primitive::SetWindowMargins
+            | Primitive::WindowMargins => WindowReq::Live,
             Primitive::DeleteWindowInternal
-                | Primitive::WindowParameter
-                | Primitive::SetWindowParameter
-                | Primitive::WindowBuffer
-        );
-        let v = self.decode_window(args[0], live, dead_ok)?;
+            | Primitive::WindowParameter
+            | Primitive::SetWindowParameter
+            | Primitive::WindowBuffer => WindowReq::Any,
+            _ => WindowReq::Valid,
+        };
+        let v = self.decode_window(args[0], req)?;
         let value = self.dispatch_window_primitive(p, v, args)?;
         if matches!(
             p,

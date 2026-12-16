@@ -207,20 +207,29 @@ def _handle_read_file(path, offset, max_bytes, if_hash):
 
 def _handle_write_file(path, data_b64, offset, append, atomic, mode):
     data = base64.b64decode(data_b64)
-    if atomic and not append and offset is None:
-        existing_mode = None
+    replace = atomic and not append and offset is None
+    if replace:
+        link = os.path.islink(path)
+        if link:
+            path = os.path.realpath(path)
         try:
-            existing_mode = stat.S_IMODE(os.stat(path).st_mode)
-        except OSError:
-            pass
+            meta = os.stat(path)
+        except FileNotFoundError:
+            if link:
+                raise
+            meta = None
+        replace = meta is None or (meta.st_nlink == 1 and meta.st_uid == os.geteuid())
+    if replace:
+        existing_mode = stat.S_IMODE(meta.st_mode) if meta else 0o644
         parent = os.path.dirname(path) or "."
         tmp = os.path.join(parent, f".{os.path.basename(path)}.romacs-tmp-{os.getpid()}-{time.time_ns()}")
         try:
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode if mode is not None else (existing_mode or 0o644))
-            try:
-                os.write(fd, data)
-            finally:
-                os.close(fd)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode if mode is not None else existing_mode)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                if mode is not None or meta:
+                    os.fchmod(fd, mode if mode is not None else existing_mode)
             os.replace(tmp, path)
         except Exception:
             try:
@@ -231,13 +240,11 @@ def _handle_write_file(path, data_b64, offset, append, atomic, mode):
     else:
         flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else (0 if offset is not None else os.O_TRUNC))
         fd = os.open(path, flags, mode if mode is not None else 0o644)
-        try:
+        with os.fdopen(fd, "wb") as stream:
             if offset is not None:
-                os.lseek(fd, offset, os.SEEK_SET)
-            os.write(fd, data)
-        finally:
-            os.close(fd)
-    return {"WriteOk": {"written": len(data), "attr": _stat_attr(path, False)}}
+                stream.seek(offset)
+            stream.write(data)
+    return {"WriteOk": {"written": len(data), "attr": _stat_attr(path, True)}}
 
 
 def _handle_exec(p, cancel_ev):

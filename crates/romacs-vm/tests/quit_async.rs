@@ -3,6 +3,7 @@
 //! maybe_quit acts on it at its safepoints, honouring `inhibit-quit' and
 //! `throw-on-input'. Each press here comes from another thread, as the GUI's
 //! render thread sends it, and must end the evaluation within 100 ms.
+use romacs_display_protocol::frame_time::EventTime;
 use romacs_vm::{CommandEvent, HostEvent, HostFrame, HostInput, QuitSignal, Vm, WindowEnd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +26,11 @@ fn eval(vm: &mut Vm, source: &str) -> String {
 
 /// Press C-g PRESSES times, AFTER from now and then every 50 ms; the
 /// moment of the last press.
+/// The host's event-loop time now.
+fn now() -> EventTime {
+    EventTime::from_observed_instant(Instant::now())
+}
+
 fn press(signal: &Arc<QuitSignal>, after: Duration, presses: usize) -> std::thread::JoinHandle<Instant> {
     let signal = signal.clone();
     std::thread::spawn(move || {
@@ -704,11 +710,11 @@ fn a_read_is_waiting_only_while_it_blocks() {
     impl HostInput for Watching {
         fn input_pending(&mut self) -> bool { false }
         fn redisplay(&mut self, _: HostFrame) -> Result<Vec<WindowEnd>, String> {
-            self.1.lock().unwrap().push(("redisplay", self.0.busy_for().is_some()));
+            self.1.lock().unwrap().push(("redisplay", !self.0.busy_marks(now()).is_empty()));
             Ok(Vec::new())
         }
         fn next_event(&mut self, _: Option<Duration>) -> Result<HostEvent, String> {
-            self.1.lock().unwrap().push(("wait", self.0.busy_for().is_some()));
+            self.1.lock().unwrap().push(("wait", !self.0.busy_marks(now()).is_empty()));
             Ok(HostEvent::Key(CommandEvent::Character(120)))
         }
     }
@@ -718,7 +724,7 @@ fn a_read_is_waiting_only_while_it_blocks() {
     vm.set_host_input(Some(Box::new(Watching(signal.clone(), seen.clone()))));
     assert_eq!(eval(&mut vm, "(read-event)"), "120");
     assert_eq!(*seen.lock().unwrap(), [("redisplay", true), ("wait", false)]);
-    assert!(signal.busy_for().is_some(), "busy again after the read");
+    assert!(!signal.busy_marks(now()).is_empty(), "busy again after the read");
 }
 
 /// Lisp a host runs while it waits for a key: a C-g that ends it, waiting
@@ -932,7 +938,7 @@ fn key_read_hook_is_not_busy_for_cg() {
     presser.join().unwrap();
     assert!(!saw_taken.load(std::sync::atomic::Ordering::Acquire), "C-g during key-read hook must queue, not interrupt");
     assert_eq!(got, "[3 7]");
-    assert!(signal.busy_for().is_some(), "outer busy state restored after keyseq read");
+    assert!(!signal.busy_marks(now()).is_empty(), "outer busy state restored after keyseq read");
 }
 
 /// S2: a looping `romacs--key-read-functions` hook runs in a `NonCommand`
@@ -962,7 +968,7 @@ fn looping_key_read_hook_quits_on_second_press() {
     assert!(!first, "first C-g queues during key-read hook");
     assert!(second, "second C-g force-quits looping key-read hook");
     assert_eq!(got, "hook-quitted");
-    assert!(signal.busy_for().is_none(), "idle state restored after keyseq read");
+    assert!(signal.busy_marks(now()).is_empty(), "idle state restored after keyseq read");
 }
 
 /// S3: a timer running inside `(read-event)` during a busy command runs in a
@@ -1008,7 +1014,7 @@ fn timer_inside_read_event_during_command_defers_first_cg() {
     let taken = presser.join().unwrap();
     assert!(!taken, "first C-g during timer inside read-event must queue, not interrupt");
     assert_eq!(got, "(read-quit t)");
-    assert!(signal.busy_for().is_some(), "outer command busy state restored");
+    assert!(!signal.busy_marks(now()).is_empty(), "outer command busy state restored");
 }
 
 /// S4: a runaway non-command loop that repeatedly calls `(read-event nil nil 0)`

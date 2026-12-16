@@ -31,7 +31,7 @@ impl Exit {
 
 /// Say END's line and end the process with its status.
 pub fn finish(end: Exit) -> ! {
-    eprintln!("{}", end.line());
+    romacs_vm_gui::stderr::line(&end.line());
     // The render thread's counters, for a harness that names a file.
     if let Some(path) = std::env::var_os("ROMACS_FRAME_STATS") {
         let _ = std::fs::write(path, format!("{:#?}\n", romacs_display_runtime::frame_metrics_snapshot()));

@@ -51,7 +51,6 @@ sha1 = "0.11"
 zeroize = "1.9"
 # decompress.c zlib-decompress-region: raw DEFLATE under hand-parsed gzip/zlib framing.
 flate2.workspace = true
-unicode-segmentation = "1.13.2"
 # Narrow ICU4X casing provider: simple scalar + contextual full-string Unicode.
 icu_casemap = "=2.3.0"
 icu_locale_core = "=2.3.0"
@@ -91,6 +90,10 @@ bytemuck = { workspace = true, features = ["min_const_generics"] }
 errno = "0.3"
 # _exit(2), safe and async-signal-safe (host/sys.rs exit_at_once).
 signal-hook = { version = "0.4", default-features = false }
+
+# macOS's entropy (getentropy), which rustix's rand lacks there.
+[target.'cfg(target_os = "macos")'.dependencies]
+getrandom.workspace = true
 
 [build-dependencies]
 sha2 = "0.11"

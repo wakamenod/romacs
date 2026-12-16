@@ -29,14 +29,7 @@ from collections import namedtuple
 from pathlib import Path, PurePosixPath
 
 LONG_FUNCTION_LINES = 40
-# The ratchet warns before it holds: its findings fail a check only once
-# ENFORCING is true, from ENFORCED_FROM on, so the branches in flight when it
-# came are told, not bounced.
-ENFORCING = False
-ENFORCED_FROM = '2026-11-23 06:00'
 KIND = 'long_functions'
-# The findings the switch holds: these Lisp ones, and tools/lib/rust_functions.py's.
-WARNED = (f'{KIND}: ', 'long_rust_functions: ')
 DEFINERS = frozenset(('defun', 'defmacro', 'defsubst', 'cl-defun', 'cl-defmacro', 'cl-defsubst',
                       'cl-defmethod', 'cl-defgeneric', 'cl-iter-defun', 'iter-defun', 'define-inline',
                       'define-minor-mode', 'define-globalized-minor-mode', 'define-derived-mode'))
@@ -369,15 +362,6 @@ def rises(base, tree, base_keys=None, tree_keys=None, limit=LONG_FUNCTION_LINES,
                      f'merge-base; new: {", ".join(f"{name} ({place})" for _, place, name in new)}; '
                      f'fix: split each into functions of one job, or {declare}')
     return grown
-
-
-def held(findings):
-    """(failing, warned) of a check's FINDINGS: the long-function ones only
-    warn until ENFORCING."""
-    if ENFORCING:
-        return list(findings), []
-    ours = [f for f in findings if f.startswith(WARNED)]
-    return [f for f in findings if f not in ours], ours
 
 
 # Reading a tree: the working tree, or a commit's objects.

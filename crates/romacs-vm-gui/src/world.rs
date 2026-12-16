@@ -94,9 +94,9 @@ impl LaunchFont {
     /// The default face's spec, and the frame's `font-parameter' naming
     /// the font as given, each as Lisp.
     fn parts(&self) -> (String, String) {
-        let family = lisp_string(&self.family);
+        let family = startup::lisp_string(&self.family);
         (format!("((t (:family {family} :height {})))", self.points * 10),
-         format!("(modify-frame-parameters nil '((font-parameter . {})))", lisp_string(&format!("{}-{}", self.family, self.points))))
+         format!("(modify-frame-parameters nil '((font-parameter . {})))", startup::lisp_string(&format!("{}-{}", self.family, self.points))))
     }
 
     /// The font declared before GNU's Lisp, whose own `defface' (custom.el)
@@ -116,7 +116,7 @@ impl LaunchFont {
         let (spec, frame) = self.parts();
         format!("(progn (put 'default 'face-defface-spec '{spec}) \
                  (dolist (frame (frame-list)) (set-face-attribute 'default frame :family {} :height {})) {frame})",
-                lisp_string(&self.family), self.points * 10)
+                startup::lisp_string(&self.family), self.points * 10)
     }
 }
 
@@ -263,22 +263,28 @@ fn build_and_exit(world: &World) -> ! {
     std::process::exit(if result.is_ok() { 0 } else { 1 })
 }
 
-/// The warning a session shows once when its world store cannot be used
-/// and it boots from source: REASON names the path and what is wrong. The
+/// What a session says once when its world store cannot be used and it
+/// boots from source (`store_note_form`), on this system.
+pub fn store_warning_form(reason: &str) -> String {
+    store_note_form(reason, romacs_vm::host::world_images_possible())
+}
+
+/// The form that says why a session booted from source. Where IMAGES are
+/// possible, a warning: REASON names the path and what is wrong. The
 /// store's checks keep a directory another local user owns, or could swap,
 /// from handing this session an image of theirs, which runs as code.
-pub fn store_warning_form(reason: &str) -> String {
+/// Without them booting from source is the only start, as with
+/// ROMACS_WORLD=off, and a line in *Messages* says so, unshown.
+fn store_note_form(reason: &str, images: bool) -> String {
+    if !images {
+        return "(let ((inhibit-message t)) (message \"Romacs started from source: this system has no world images yet\"))".to_owned();
+    }
     let message = format!(
         "Romacs started from source, without its saved world, because {reason}. \
          A world store holds images this session runs as code, so Romacs uses one only where no one else \
          can change it or the directories above it. To fix it, correct the ownership or permissions named \
          above, or give the store a directory of your own with --world-store DIR or XDG_CACHE_HOME.");
-    format!("(display-warning 'romacs-world {} :warning)", lisp_string(&message))
-}
-
-/// TEXT in Lisp's string read syntax.
-fn lisp_string(text: &str) -> String {
-    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+    format!("(display-warning 'romacs-world {} :warning)", startup::lisp_string(&message))
 }
 
 /// `--world-census`: the census (`romacs_vm::world::image::census`) of the
@@ -389,11 +395,17 @@ mod tests {
 
     #[test]
     fn an_unusable_store_says_why_and_how_to_fix_it() {
-        let form = store_warning_form("/tmp/x is writable by others and not sticky");
+        let form = store_note_form("/tmp/x is writable by others and not sticky", true);
         assert!(form.starts_with("(display-warning 'romacs-world \"Romacs started from source"), "{form}");
         assert!(form.contains("because /tmp/x is writable by others and not sticky.") && form.contains("--world-store DIR"), "{form}");
         // A reason's quotes and backslashes stay inside the one string.
-        assert!(store_warning_form(r#"/a "b" \c"#).contains(r#"/a \"b\" \\c"#));
+        assert!(store_note_form(r#"/a "b" \c"#, true).contains(r#"/a \"b\" \\c"#));
+    }
+
+    #[test]
+    fn without_world_images_a_source_start_is_a_quiet_line_in_messages() {
+        let form = store_note_form("world images are not available on this system", false);
+        assert!(form.starts_with("(let ((inhibit-message t)) (message ") && !form.contains("display-warning"), "{form}");
     }
 
     #[test]
@@ -408,6 +420,8 @@ mod tests {
         assert_eq!(default_store(env(&[])), None);
     }
 
+    // A world key needs world images, which macOS lacks (`host::open_own_executable`).
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_builder_gets_the_recipe_and_an_absolute_store_whatever_the_launch_was_given() {
         let scratch = std::env::temp_dir().join(format!("romacs-gui-world-{}", std::process::id()));
@@ -428,6 +442,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&scratch);
     }
 
+    // A world key needs world images, which macOS lacks (`host::open_own_executable`).
+    #[cfg(target_os = "linux")]
     #[test]
     fn deleting_or_restoring_a_lisp_subdir_changes_the_world_key() {
         let scratch = std::env::temp_dir().join(format!("romacs-world-subdirs-{}", std::process::id()));

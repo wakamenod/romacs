@@ -99,9 +99,8 @@ pub struct CandidateFilter {
 
 /// Open `root` as a directory fd, or `None` when `root` does not exist.
 fn open_root(root: &Path) -> io::Result<Option<OwnedFd>> {
-    let flags = rustix::fs::OFlags::PATH | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC;
     // HOST(rustix::file, acquisition): open agent state root directory for relative statx and reads
-    match rustix::fs::open(root, flags, rustix::fs::Mode::empty()) {
+    match rustix::fs::open(root, super::stat::ROOT, rustix::fs::Mode::empty()) {
         Ok(fd) => Ok(Some(fd)),
         Err(rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR) => Ok(None),
         Err(err) => Err(io::Error::from(err)),
@@ -110,15 +109,12 @@ fn open_root(root: &Path) -> io::Result<Option<OwnedFd>> {
 
 /// Read the `mtime` of `rel` under `root_fd` using `statx`, or `None` if absent.
 fn statx_mtime(root_fd: &OwnedFd, rel: &str) -> Option<Stamp> {
-    // HOST(rustix::file, pure): read session metadata mtime without opening the file
-    let st = rustix::fs::statx(root_fd, rel, rustix::fs::AtFlags::empty(), rustix::fs::StatxFlags::MTIME).ok()?;
-    Some((st.stx_mtime.tv_sec, i64::from(st.stx_mtime.tv_nsec)))
+    super::stat::at(root_fd, rel, super::stat::Want::Mtime).map(|st| st.mtime)
 }
 
 /// Whether `rel` exists under `root_fd`.
 fn statx_exists(root_fd: &OwnedFd, rel: &str) -> bool {
-    // HOST(rustix::file, pure): check presence of session marker file without opening it
-    rustix::fs::statx(root_fd, rel, rustix::fs::AtFlags::empty(), rustix::fs::StatxFlags::TYPE).is_ok()
+    super::stat::at(root_fd, rel, super::stat::Want::Type).is_some()
 }
 
 /// Read raw bytes of `rel` under `root_fd` into `buf`, returning true on success.
@@ -192,15 +188,6 @@ pub fn list_ids(root: &Path, prefix: Option<&str>) -> io::Result<Vec<String>> {
     Ok(ids)
 }
 
-/// Parse Linux `/proc/<pid>/stat` into `(state_byte, starttime_ticks)`.
-fn parse_proc_stat(text: &str) -> Option<(u8, u64)> {
-    let after = text.rsplit_once(')')?.1;
-    let mut fields = after.split_whitespace();
-    let state = fields.next()?.as_bytes().first().copied()?;
-    let start_ticks = fields.nth(18)?.parse().ok()?;
-    Some((state, start_ticks))
-}
-
 fn host_pid(host: &Json) -> Option<u32> {
     if let Some(pid) = host.get("pid").and_then(Json::as_u64).and_then(|p| u32::try_from(p).ok()) {
         return Some(pid);
@@ -212,24 +199,13 @@ fn host_pid(host: &Json) -> Option<u32> {
 }
 
 /// One liveness rule for every harness: a host with a PID in `host.json` or
-/// `hostRun` is alive iff `/proc/<pid>/stat` exists, is not zombie/dead, and
-/// matches `host.json`'s `startTime` when recorded.
+/// `hostRun` is alive iff that process runs and started at `host.json`'s
+/// `startTime` when recorded (`stat::process_alive`).
 fn host_pid_alive(host: &Json) -> bool {
     let Some(pid) = host_pid(host) else {
         return true;
     };
-    let path = format!("/proc/{pid}/stat");
-    // HOST(std::fs, pure): check supervisor liveness and start time in /proc
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let Some((state, start_ticks)) = parse_proc_stat(&text) else {
-        return false;
-    };
-    if matches!(state, b'Z' | b'X') {
-        return false;
-    }
-    host.get("startTime").and_then(Json::as_u64).is_none_or(|expected| start_ticks == expected)
+    super::stat::process_alive(pid, host.get("startTime").and_then(Json::as_u64))
 }
 
 fn read_valid_status(
@@ -634,10 +610,7 @@ pub fn read_all<S: BuildHasher + Sync>(root: &Path, parent: Option<&str>, exclud
 
 /// Read `(mtime, ino, size)` of `rel` under `root_fd` in one `statx` call.
 fn statx_meta(root_fd: &OwnedFd, rel: &str) -> Option<(Stamp, u64, u64)> {
-    let mask = rustix::fs::StatxFlags::MTIME | rustix::fs::StatxFlags::INO | rustix::fs::StatxFlags::SIZE;
-    // HOST(rustix::file, pure): read session metadata mtime, inode and size without opening the file
-    let st = rustix::fs::statx(root_fd, rel, rustix::fs::AtFlags::empty(), mask).ok()?;
-    Some(((st.stx_mtime.tv_sec, i64::from(st.stx_mtime.tv_nsec)), st.stx_ino, st.stx_size))
+    super::stat::at(root_fd, rel, super::stat::Want::Meta).map(|st| (st.mtime, st.ino, st.size))
 }
 
 const WATCHED_SUFFIXES: [&str; 6] = [
@@ -931,8 +904,11 @@ mod tests {
         assert_eq!(page2.more, 0);
     }
 
+    /// Linux's: it reads the test's own start time from /proc.
+    #[cfg(target_os = "linux")]
     #[test]
     fn dead_and_reused_host_pid_resolves_to_ended() {
+        use super::super::stat::parse_proc_stat;
         assert_eq!(
             parse_proc_stat("42 (romacs (agent)) S 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 123456 0"),
             Some((b'S', 123_456))

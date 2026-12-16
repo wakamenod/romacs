@@ -188,7 +188,9 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A session whose `spell` buffer, set up by SETUP, is checked against
-    /// a dictionary of `hello`, with the loop's wake counted.
+    /// a dictionary of `hello`, with the loop's wake counted. An accepted
+    /// word is the process's, so a word one test accepts no other expects
+    /// marked.
     struct Session { vm: Vm, woken: std::sync::Arc<AtomicUsize>, buffer: Value, dir: std::path::PathBuf }
 
     impl Session {
@@ -279,7 +281,7 @@ mod tests {
     /// a line's newline does not reach the line after it.
     #[test]
     fn a_folded_word_gets_no_mark() {
-        let mut s = Session::new("folded", r#"(insert "hello\nqwzx\nvbnq\n") (put-text-property 7 11 'invisible t) (goto-char 1)"#);
+        let mut s = Session::new("folded", r#"(insert "hello\nqwzx\njkzq\n") (put-text-property 7 11 'invisible t) (goto-char 1)"#);
         s.shown(0);
         assert!(s.settle(), "the answers changed the marks");
         let errors = s.vm.eval_source(r#"(with-current-buffer "spell" (romacs-spell-errors (point-min) (point-max)))"#)

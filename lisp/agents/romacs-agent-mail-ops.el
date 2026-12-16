@@ -283,13 +283,13 @@ Never loads `romacs-mail' when it is not already loaded."
 (defun romacs-agent-mail--search (arguments)
   "Search, filter, or count mail threads according to ARGUMENTS."
   (require 'romacs-mail)
-  (let ((opts (list :limit (max 1 (min 100 (or (romacs-agent-mail--arg arguments "limit") 20)))
-                    :offset (max 0 (or (romacs-agent-mail--arg arguments "offset") 0))
+  (let ((opts (list :limit (max 1 (min 100 (or (romacs-mcp-arg arguments "limit") 20)))
+                    :offset (max 0 (or (romacs-mcp-arg arguments "offset") 0))
                     :has-attach (romacs-agent-mail--bool-arg arguments "has_attachment")
                     :count-only (eq (romacs-agent-mail--bool-arg arguments "count_only") t)
                     :want-hits (not (eq (romacs-agent-mail--bool-arg arguments "hits") :false))
                     :show (eq (romacs-agent-mail--bool-arg arguments "show") t)))
-        (need-folders (not (null (romacs-agent-mail--arg arguments "account")))))
+        (need-folders (not (null (romacs-mcp-arg arguments "account")))))
     (romacs-agent-mail--defer
      romacs-agent-mail--rpc-timeout
      (lambda (resolve reject)
@@ -304,8 +304,8 @@ Never loads `romacs-mail' when it is not already loaded."
 (defun romacs-agent-mail--contacts (arguments)
   "Search known contacts in the mail index by name or address."
   (require 'romacs-mail)
-  (let ((query (or (romacs-agent-mail--arg arguments "query") ""))
-        (limit (max 1 (min 50 (or (romacs-agent-mail--arg arguments "limit") 20)))))
+  (let ((query (or (romacs-mcp-arg arguments "query") ""))
+        (limit (max 1 (min 50 (or (romacs-mcp-arg arguments "limit") 20)))))
     (romacs-agent-mail--defer
      romacs-agent-mail--rpc-timeout
      (lambda (resolve reject)
@@ -324,9 +324,9 @@ Never loads `romacs-mail' when it is not already loaded."
   "Return `(QUERY . DEFAULT-SHOWN)' for `mail_tag' ARGUMENTS and FOLDERS."
   (let* ((tids (append (romacs-agent-mail--int-list arguments "thread")
                        (romacs-agent-mail--int-list arguments "threads")))
-         (mid (romacs-agent-mail--arg arguments "message"))
+         (mid (romacs-mcp-arg arguments "message"))
          (rfc-id (romacs-agent-mail--nonempty-arg arguments "message_id"))
-         (has-filter (cl-some (lambda (k) (not (null (romacs-agent-mail--arg arguments k))))
+         (has-filter (cl-some (lambda (k) (not (null (romacs-mcp-arg arguments k))))
                               '("query" "from" "to" "subject" "text" "tags" "exclude_tags"
                                 "folder" "account" "date" "unread" "flagged"))))
     (cond
@@ -368,7 +368,7 @@ Never loads `romacs-mail' when it is not already loaded."
   (pcase-let* ((`(,add . ,remove) (romacs-agent-mail--action-tags arguments))
                (dry-run (eq (romacs-agent-mail--bool-arg arguments "dry_run") t))
                (shown-arg (romacs-agent-mail--bool-arg arguments "shown"))
-               (need-folders (not (null (romacs-agent-mail--arg arguments "account")))))
+               (need-folders (not (null (romacs-mcp-arg arguments "account")))))
     (romacs-agent-mail--defer
      romacs-agent-mail--rpc-timeout
      (lambda (resolve reject)
@@ -397,9 +397,9 @@ Never loads `romacs-mail' when it is not already loaded."
 
 (defun romacs-agent-mail--fetch-target-message (arguments on-msg on-err)
   "Fetch the target message for reply/forward in ARGUMENTS and pass it to ON-MSG."
-  (let* ((mid (romacs-agent-mail--arg arguments "message"))
+  (let* ((mid (romacs-mcp-arg arguments "message"))
          (rfc-id (romacs-agent-mail--nonempty-arg arguments "message_id"))
-         (tid (romacs-agent-mail--arg arguments "thread")))
+         (tid (romacs-mcp-arg arguments "thread")))
     (when (and (null mid) rfc-id)
       (setq mid (or (romacs-agent-mail--db-row-id (romacs-mail-index-db) rfc-id)
                     (user-error "No indexed message with Message-ID %s" rfc-id))))
@@ -417,9 +417,9 @@ Never loads `romacs-mail' when it is not already loaded."
 (defun romacs-agent-mail--draft (arguments)
   "Create, list, get, update, or discard a Romacs mail draft buffer."
   (require 'romacs-mail)
-  (let ((action (or (romacs-agent-mail--arg arguments "action") "create"))
+  (let ((action (or (romacs-mcp-arg arguments "action") "create"))
         (draft-name (romacs-agent-mail--nonempty-arg arguments "draft"))
-        (mode (or (romacs-agent-mail--arg arguments "mode") "compose"))
+        (mode (or (romacs-mcp-arg arguments "mode") "compose"))
         (show (not (eq (romacs-agent-mail--bool-arg arguments "show") :false))))
     (pcase action
       ("list" (romacs-mcp--object "drafts" (romacs-agent-mail--list-drafts)))
@@ -489,7 +489,7 @@ DRAFT-BUF is a caller-owned draft; OWNED-BUF is a transient compose buffer."
   "Send a draft buffer or compose/reply/forward and send through `romacs-mail'."
   (require 'romacs-mail)
   (let* ((draft-name (romacs-agent-mail--nonempty-arg arguments "draft"))
-         (mode (or (romacs-agent-mail--arg arguments "mode") "compose"))
+         (mode (or (romacs-mcp-arg arguments "mode") "compose"))
          (dry-run (eq (romacs-agent-mail--bool-arg arguments "dry_run") t)))
     (romacs-agent-mail--defer
      romacs-agent-mail--long-timeout

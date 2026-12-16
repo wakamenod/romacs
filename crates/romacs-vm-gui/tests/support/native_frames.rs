@@ -508,14 +508,27 @@ impl Session {
     }
 
     pub fn wait_kv(&mut self, name: &str, timeout: Duration) -> BTreeMap<String, String> {
+        self.try_wait_kv(name, timeout).unwrap_or_else(|| {
+            panic!("{}: timed out after {timeout:?} waiting for {name}\n{}", self.label, self.diagnostics())
+        })
+    }
+
+    /// Marker NAME once written within TIMEOUT, else None; a zero TIMEOUT
+    /// reads it once.
+    pub fn try_wait_kv(&mut self, name: &str, timeout: Duration) -> Option<BTreeMap<String, String>> {
         let path = self.root.join(name);
         let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
-            if let Ok(text) = std::fs::read_to_string(&path) { return parse_kv(&text); }
+        loop {
+            if let Ok(text) = std::fs::read_to_string(&path) { return Some(parse_kv(&text)); }
             self.check_alive_and_no_error(name);
+            if Instant::now() >= deadline { return None; }
             thread::sleep(Duration::from_millis(15));
         }
-        panic!("{}: timed out after {timeout:?} waiting for {name}\n{}", self.label, self.diagnostics());
+    }
+
+    /// Create the empty file NAME a fixture's child waits for.
+    pub fn open_gate(&self, name: &str) {
+        std::fs::write(self.root.join(name), "").expect("open gate");
     }
 
     pub fn wait_rendered(&mut self, frame_id: u64, required_text: Option<&str>, timeout: Duration) {

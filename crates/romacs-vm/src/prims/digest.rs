@@ -21,7 +21,7 @@ fn romacs_secure_hash(cx, algorithm: Value, bytes: Value; optional binary: Value
         return Err(Fault::Error(format!("Invalid algorithm arg: {name}")));
     };
     if binary != Value::NIL { return Ok(cx.make_string(digest, false)); }
-    Ok(cx.make_string(hex(&digest), false))
+    Ok(cx.make_string(crate::digest::hex(&digest).into_bytes(), false))
 }}
 
 // PBKDF2's first block, what SCRAM's Hi() is (RFC 5802): thousands of HMACs
@@ -58,7 +58,7 @@ fn buffer_hash(cx; optional buffer_or_name: Value) {
         return Err(Fault::Error(format!("No buffer named {}", cx.string_text(buffer_or_name)?)));
     }
     let digest = cx.quittable(|cx| hashed(cx, |cx, stop| cx.with_buffer_internal_bytes(buffer, |bytes| crate::digest::digest_until("sha1", bytes, stop))))?;
-    Ok(cx.make_string(hex(&digest.expect("sha1 is an algorithm")), false))
+    Ok(cx.make_string(crate::digest::hex(&digest.expect("sha1 is an algorithm")).into_bytes(), false))
 }}
 
 /// The result of HASH (None for no such algorithm), HASH asked to stop
@@ -78,8 +78,4 @@ fn hashed(cx: &mut Leaf<'_>, hash: impl Fn(&Leaf<'_>, &dyn Fn() -> bool) -> std:
                 .map_err(|_| Fault::Error("Hash stopped without a quit probe".into()))
         }
     }
-}
-
-fn hex(digest: &[u8]) -> Vec<u8> {
-    digest.iter().map(|b| format!("{b:02x}")).collect::<String>().into_bytes()
 }

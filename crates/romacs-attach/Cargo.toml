@@ -14,7 +14,7 @@ path = "src/bin/romacs-attach-tool.rs"
 [dependencies]
 base64.workspace = true
 image.workspace = true
-libc.workspace = true
+rustix = { workspace = true, features = ["process"] }
 serde_json.workspace = true
 sha2.workspace = true
 romacs-display-protocol.workspace = true

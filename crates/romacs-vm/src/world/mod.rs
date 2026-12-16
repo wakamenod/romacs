@@ -727,7 +727,7 @@ impl Vm {
                 }
             }
         }
-        Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+        Ok(crate::digest::hex(&hasher.finalize()))
     }
 
     /// A use of the random state (root 5).

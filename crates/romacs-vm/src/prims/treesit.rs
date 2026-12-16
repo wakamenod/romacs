@@ -8,9 +8,6 @@
 use super::*;
 use crate::prim::leaf::treesit::Next as TsNext;
 
-fn flag(b: bool) -> Value {
-    if b { Value::TRUE } else { Value::NIL }
-}
 
 /// Install the Lisp half when HELPER is missing, then continue with THEN.
 fn with_half(cx: &mut Leaf<'_>, helper: &str, then: Then, saved: Vec<Value>) -> Next {
@@ -159,22 +156,22 @@ fn treesit_linecol_cache(cx) {
 
 defsubr! { name = "treesit-parser-p", gnu = "treesit.c:2299", effect = Pure,
 fn treesit_parser_p(cx, object: Value) {
-    Ok(flag(matches!(cx.ts(object), Some(crate::treesit::Object::Parser(_)))))
+    Ok(Value::from_bool(matches!(cx.ts(object), Some(crate::treesit::Object::Parser(_)))))
 }}
 
 defsubr! { name = "treesit-node-p", gnu = "treesit.c:2310", effect = Pure,
 fn treesit_node_p(cx, object: Value) {
-    Ok(flag(matches!(cx.ts(object), Some(crate::treesit::Object::Node(_)))))
+    Ok(Value::from_bool(matches!(cx.ts(object), Some(crate::treesit::Object::Node(_)))))
 }}
 
 defsubr! { name = "treesit-compiled-query-p", gnu = "treesit.c:2321", effect = Pure,
 fn treesit_compiled_query_p(cx, object: Value) {
-    Ok(flag(matches!(cx.ts(object), Some(crate::treesit::Object::Query(_)))))
+    Ok(Value::from_bool(matches!(cx.ts(object), Some(crate::treesit::Object::Query(_)))))
 }}
 
 defsubr! { name = "treesit-query-p", gnu = "treesit.c:2332", effect = Pure,
 fn treesit_query_p(cx, object: Value) {
-    Ok(flag(cx.ts_query_p(object)))
+    Ok(Value::from_bool(cx.ts_query_p(object)))
 }}
 
 defsubr! { name = "treesit-query-eagerly-compiled-p", gnu = "treesit.c:2344", effect = Reads,

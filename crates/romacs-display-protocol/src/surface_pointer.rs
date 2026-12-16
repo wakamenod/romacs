@@ -103,10 +103,10 @@ pub struct SurfacePointerEvent {
 /// OLDER and NEWER, one after the other, as one event, when they fold:
 /// the newer place of two moves, the sum of two relative motions or of two
 /// wheel turns (at the newer place), over the same surface in the same
-/// capture.
+/// capture with the same modifiers held.
 #[must_use]
 pub fn fold(older: SurfacePointerEvent, newer: SurfacePointerEvent) -> Option<SurfacePointerEvent> {
-    if (older.surface_id, older.generation) != (newer.surface_id, newer.generation) {
+    if (older.surface_id, older.generation, older.modifiers) != (newer.surface_id, newer.generation, newer.modifiers) {
         return None;
     }
     let kind = match (older.kind, newer.kind) {
@@ -218,6 +218,8 @@ mod tests {
         let wheel = |dy, u| at(7, SurfacePointerKind::Wheel { dx: 0.0, dy, u, v: 0.5 });
         assert_eq!(fold(wheel(1.0, 0.1), wheel(2.0, 0.2)), Some(wheel(3.0, 0.2)), "the sum, at the newer place");
         assert_eq!(fold(wheel(1.0, 0.1), relative(1.0)), None);
+        let ctrl = SurfacePointerEvent { modifiers: 1, ..wheel(2.0, 0.2) };
+        assert_eq!(fold(wheel(1.0, 0.1), ctrl), None, "a turn with other modifiers held is its own");
         let button = at(7, SurfacePointerKind::Button { button: 1, pressed: true, u: None, v: None });
         assert_eq!(fold(button, button), None, "a click is never folded");
     }

@@ -2,7 +2,6 @@
 use super::*;
 use crate::data::BoolVector;
 
-fn truth(b: bool) -> Value { if b { Value::TRUE } else { Value::NIL } }
 fn wrong_length(cx: &mut Leaf<'_>, a: Value, b: Value, c: Value) -> Fault {
     let size = |v| cx.bool_vector(v).map(|b| Value::integer(b.len as i64).unwrap());
     let a = match size(a) { Ok(n) => n, Err(e) => return e };
@@ -31,7 +30,7 @@ fn bool_vector(cx; rest values) {
     Ok(cx.bool_vector_from(bits))
 }}
 defsubr! { name = "bool-vector-p", gnu = "data.c:454", effect = Pure,
-fn bool_vector_p(cx, value: Value) { Ok(truth(cx.is_bool_vector(value))) }}
+fn bool_vector_p(cx, value: Value) { Ok(Value::from_bool(cx.is_bool_vector(value))) }}
 
 fn binary(cx: &mut Leaf<'_>, a: Value, b: Value, dest: Value, op: u8) -> Out {
     let a_bits = cx.bool_vector(a)?;
@@ -63,7 +62,7 @@ fn subsetp(cx, a: Value, b: Value) {
     let x = cx.bool_vector(a)?;
     let y = cx.bool_vector(b)?;
     if x.len != y.len { return Err(wrong_length(cx, a, b, b)); }
-    Ok(truth(x.bytes.iter().zip(y.bytes).all(|(x,y)| x & !y == 0)))
+    Ok(Value::from_bool(x.bytes.iter().zip(y.bytes).all(|(x,y)| x & !y == 0)))
 }}
 defsubr! { name = "bool-vector-not", gnu = "data.c:3877", effect = MutatesArgs,
 fn complement(cx, a: Value; optional dest: Value) {

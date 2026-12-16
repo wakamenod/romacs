@@ -98,9 +98,7 @@ wrote there meanwhile, under its lock: each account's newer limits win."
                romacs-agent--room))
     (maphash (lambda (name room) (push (cons name room) rows)) romacs-agent--room)
     (make-directory (file-name-directory file) t)
-    (let ((temporary (make-temp-file (expand-file-name "room-" (file-name-directory file)) nil ".tmp")))
-      (with-temp-file temporary (prin1 rows (current-buffer)))
-      (rename-file temporary file t))))
+    (romacs-mcp-write-private file (lambda () (prin1 rows (current-buffer))))))
 
 (defvar romacs-agent-room-functions nil
   "Functions called with an instance's name once a report gives it room
@@ -486,9 +484,7 @@ lock not got by then, nothing is written."
             (unless (equal old new)
               (setq entries (append (and new (list (cons instance new)))
                                     (cl-remove instance entries :key #'car :test #'equal)))
-              (let ((temporary (make-temp-file (expand-file-name "sign-in-" (file-name-directory file)) nil ".tmp")))
-                (with-temp-file temporary (prin1 entries (current-buffer)))
-                (rename-file temporary file t))
+              (romacs-mcp-write-private file (lambda () (prin1 entries (current-buffer))))
               (setq romacs-agent--sign-in-cache nil)))
         (ignore-errors (delete-directory lock))))))
 

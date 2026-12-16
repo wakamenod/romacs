@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use romacs_display_protocol::document::{DocumentChange, DocumentEvent, PageRect};
-use romacs_documents::{DocId, Engine, Priority, RenderJob, Target};
+use romacs_documents::{DocId, Engine, Lease, Priority, RenderJob, Target};
 use romacs_renderer_wgpu::document::{DocumentGpuHost, Message, Opened, Opening, PageKey, PageSource, Pending, Picture};
 use romacs_renderer_wgpu::document::store::MAX_PICTURE;
 
@@ -18,10 +18,18 @@ use super::RenderApp;
 /// How often the loop looks for the engine's work while some is out.
 pub(super) const ENGINE_POLL: std::time::Duration = std::time::Duration::from_millis(8);
 
-/// One open document as the store asks the engine for it.
+/// One open document as the store asks the engine for it. The lease keeps
+/// the document open while a view holds this source; the last drop releases
+/// it to the engine's idle list.
 struct Source {
     engine: &'static Engine,
-    doc: DocId,
+    lease: Lease,
+}
+
+impl Source {
+    fn doc(&self) -> DocId {
+        self.lease.info().id
+    }
 }
 
 struct Job(romacs_documents::JobHandle);
@@ -35,14 +43,14 @@ impl Pending for Job {
 impl PageSource for Source {
     fn render(&self, key: PageKey, ahead: bool, done: Box<dyn FnOnce(Result<Picture, String>) + Send>) -> Box<dyn Pending> {
         let priority = if ahead { Priority::Ahead } else { Priority::Visible };
-        let job = RenderJob { doc: self.doc, page: key.page, width: key.width, rect: None, invert: key.invert, priority };
+        let job = RenderJob { doc: self.doc(), page: key.page, width: key.width, rect: None, invert: key.invert, priority };
         Box::new(Job(self.engine.render_with_limit(job, Some(MAX_PICTURE), Box::new(move |pixels| {
             done(pixels.map(|p| Picture { width: p.width, height: p.height, rgba: p.rgba }).map_err(|e| e.to_string()));
         }))))
     }
 
     fn link_at(&self, page: u32, x: f32, y: f32) -> Option<DocumentEvent> {
-        let links = self.engine.links(self.doc, page).ok()?;
+        let links = self.engine.links(self.doc(), page).ok()?;
         let link = links.into_iter().find(|l| l.rect[0] <= x && x <= l.rect[2] && l.rect[1] <= y && y <= l.rect[3])?;
         Some(match link.target {
             Target::Page { page, y } => DocumentEvent::Link { page: Some(page), y, uri: None },
@@ -51,12 +59,12 @@ impl PageSource for Source {
     }
 
     fn select(&self, page: u32, from: (f32, f32), to: (f32, f32)) -> Result<(String, Vec<PageRect>), String> {
-        let selection = self.engine.select(self.doc, page, from, to).map_err(|e| e.to_string())?;
+        let selection = self.engine.select(self.doc(), page, from, to).map_err(|e| e.to_string())?;
         Ok((selection.text, selection.rects))
     }
 
     fn page_sizes(&self) -> Result<Vec<(f32, f32)>, String> {
-        Ok(self.engine.page_sizes(self.doc).map_err(|e| e.to_string())?.as_ref().clone())
+        Ok(self.engine.page_sizes(self.doc()).map_err(|e| e.to_string())?.as_ref().clone())
     }
 }
 
@@ -69,8 +77,9 @@ fn needs_password(error: &romacs_documents::Error) -> bool {
 /// size, or why not. Every page's size is asked for later, by the store.
 fn open(path: &std::path::Path, password: Option<&str>) -> Opened {
     let engine = Engine::global();
-    let info = engine.open(path, password).map_err(|e| (e.to_string(), needs_password(&e)))?;
-    Ok(Opening { source: Arc::new(Source { engine, doc: info.id }), pages: info.pages, first_page: info.first_page })
+    let lease = engine.lease(path, password).map_err(|e| (e.to_string(), needs_password(&e)))?;
+    let (pages, first_page) = (lease.info().pages, lease.info().first_page);
+    Ok(Opening { source: Arc::new(Source { engine, lease }), pages, first_page })
 }
 
 impl RenderApp {

@@ -26,7 +26,7 @@ use crate::{CommandEvent, Result, Value, Vm, quit, threaded};
 pub const QUIT_CHAR: i64 = 7;
 
 mod paint;
-pub use paint::HostFrame;
+pub use paint::{HostFrame, PeerScene};
 
 /// What the host answers a read with.
 #[derive(Clone, Debug, PartialEq)]
@@ -78,13 +78,12 @@ pub trait HostInput {
     /// Paint `frame`; return the layout's window ends to commit
     /// (`Vm::display_apply_layout').
     fn redisplay(&mut self, frame: HostFrame<'_>) -> std::result::Result<Vec<crate::WindowEnd>, String>;
-    /// A frame Lisp just created may still lack its first scene when
-    /// another frame begins a read.
-    fn needs_peer(&mut self, _id: u64) -> bool { false }
+    /// A peer may change while this host is reading a key.
+    fn peer_scene(&mut self, _id: u64) -> PeerScene { PeerScene::Hidden }
     ///
     /// # Errors
     /// Returns an error if the host cannot lay out or publish the peer.
-    fn redisplay_peer(&mut self, _frame: romacs_layout_input::FrameSnapshot, _title: Option<String>) -> Result<Vec<crate::WindowEnd>> {
+    fn redisplay_peer(&mut self, _frame: romacs_layout_input::FrameSnapshot, _title: Option<String>, _accepted: crate::DisplayAcceptance) -> Result<Vec<crate::WindowEnd>> {
         Ok(Vec::new())
     }
     /// Block until the next event, or until TIMEOUT passes (`Timeout').
@@ -665,10 +664,9 @@ fn hand_typing(vm: &mut Vm) {
 fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<crate::threaded::Resize>, bool)> {
     let deadline = with_waiting(vm, |wait| wait.deadline);
     let mut timeout = deadline.map(|end| end.saturating_duration_since(crate::host::monotonic()));
-    let mut fds = vm.process_wait_fds();
+    let mut fds = vm.input_wait_fds(vm.process_turn());
     let own = fds.len();
-    // A waiting turn's wait ending meanwhile is stamped (`Vm::see_buried_ready`)
-    // and the read goes on.
+    // Watch parked peers too. Only an untouched prompt can lend them the VM.
     let (buried, buried_deadline) = vm.watch_buried();
     let watching = !buried.is_empty() || buried_deadline.is_some();
     fds.extend(buried);
@@ -720,6 +718,7 @@ fn next_event(vm: &mut Vm, (): ()) -> Result<(Option<crate::threaded::Resize>, b
 
 fn only_buried_ready(vm: &mut Vm, own: &[(std::os::fd::RawFd, i16)], deadline: Option<std::time::Instant>, event: &HostEvent) -> bool {
     vm.see_buried_ready();
+    if vm.reads.first_prompt_key() { return false; }
     match event {
         HostEvent::Process => !crate::subprocess::poll_now(own).is_ok_and(|events| events.iter().any(|&event| event != 0)),
         HostEvent::Timeout => deadline.is_none_or(|end| end > crate::host::monotonic()),
@@ -847,12 +846,14 @@ mod tests {
     }
 
     /// `romacs--redisplay-since-mark' answers the first redisplay after its
-    /// mark, not a later one, and nil after a new mark until one runs.
+    /// mark, not a later one, and nil after a new mark until one runs. The
+    /// first paints for 100 ms and the second at once, so an answer of 100
+    /// ms or more is the first's.
     #[test]
     fn the_first_redisplay_after_a_mark_is_timed() {
         let mut vm = Vm::new();
         vm.set_frame_geometry(800, 600, 20, 10).unwrap();
-        vm.set_host_input(Some(Box::new(SlowPaint(vec![120, 121], vec![5, 40]))));
+        vm.set_host_input(Some(Box::new(SlowPaint(vec![120, 121], vec![100, 0]))));
         let got = vm
             .eval_source("(list (romacs--redisplay-since-mark t) (romacs--redisplay-since-mark)
                                 (progn (romacs--read-host-event) (romacs--read-host-event) (romacs--redisplay-since-mark t))
@@ -862,7 +863,7 @@ mod tests {
         let words: Vec<&str> = got.trim_matches(|c| c == '(' || c == ')').split(' ').collect();
         assert_eq!((words[0], words[1], words[3]), ("nil", "nil", "nil"), "{got}");
         let first: u64 = words[2].parse().expect(&got);
-        assert!((5_000..40_000).contains(&first), "{got}");
+        assert!(first >= 100_000, "{got}");
     }
 
     /// A read that waits for input redisplays inside the bracket

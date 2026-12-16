@@ -855,11 +855,6 @@ impl ShaderSurfaceCache {
         std::mem::take(&mut self.referenced)
     }
 
-    /// The surfaces referenced so far in the collection, which goes on.
-    pub(crate) fn referenced(&self) -> &std::collections::HashSet<u32> {
-        &self.referenced
-    }
-
     /// A glyph composite pass ran (even one drawing no surface).
     pub(crate) fn note_composite(&mut self) {
         self.composited = true;

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::os::fd::RawFd;
 use std::time::Instant;
 
-use romacs_core::{BufferId, TurnId, Wait, Woke};
+use romacs_core::{ClaimKey, TurnId, Wait, Woke};
 
 #[derive(Default)]
 pub struct TurnWaits {
@@ -17,6 +17,17 @@ pub struct TurnWaits {
 }
 
 impl TurnWaits {
+    /// Finish the ready pass with the prompt. Its reader may block waiting
+    /// for the next key, so all peers already due must have run first.
+    pub fn take_turns(&mut self, vm: &mut romacs_vm::Vm, now: Instant) -> Vec<(TurnId, Woke)> {
+        let mut ready = self.take_ready(now, &vm.take_turn_quits(), &vm.take_handed_turns());
+        if let Some(reader) = vm.parked_prompt()
+            && let Some(at) = ready.iter().position(|&(id, _)| id == reader) {
+            ready[at..].rotate_left(1);
+        }
+        ready
+    }
+
     /// A fresh id for the next command's turn.
     pub fn next_id(&mut self) -> TurnId {
         self.next += 1;
@@ -66,17 +77,17 @@ impl TurnWaits {
     pub fn deadline(&self) -> Option<Instant> {
         self.waits.values().filter_map(|wait| match wait {
             Wait::Poll { deadline, .. } => *deadline,
-            Wait::Buffer(_) => None,
+            Wait::Claim(_) => None,
         }).min()
     }
 
     /// The turns ready at NOW, taken out with what woke each: QUITS (C-g
-    /// in their buffers) first, then those HANDED the buffer they wait for,
+    /// in their buffers) first, then those HANDED the resource they wait for,
     /// in that order, then each whose descriptors have events or whose
     /// deadline has passed. A handed turn waiting on no such claim is a
     /// stale handoff, and ignored.
-    pub fn take_ready(&mut self, now: Instant, quits: &[TurnId], handed: &[(TurnId, BufferId)]) -> Vec<(TurnId, Woke)> {
-        let claimed = handed.iter().filter(|(id, buffer)| self.waits.get(id) == Some(&Wait::Buffer(*buffer)))
+    pub fn take_ready(&mut self, now: Instant, quits: &[TurnId], handed: &[(TurnId, ClaimKey)]) -> Vec<(TurnId, Woke)> {
+        let claimed = handed.iter().filter(|(id, buffer)| self.waits.get(id) == Some(&Wait::Claim(*buffer)))
             .map(|&(id, buffer)| (id, Woke::Claimed(buffer)));
         let quit = self.waits.keys().filter(|id| quits.contains(id)).map(|&id| (id, Woke::Quit));
         let mut ready: Vec<(TurnId, Woke)> = quit.collect();
@@ -92,11 +103,6 @@ impl TurnWaits {
         }));
         for (id, _) in &ready { self.waits.remove(id); }
         ready
-    }
-
-    /// Every waiting turn, taken out to be quit: the session ends.
-    pub fn take_all(&mut self) -> Vec<TurnId> {
-        std::mem::take(&mut self.waits).into_keys().collect()
     }
 }
 
@@ -133,15 +139,16 @@ mod tests {
         let mut waits = TurnWaits::default();
         let now = Instant::now();
         let (a, b, c) = (waits.next_id(), waits.next_id(), waits.next_id());
-        let (x, y) = (BufferId(7), BufferId(8));
+        let (x, y) = (ClaimKey::Buffer(romacs_core::BufferId(7)), ClaimKey::Feature(7));
         waits.park(a, Wait::Poll { fds: Vec::new(), deadline: None });
-        waits.park(b, Wait::Buffer(x));
-        waits.park(c, Wait::Buffer(x));
-        let handed = [(c, x), (b, y), (a, x)];
+        waits.park(b, Wait::Claim(x));
+        waits.park(c, Wait::Claim(x));
+        let handed = [(c, x), (b, ClaimKey::Buffer(romacs_core::BufferId(8))), (b, y), (a, x)];
         assert_eq!(waits.take_ready(now, &[], &handed), vec![(c, Woke::Claimed(x))],
             "a stale handoff and a poll's turn stay");
         assert_eq!(waits.take_ready(now, &[b], &[]), vec![(b, Woke::Quit)]);
-        assert_eq!(waits.take_all(), vec![a]);
+        assert_eq!(waits.take_ready(now, &[a], &[]), vec![(a, Woke::Quit)]);
+        assert!(waits.is_empty());
     }
 
     #[test]
@@ -150,12 +157,12 @@ mod tests {
         let now = Instant::now();
         let (a, b, c) = (waits.next_id(), waits.next_id(), waits.next_id());
         waits.park(a, Wait::Poll { fds: Vec::new(), deadline: Some(now) });
-        waits.park(b, Wait::Poll { fds: Vec::new(), deadline: Some(now + Duration::from_secs(60)) });
+        waits.park(b, Wait::Poll { fds: Vec::new(), deadline: Some(now + Duration::from_mins(1)) });
         waits.park(c, Wait::Poll { fds: Vec::new(), deadline: None });
         assert_eq!(waits.deadline(), Some(now));
         assert_eq!(waits.take_ready(now, &[c], &[]), vec![(c, Woke::Quit), (a, Woke::Polled(Vec::new()))]);
         assert!(waits.take_ready(now, &[c], &[]).is_empty(), "each is taken once");
-        assert_eq!(waits.take_all(), vec![b]);
+        assert_eq!(waits.take_ready(now + Duration::from_mins(1), &[], &[]), vec![(b, Woke::Polled(Vec::new()))]);
         assert!(waits.is_empty());
     }
 }

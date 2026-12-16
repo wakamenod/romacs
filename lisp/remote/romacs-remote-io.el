@@ -141,6 +141,24 @@
         (pb (nth 5 (romacs--remote-parse b))))
     (and pa pb (equal pa pb))))
 
+(defun romacs-remote--replace-p (to ok)
+  "Return non-nil if OK permits replacing TO, or signal on refusal.
+An integer asks only if TO already exists."
+  (cond ((and ok (not (integerp ok))) t)
+        ((not (or (file-exists-p to) (file-symlink-p to))) nil)
+        ((and (integerp ok)
+              (yes-or-no-p (format "File %s already exists; overwrite anyway? " to))) t)
+        (t (signal 'file-already-exists (list "File already exists" to)))))
+
+(defun romacs-remote--copy-bytes (from)
+  "Read FROM as bytes for a copy between hosts."
+  (if (romacs--remote-file-p from)
+      (car (romacs--remote-read-file from))
+    (with-temp-buffer
+      (set-buffer-multibyte nil)
+      (insert-file-contents-literally from)
+      (buffer-string))))
+
 (defun romacs-remote--copy-file
     (file newname &optional ok-if-already-exists keep-time _preserve-uid-gid _preserve-permissions)
   "Copy FILE to NEWNAME, staying remote-side when both share a host."
@@ -148,42 +166,36 @@
         (to (expand-file-name newname)))
     (when (and (file-directory-p to) (not (file-directory-p from)))
       (setq to (expand-file-name (file-name-nondirectory from) to)))
-    (cond
-     ((romacs-remote--same-host-p from to)
-      (romacs--remote-copy from to ok-if-already-exists keep-time))
-     ((and (romacs--remote-file-p from) (not (romacs--remote-file-p to)))
-      (let* ((res (romacs--remote-read-file from))
-             (coding-system-for-write 'no-conversion))
-        (write-region (car res) nil to nil 'silent nil (not ok-if-already-exists))))
-     ((and (not (romacs--remote-file-p from)) (romacs--remote-file-p to))
-      (let ((bytes (with-temp-buffer
-                     (set-buffer-multibyte nil)
-                     (insert-file-contents-literally from)
-                     (buffer-string))))
-        (romacs--remote-write-file to bytes nil nil t)))
-     (t
-      (let ((res (romacs--remote-read-file from)))
-        (romacs--remote-write-file to (car res) nil nil t))))))
+    (let ((replace (romacs-remote--replace-p to ok-if-already-exists)))
+      (if (romacs-remote--same-host-p from to)
+          (romacs--remote-copy from to replace keep-time)
+        (let ((bytes (romacs-remote--copy-bytes from))
+              (coding-system-for-write 'no-conversion))
+          (write-region bytes nil to nil 'silent nil (unless replace 'excl)))))))
 
 (defun romacs-remote--copy-directory (directory newname &optional keep-time parents copy-contents)
-  "Recursively copy DIRECTORY to NEWNAME across local or remote hosts."
+  "Recursively copy DIRECTORY to NEWNAME across local or remote hosts.
+As GNU's `copy-directory': NEWNAME becomes the copy, unless it is a
+directory name and COPY-CONTENTS is nil, when the copy goes inside it."
   (let* ((src (file-name-as-directory (expand-file-name directory)))
-         (dst (if copy-contents (expand-file-name newname)
-                (expand-file-name (file-name-nondirectory (directory-file-name src)) newname))))
-    (make-directory dst parents)
-    (dolist (entry (directory-files src t))
-      (let ((base (file-name-nondirectory entry)))
-        (unless (member base '("." ".."))
-          (if (file-directory-p entry)
-              (romacs-remote--copy-directory entry dst keep-time t nil)
-            (romacs-remote--copy-file entry (expand-file-name base dst) t keep-time)))))))
+         (to (expand-file-name newname))
+         (dst (if (or copy-contents (not (directory-name-p to)))
+                  (directory-file-name to)
+                (concat to (file-name-nondirectory (directory-file-name src))))))
+    (unless (and (directory-name-p to) (file-directory-p dst))
+      (make-directory dst parents))
+    (dolist (entry (directory-files src t directory-files-no-dot-files-regexp))
+      (let ((target (expand-file-name (file-name-nondirectory entry) dst)))
+        (if (file-directory-p entry)
+            (romacs-remote--copy-directory entry target keep-time parents t)
+          (romacs-remote--copy-file entry target t keep-time))))))
 
 (defun romacs-remote--rename-file (file newname &optional ok-if-already-exists)
   "Rename FILE to NEWNAME, staying remote-side when both share a host."
   (let ((from (expand-file-name file))
         (to (expand-file-name newname)))
     (if (romacs-remote--same-host-p from to)
-        (romacs--remote-rename from to ok-if-already-exists)
+        (romacs--remote-rename from to (romacs-remote--replace-p to ok-if-already-exists))
       (romacs-remote--copy-file from to ok-if-already-exists t)
       (delete-file from))))
 

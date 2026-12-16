@@ -146,7 +146,6 @@ impl PipelineKit {
             grayscale_glyph: self.coverage(GlyphCoverageMask::Grayscale, false),
             subpixel_glyph: self.coverage(GlyphCoverageMask::Subpixel, false),
             image: self.image(Some(alpha), "fs_main"),
-            surface_copy: self.image(None, "fs_copy"),
             native_copy: self.image(None, srgb_native),
             composition: self.image(Some(premultiplied), "fs_copy"),
             // XRGB/BGRX DMA-BUF textures carry alpha 0: the vertex alpha stands in.

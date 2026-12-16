@@ -25,6 +25,7 @@ pub mod journal;
 mod lines;
 mod page;
 pub mod rows;
+mod stat;
 pub mod transcripts;
 
 pub use page::{Budget, Direction, Error, Format, Item, Large, Line, Log, Page, Seam, SeamKind, Transcript};

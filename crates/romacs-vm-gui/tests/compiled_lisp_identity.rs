@@ -4,6 +4,8 @@
 //! digest, the one published in the compile store it restored from. A
 //! zygote makes the identity before it forks (lisp/vm/isolate-worker.el
 //! `romacs--isolate-become-zygote`), so its children inherit it.
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#![cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

@@ -50,6 +50,6 @@ pub fn peer(vm: &mut Vm, sender: &romacs_display_runtime::paint_host::PaintSende
 }
 
 pub(super) fn publish(sender: &romacs_display_runtime::paint_host::PaintSender, id: u64, title: String) {
-    if crate::diagnostics() { eprintln!("{}", serde_json::json!({"frame": id, "window_title": title})); }
+    if crate::diagnostics() { crate::diagnostic_line(&serde_json::json!({"frame": id, "window_title": title})); }
     let _ = sender.set_title(id, title);
 }

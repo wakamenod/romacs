@@ -30,7 +30,7 @@ impl Leaf<'_> {
     /// hidden stretch, or, where the call left it unfontified, past its run.
     /// WINDOW nil is the selected window.
     pub(crate) fn fontify_next(&mut self, window: Value, pos: i64, end: i64, past: bool) -> R<Option<i64>> {
-        let window = self.vm.decode_window(window, true, false).map_err(|_| Fault::Wrong("window-live-p", window))?;
+        let window = self.vm.decode_window(window, crate::window::WindowReq::Live).map_err(|_| Fault::Wrong("window-live-p", window))?;
         let buffer = self.current_buffer()?;
         self.vm.mirror_shown(buffer).map_err(Fault::Error)?;
         let shape = self.buffer_shape()?;

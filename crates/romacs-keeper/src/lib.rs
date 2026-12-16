@@ -80,7 +80,10 @@ pub mod proto;
 pub mod run;
 pub mod server;
 pub mod spawn;
+mod sys;
 pub mod table;
 
 pub use client::{Client, Event};
 pub use server::Build;
+#[cfg(target_os = "macos")]
+pub use sys::peer_uid;

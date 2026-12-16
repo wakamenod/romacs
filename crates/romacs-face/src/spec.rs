@@ -117,13 +117,6 @@ impl FaceDef {
     /// `set-face-attribute` semantics: unknown keywords are dropped, family
     /// and foundry are applied first, the rest in order, a later key
     /// overriding an earlier one.
-    pub fn from_plist(face: &str, plist: &BoundedDatum) -> Result<FaceDef, FaceError> {
-        let items = plist
-            .as_list()
-            .ok_or_else(|| spec_error(face, "attributes are not a plist", plist))?;
-        Self::from_plist_raw(face, items)
-    }
-
     pub(crate) fn from_plist_raw(face: &str, plist: &[Datum]) -> Result<FaceDef, FaceError> {
         let mut def = FaceDef::default();
         def.apply_plist(face, plist)?;

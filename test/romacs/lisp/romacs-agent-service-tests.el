@@ -1003,6 +1003,16 @@ a state root of its own, and a service of its own on `socket'."
         (setq unit nil)))
     (nreverse units)))
 
+(defun romacs-agent-service-tests--connect (socket &optional name)
+  "The source of the service on SOCKET, named NAME (else its file name),
+connected the way a machine is, and the one the board shows."
+  (let* ((name (or name socket))
+         (romacs-agent-machines nil)
+         (romacs-agent-remote-hosts (list (cons name socket)))
+         (source (romacs-agent-remote-source name)))
+    (setq romacs-agent-remote--source source romacs-agent-board-source source)
+    source))
+
 (defun romacs-agent-service-tests--history (client id params)
   "Session ID's history through CLIENT, each unit (SEQ . JSON), and its reset."
   (let ((answer nil))
@@ -1113,7 +1123,7 @@ a state root of its own, and a service of its own on `socket'."
     (romacs-agent-service-start socket)
     (add-hook 'romacs-agent-event-functions #'romacs-agent-log--on-event)
     (let* ((romacs-agent-remote--source nil)
-           (source (romacs-agent-remote-connect socket))
+           (source (romacs-agent-service-tests--connect socket))
            (local (romacs-agent-log-chat session))
            (remote nil)
            (text (lambda (buffer) (with-current-buffer buffer (buffer-substring-no-properties (point-min) (point-max))))))
@@ -1177,7 +1187,7 @@ a state root of its own, and a service of its own on `socket'."
   (romacs-agent-service-tests--with-stored
     (romacs-agent-service-start socket)
     (let* ((romacs-agent-remote--source nil) (romacs-agent-log-turns 1)
-           (source (romacs-agent-remote-connect socket))
+           (source (romacs-agent-service-tests--connect socket))
            (client (romacs-agent-remote-client source))
            (local (romacs-agent-log-chat session))
            (remote nil)
@@ -1208,7 +1218,9 @@ a state root of its own, and a service of its own on `socket'."
             ;; is drawn afresh.
             (romacs-agent-client-close client)
             (should (wait (string-search "connection ended" (funcall text remote))))
-            (setq client (romacs-agent-remote-client (romacs-agent-remote-connect socket)))
+            (let ((source (romacs-agent-service-tests--connect socket)))
+              (romacs-agent-remote--open source)
+              (setq client (romacs-agent-remote-client source)))
             (should (wait (not (string-search "connection ended" (funcall text remote)))))
             (should (wait (string-search "answer 3" (funcall text remote))))
             (with-current-buffer local (romacs-agent-log--clear) (romacs-agent-log-source-fill romacs-agent-log-local session))
@@ -1271,7 +1283,7 @@ a state root of its own, and a service of its own on `socket'."
            ("lap" :ssh "me@laptop" :system "laptop.lan" :providers (("claude" . "~/.claude")))))
         (romacs-agent-providers '(("fallback" . "~/.fallback")))
         (romacs-agent-default-provider "fallback")
-        (romacs-agent-remote-hosts nil) (romacs-agent-remote-host nil)
+        (romacs-agent-remote-hosts nil)
         (romacs-agent-remote-relay-command "romacs-relay"))
     (cl-letf (((symbol-function 'system-name) (romacs-agent-machines-tests--here "desk")))
       (should (equal (car (romacs-agent-machine-here)) "desk"))
@@ -1307,7 +1319,7 @@ a state root of its own, and a service of its own on `socket'."
   ;; One machine: c starts here without asking; others: asked, this one
   ;; first and offered by default.
   (require 'romacs-agent-remote)
-  (let ((romacs-agent-machines nil) (romacs-agent-remote-hosts nil) (romacs-agent-remote-host nil)
+  (let ((romacs-agent-machines nil) (romacs-agent-remote-hosts nil)
         (romacs-agent-board-source romacs-agent-log-local) (asked nil))
     (should (eq (romacs-agent-board--read-machine) romacs-agent-log-local))
     (let ((romacs-agent-machines '(("desk") ("lap"))))
@@ -1322,7 +1334,8 @@ a state root of its own, and a service of its own on `socket'."
   ;; connection that ended, tried again later, nothing left running.
   (require 'romacs-agent-remote)
   (let* ((romacs-agent-remote--source nil) (romacs-agent-remote--sources (make-hash-table :test #'equal))
-         (romacs-agent-remote-hosts '(("far" :ssh "far"))) (romacs-agent-remote--answer-within 0.3)
+         (romacs-agent-machines nil) (romacs-agent-remote-hosts '(("far" :ssh "far")))
+         (romacs-agent-remote--answer-within 0.3)
          (inhibit-message t) (command '("/nonexistent/ssh"))
          (stderr-pipes (lambda () (seq-filter (lambda (p) (string-prefix-p "romacs-agent-client stderr" (process-name p)))
                                               (process-list))))
@@ -1331,7 +1344,7 @@ a state root of its own, and a service of its own on `socket'."
     (cl-letf (((symbol-function 'romacs-agent-remote--ssh-command) (lambda (_place _control) command)))
       (unwind-protect
           (progn
-            (setq source (romacs-agent-remote-connect nil "far"))
+            (setq source (romacs-agent-remote-source "far"))
             (should (timerp (romacs-agent-remote-retry source)))
             (should (= (length (funcall stderr-pipes)) before))
             ;; Reached, but no answer: closed once its time is up.
@@ -1381,7 +1394,7 @@ a state root of its own, and a service of its own on `socket'."
           (a nil) (b nil))
       (unwind-protect
           (progn
-            (setq a (romacs-agent-remote-connect socket "a") b (romacs-agent-remote-connect socket "b"))
+            (setq a (romacs-agent-service-tests--connect socket "a") b (romacs-agent-service-tests--connect socket "b"))
             (should (eq romacs-agent-remote--source b))
             (should (wait (and (romacs-agent-client-revision (romacs-agent-remote-client a))
                                (romacs-agent-client-revision (romacs-agent-remote-client b)))))
@@ -1403,7 +1416,7 @@ a state root of its own, and a service of its own on `socket'."
     (romacs-agent-service-start socket)
     (let* ((romacs-agent-remote--source nil) (romacs-agent-remote--sources (make-hash-table :test #'equal))
            (inhibit-message t)
-           (source (romacs-agent-remote-connect socket))
+           (source (romacs-agent-service-tests--connect socket))
            (first (romacs-agent-remote-client source)))
       (unwind-protect
           (progn
@@ -1440,7 +1453,7 @@ a state root of its own, and a service of its own on `socket'."
            (source nil) (client nil) (local nil) (remote nil))
       (funcall question "q-old" "Tea or coffee?")
       (funcall question "q-old2" "Sugar?")
-      (setq source (romacs-agent-remote-connect socket) client (romacs-agent-remote-client source)
+      (setq source (romacs-agent-service-tests--connect socket) client (romacs-agent-remote-client source)
             local (romacs-agent-log-chat session))
       (unwind-protect
           (progn
@@ -1566,7 +1579,7 @@ a state root of its own, and a service of its own on `socket'."
     (let* ((romacs-agent-remote--source nil) (romacs-agent-approval-policy 'ask) (calls nil) (notes nil)
            (romacs-agent-service--commands (make-hash-table :test #'equal))
            (romacs-agent-service--answering (make-hash-table :test #'equal))
-           (source (romacs-agent-remote-connect socket)) (client (romacs-agent-remote-client source))
+           (source (romacs-agent-service-tests--connect socket)) (client (romacs-agent-remote-client source))
            (remote nil)
            (ask (lambda (method params)
                   (let ((answer nil))

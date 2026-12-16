@@ -722,24 +722,6 @@ pub fn validate_scene_geometry_cancellable(
     Ok(build_validated_scene(manifest, meshes, &targets, centre, radius, views))
 }
 
-/// Validate parsed `manifest` against per-object `meshes` (same order as
-/// `manifest.objects`), compute framing, point coordinates and optional camera
-/// visibility views.
-///
-/// # Errors
-/// Returns a user-facing validation error string on vertex/triangle limit,
-/// target, framing, or camera target errors.
-pub fn validate_scene_geometry(
-    manifest: ParsedManifest,
-    meshes: &[&ObjMesh],
-    camera: Option<CameraRequest<'_>>,
-) -> Result<ValidatedScene, String> {
-    validate_scene_geometry_cancellable(manifest, meshes, camera, &|| false).map_err(|e| match e {
-        SceneValidationError::Cancelled => SceneError::Cancelled.to_string(),
-        SceneValidationError::Invalid(msg) => msg,
-    })
-}
-
 /// Format sorted unique `(name, sha256)` pairs as the exact Lisp serialization
 /// that `gnosis-assets-revision` hashes.
 #[must_use]

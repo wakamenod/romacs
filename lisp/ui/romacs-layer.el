@@ -72,17 +72,6 @@ border PADDING pixels (default 10) unpainted, painted in FACE (default
   "BUFFER -> FRAME: the child frame showing each layer's buffer.  A
 buffer's `kill-buffer-hook' deletes its layer and its entry.")
 
-(defun romacs-layer-root-frame (&optional frame-or-window)
-  "The top-level ancestor of FRAME-OR-WINDOW (a live window's frame or a
-frame; by default the selected frame): the frame layers show over."
-  (let ((frame (cond ((window-live-p frame-or-window) (window-frame frame-or-window))
-                     ((framep frame-or-window) frame-or-window) (t (selected-frame)))))
-    (while (frame-parent frame) (setq frame (frame-parent frame)))
-    frame))
-
-(defalias 'romacs-layer--root-of #'romacs-layer-root-frame)
-(defalias 'romacs-layer--root-frame #'romacs-layer-root-frame)
-
 (defun romacs-layer-anchored-window (window root)
   "WINDOW if a live non-minibuffer window of ROOT, else the one its frame's
 chain of `romacs-layer-anchor's leads to, or nil."
@@ -96,7 +85,7 @@ chain of `romacs-layer-anchor's leads to, or nil."
   "The live, non-minibuffer window of FRAME's root frame (default the selected
 frame's) the user works in: the selected one, else the one a minibuffer or a
 layer (by `romacs-layer-anchor', layer by layer) came from, else the root's."
-  (let ((root (romacs-layer-root-frame frame)) (selected (selected-window)))
+  (let ((root (romacs-chrome-root-frame frame)) (selected (selected-window)))
     (or (romacs-layer-anchored-window selected root)
         (and (window-minibuffer-p selected) (romacs-layer-anchored-window (minibuffer-selected-window) root))
         (romacs-layer-anchored-window (frame-selected-window root) root)
@@ -118,18 +107,15 @@ layer (by `romacs-layer-anchor', layer by layer) came from, else the root's."
 
 (defun romacs-layer--position-root (position &optional root)
   "Top-level root frame for POSITION: explicit ROOT, else a window-bearing
-POSITION's frame, else `romacs-layer--root-frame'."
-  (or (and (frame-live-p root) (romacs-layer--root-of root))
-      (let ((w (romacs-layer--position-window position)))
-        (and (window-live-p w) (romacs-layer--root-of (window-frame w))))
-      (romacs-layer--root-frame)))
+POSITION's frame, else `romacs-chrome-root-frame'."
+  (romacs-chrome-root-frame (if (frame-live-p root) root (romacs-layer--position-window position))))
 
 (defun romacs-layer--frame-of (buffer &optional root)
   "The live child frame showing BUFFER's layer over ROOT (default the
 selected frame's top-level frame), if it has one there."
   (let ((frame (gethash buffer romacs-layer--frames))
-        (root (or root (romacs-layer--root-frame))))
-    (and (frame-live-p frame) (eq (romacs-layer--root-of frame) root) frame)))
+        (root (or root (romacs-chrome-root-frame))))
+    (and (frame-live-p frame) (eq (romacs-chrome-root-frame frame) root) frame)))
 
 (defvar romacs-layer--display-table nil
   "`romacs-layer-display-table', once made.")
@@ -162,7 +148,7 @@ its continued rows unmarked (`romacs-layer-display-table')."
   "A live child frame for BUFFER over ROOT (default the selected frame's
 top-level frame), made once there and kept for reuse.  A buffer shows in
 one layer: the one it had over another top-level frame goes."
-  (let ((root (or root (romacs-layer--root-frame))))
+  (let ((root (or root (romacs-chrome-root-frame))))
     (or (romacs-layer--frame-of buffer root)
         (let ((old (gethash buffer romacs-layer--frames)))
           (when (frame-live-p old) (delete-frame old))
@@ -213,7 +199,7 @@ at least `romacs-layer-margin', so its glow clears the minibuffer line."
 (defun romacs-layer--clamp (left top width height border &optional root)
   "LEFT TOP WIDTH HEIGHT, a layer's outer position and text size with
 BORDER pixels round it, moved and cut to lie inside ROOT's native rect."
-  (let* ((root (or root (romacs-layer--root-frame)))
+  (let* ((root (or root (romacs-chrome-root-frame)))
          (frame-width (frame-native-width root)) (frame-height (frame-native-height root))
          (width (max 1 (min width (- frame-width (* 2 border)))))
          (height (max 1 (min height (- frame-height (* 2 border))))))
@@ -225,7 +211,7 @@ BORDER pixels round it, moved and cut to lie inside ROOT's native rect."
   "Where a SIDE (`left' or `right') drawer WIDTH text pixels wide with
 BORDER pixels goes on ROOT: full height between the chrome bands, flush
 with the docked side so no underlying text slivers show."
-  (let* ((root (or root (romacs-layer--root-frame)))
+  (let* ((root (or root (romacs-chrome-root-frame)))
          (inset (frame-internal-border-width root))
          (top (max inset (romacs-chrome-top root)))
          (bottom (romacs-layer--bottom root))
@@ -265,7 +251,7 @@ and clamp height inside WINDOW's text rectangle too."
          (x (+ (nth 0 edges) (or (car posn) 0)))
          (y (+ (nth 1 edges) (or (cdr posn) 0) ch)))
     (list (min x (max 0 (- frame-width width)))
-          (if (> (+ y outer-height) (frame-text-height (romacs-layer--root-frame)))
+          (if (> (+ y outer-height) (frame-text-height (romacs-chrome-root-frame)))
               (max 0 (- y ch outer-height))
             y)
           width height)))
@@ -458,7 +444,7 @@ a glyph the font draws wider than a cell counts as
 painted, which `string-width' does not know; ASCII, and anything where
 the display cannot measure, by `string-width'."
   (or (and (string-match-p "[^[:ascii:]]" string) (display-graphic-p) (fboundp 'string-pixel-width)
-           (ignore-errors (ceiling (string-pixel-width string) (float (frame-char-width (romacs-layer--root-frame))))))
+           (ignore-errors (ceiling (string-pixel-width string) (float (frame-char-width (romacs-chrome-root-frame))))))
       (string-width string)))
 
 (defun romacs-layer--toast-shorten (name room)
@@ -624,7 +610,7 @@ window's text area for `window' (`romacs-layer-toast-position'), else
 the frame's, below the chrome above it and above the chrome below it.
 A window too narrow for a toast of `romacs-layer-toast-min-columns' with
 its padding and margin inside it takes the frame's area instead."
-  (let* ((root (romacs-layer--root-frame))
+  (let* ((root (romacs-chrome-root-frame))
          (cw (frame-char-width root))
          (window (and (eq romacs-layer-toast-position 'window) (romacs-layer--toast-window)))
          ;; The columns a toast PIXELS wide holds for its text: less the
@@ -644,7 +630,7 @@ its padding and margin inside it takes the frame's area instead."
 (defun romacs-layer--toast-follow (frame)
   "Restack the toasts after a change to FRAME's windows (the selection, a
 size), when FRAME is the root frame and where they go moved."
-  (when (and romacs-layer--toasts (eq frame (romacs-layer--root-frame))
+  (when (and romacs-layer--toasts (eq frame (romacs-chrome-root-frame))
              (not (equal romacs-layer--toast-placed (cons (romacs-layer--toast-area) romacs-layer--toasts))))
     (romacs-layer--toast-stack)))
 
@@ -656,7 +642,7 @@ size), when FRAME is the root frame and where they go moved."
 (defun romacs-layer--toast-stack ()
   "Place the shown toasts from the top right of `romacs-layer--toast-area'
 downward, newest on top; a toast that would pass its bottom waits hidden."
-  (pcase-let* ((root (romacs-layer--root-frame))
+  (pcase-let* ((root (romacs-chrome-root-frame))
                (cw (frame-char-width root)) (ch (frame-char-height root))
                (`(,_ ,area-top ,right ,bottom ,most) (romacs-layer--toast-area))
                (margin 12) (gap 8) (top (+ area-top margin)))

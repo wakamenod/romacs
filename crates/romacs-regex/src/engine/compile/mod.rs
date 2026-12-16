@@ -138,21 +138,6 @@ pub fn regex_compile_lisp_with_translation(
         };
     }
 
-    // Macro to fetch next pattern byte, returning error if at end
-    #[allow(unused_macros)]
-    macro_rules! pat_fetch {
-        () => {{
-            if p >= plen {
-                return Err(RegexCompileError {
-                    message: "premature end of pattern".to_string(),
-                });
-            }
-            let c = pattern_bytes[p];
-            p += 1;
-            c
-        }};
-    }
-
     // Main compilation loop
     while p < plen {
         let c = pattern_bytes[p];

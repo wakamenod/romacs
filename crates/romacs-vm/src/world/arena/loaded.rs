@@ -4,9 +4,47 @@
 //! process's executable (`executable`). What the arena needs of them is
 //! their identity (`Library::build_id`, `Library::constant_segments`) and
 //! where they lie, never a copy.
+//!
+//! The loader is read as ELF's: `dl_iterate_phdr` and the auxiliary
+//! vector. A macOS process loads Mach-O images, so there it finds no
+//! object and no executable: the arena stays off there (`start`), and
+//! nothing asks.
 use super::{map, state};
 use std::ffi::CStr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+#[cfg(target_os = "linux")]
+use libc::{PF_R, PF_W, PT_DYNAMIC, PT_GNU_RELRO, PT_LOAD, PT_NOTE, PT_PHDR};
+#[cfg(target_os = "linux")]
+type Phdr = libc::Elf64_Phdr;
+#[cfg(target_os = "macos")]
+use elf::{Phdr, PF_R, PF_W, PT_DYNAMIC, PT_GNU_RELRO, PT_LOAD, PT_NOTE, PT_PHDR};
+
+/// ELF's program header and the constants read of it, which the C library
+/// declares only where it loads ELF.
+#[cfg(target_os = "macos")]
+mod elf {
+    /// `Elf64_Phdr`.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug)]
+    pub(super) struct Phdr {
+        pub p_type: u32,
+        pub p_flags: u32,
+        pub p_offset: u64,
+        pub p_vaddr: u64,
+        pub p_paddr: u64,
+        pub p_filesz: u64,
+        pub p_memsz: u64,
+        pub p_align: u64,
+    }
+    pub(super) const PT_LOAD: u32 = 1;
+    pub(super) const PT_DYNAMIC: u32 = 2;
+    pub(super) const PT_NOTE: u32 = 4;
+    pub(super) const PT_PHDR: u32 = 6;
+    pub(super) const PT_GNU_RELRO: u32 = 0x6474_e552;
+    pub(super) const PF_W: u32 = 2;
+    pub(super) const PF_R: u32 = 4;
+}
 
 /// The libraries loaded as the arena started (`libraries`): for each, its
 /// name, where it loaded and its program headers, the loader's own, which
@@ -33,6 +71,7 @@ fn to_usize(n: u64) -> usize {
 
 /// Call F on each object the loader has mapped, until it answers false.
 /// Allocates nothing.
+#[cfg(target_os = "linux")]
 fn each_object<F: FnMut(&Object<'_>) -> bool>(mut f: F) {
     // UNSAFE(the loader's object list is reached only through dl_iterate_phdr's C callback)
     // SAFETY: called by dl_iterate_phdr with INFO, valid for the call, and
@@ -55,6 +94,10 @@ fn each_object<F: FnMut(&Object<'_>) -> bool>(mut f: F) {
     // SAFETY: EACH is called with F as DATA, which lives across the call.
     unsafe { libc::dl_iterate_phdr(Some(each::<F>), (&raw mut f).cast()) };
 }
+
+/// The loader's ELF objects: none, as macOS loads Mach-O images.
+#[cfg(target_os = "macos")]
+fn each_object<F: FnMut(&Object<'_>) -> bool>(_f: F) {}
 
 /// Note the libraries loaded so far (`LOADED`): the objects themselves,
 /// not paths. The executable, keyed by its file's content, and the vDSO,
@@ -85,7 +128,7 @@ pub struct Library {
     /// Its name, as the loader found it: a path.
     pub name: &'static [u8],
     base: usize,
-    headers: &'static [libc::Elf64_Phdr],
+    headers: &'static [Phdr],
 }
 
 /// The libraries this process loaded before its first allocation, or
@@ -134,7 +177,7 @@ impl Library {
         // SAFETY: NAME is the loader's NUL-terminated name, and PHDR its
         // PHNUM program headers, both mapped while the object is loaded,
         // which the caller promises is for the process's life.
-        let (name, headers) = unsafe { (CStr::from_ptr(name).to_bytes(), std::slice::from_raw_parts(phdr as *const libc::Elf64_Phdr, phnum)) };
+        let (name, headers) = unsafe { (CStr::from_ptr(name).to_bytes(), std::slice::from_raw_parts(phdr as *const Phdr, phnum)) };
         Library { name, base, headers }
     }
 
@@ -150,13 +193,13 @@ impl Library {
     /// The GNU build-id note of its `PT_NOTE` segments, as mapped.
     #[must_use]
     pub fn build_id(&self) -> Option<&'static [u8]> {
-        self.headers.iter().filter(|h| h.p_type == libc::PT_NOTE).find_map(|h| build_id(self.bytes(h.p_vaddr, h.p_memsz)))
+        self.headers.iter().filter(|h| h.p_type == PT_NOTE).find_map(|h| build_id(self.bytes(h.p_vaddr, h.p_memsz)))
     }
 
     /// Where its first segment is mapped: an address in the object.
     #[must_use]
     pub fn address(&self) -> usize {
-        self.headers.iter().find(|h| h.p_type == libc::PT_LOAD).map_or(self.base, |h| self.base + to_usize(h.p_vaddr))
+        self.headers.iter().find(|h| h.p_type == PT_LOAD).map_or(self.base, |h| self.base + to_usize(h.p_vaddr))
     }
 
     /// Whether the loader writes its read-only segments: its dynamic
@@ -168,7 +211,7 @@ impl Library {
         const DT_FLAGS: i64 = 30;
         const DF_TEXTREL: u64 = 0x4;
         let word = |bytes: &[u8]| <[u8; 8]>::try_from(bytes).map_or(0, u64::from_ne_bytes);
-        self.headers.iter().filter(|h| h.p_type == libc::PT_DYNAMIC).any(|h| {
+        self.headers.iter().filter(|h| h.p_type == PT_DYNAMIC).any(|h| {
             self.bytes(h.p_vaddr, h.p_memsz).chunks_exact(16)
                 .map(|entry| (word(&entry[..8]).cast_signed(), word(&entry[8..])))
                 .take_while(|&(tag, _)| tag != 0)
@@ -183,11 +226,11 @@ impl Library {
     /// are alike in every process. None when a segment is not readable.
     #[must_use]
     pub fn constant_segments(&self) -> Option<Vec<(u64, &'static [u8])>> {
-        let relro = self.headers.iter().filter(|h| h.p_type == libc::PT_GNU_RELRO)
+        let relro = self.headers.iter().filter(|h| h.p_type == PT_GNU_RELRO)
             .map(|h| (h.p_vaddr, h.p_vaddr + h.p_memsz)).collect::<Vec<_>>();
         let mut out = vec![];
-        for h in self.headers.iter().filter(|h| h.p_type == libc::PT_LOAD && h.p_flags & libc::PF_W == 0) {
-            if h.p_flags & libc::PF_R == 0 {
+        for h in self.headers.iter().filter(|h| h.p_type == PT_LOAD && h.p_flags & PF_W == 0) {
+            if h.p_flags & PF_R == 0 {
                 return None;
             }
             // The segment's file bytes, less any RELRO range within them.
@@ -224,22 +267,33 @@ fn build_id(notes: &[u8]) -> Option<&[u8]> {
     None
 }
 
-/// Where this process's executable loaded, and the span of its loaded
-/// segments from there, from its program headers, without allocating.
-pub(super) fn executable() -> Option<(usize, std::ops::Range<usize>)> {
+/// The address and number of this executable's program headers, from
+/// the auxiliary vector.
+#[cfg(target_os = "linux")]
+fn program_headers() -> (usize, usize) {
     // UNSAFE(no crate reads the auxiliary vector's AT_PHDR: getauxval is a C call)
     // SAFETY: getauxval reads the auxiliary vector the kernel gave this
     // process; it has no precondition.
-    let (phdr, count) = unsafe { (to_usize(libc::getauxval(libc::AT_PHDR)), to_usize(libc::getauxval(libc::AT_PHNUM))) };
+    unsafe { (to_usize(libc::getauxval(libc::AT_PHDR)), to_usize(libc::getauxval(libc::AT_PHNUM))) }
+}
+
+/// None, as (0, 0): a Mach-O executable has no ELF program headers.
+#[cfg(target_os = "macos")]
+fn program_headers() -> (usize, usize) { (0, 0) }
+
+/// Where this process's executable loaded, and the span of its loaded
+/// segments from there, from its program headers, without allocating.
+pub(super) fn executable() -> Option<(usize, std::ops::Range<usize>)> {
+    let (phdr, count) = program_headers();
     if phdr == 0 {
         return None;
     }
     // UNSAFE(the executable's mapped headers are memory no type owns)
     // SAFETY: AT_PHDR and AT_PHNUM give the address and number of this
     // executable's program headers, which stay mapped for the process's life.
-    let headers = unsafe { std::slice::from_raw_parts(phdr as *const libc::Elf64_Phdr, count) };
-    let base = phdr - to_usize(headers.iter().find(|h| h.p_type == libc::PT_PHDR)?.p_vaddr);
-    let loads = || headers.iter().filter(|h| h.p_type == libc::PT_LOAD);
+    let headers = unsafe { std::slice::from_raw_parts(phdr as *const Phdr, count) };
+    let base = phdr - to_usize(headers.iter().find(|h| h.p_type == PT_PHDR)?.p_vaddr);
+    let loads = || headers.iter().filter(|h| h.p_type == PT_LOAD);
     let page = map::os_page();
     let low = loads().map(|h| to_usize(h.p_vaddr) / page * page).min()?;
     let high = loads().map(|h| to_usize(h.p_vaddr + h.p_memsz)).max()?.next_multiple_of(page);
@@ -282,6 +336,7 @@ mod tests {
 
     /// The build-id the file at PATH carries, read from its ELF section
     /// headers: what the mapping's note must agree with.
+    #[cfg(target_os = "linux")]
     fn file_build_id(path: &str) -> Option<Vec<u8>> {
         let bytes = std::fs::read(path).ok()?;
         let at = |o: usize, n: usize| u64::from_le_bytes(bytes[o..o + n].iter().chain([0u8; 8].iter()).take(8).copied().collect::<Vec<_>>().try_into().unwrap()).try_into().unwrap();
@@ -292,6 +347,7 @@ mod tests {
         })
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn this_process_knows_libc_by_the_build_id_it_mapped() {
         let libraries = libraries().expect("an inventory");

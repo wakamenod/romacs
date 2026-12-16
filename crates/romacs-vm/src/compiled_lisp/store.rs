@@ -12,6 +12,7 @@
 //! resolved path, the observed inputs (host records, `host::replay`'s
 //! kind, and the files the compile loaded), the name table and the units.
 use super::codec::{Reader, Writer};
+pub(crate) use crate::digest::hex;
 use crate::host;
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
@@ -22,10 +23,6 @@ const MAGIC: &[u8] = b"RLC7\n";
 const COMPILER_ID: &str = env!("VM2_COMPILER_ID");
 /// The default cap on the store's artifacts, in bytes.
 pub(super) const BUDGET: u64 = 256 << 20;
-
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
 
 /// This compiler generation's directory: older generations are pruned.
 pub(super) fn generation(store: &Path) -> PathBuf {

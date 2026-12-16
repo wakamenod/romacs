@@ -17,6 +17,17 @@ pub struct TurnId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BufferId(pub u64);
 
+/// Mutable resources for which conflicting turns wait in request order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ClaimKey {
+    /// A buffer's text family.
+    Buffer(BufferId),
+    /// A feature being required, by symbol slot.
+    Feature(usize),
+    /// A canonical library path, by its index in the VM's load report.
+    File(usize),
+}
+
 /// What a turn waits on when it gives the core back.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Wait {
@@ -26,8 +37,8 @@ pub enum Wait {
         fds: Vec<(RawFd, i16)>,
         deadline: Option<Instant>,
     },
-    /// Until the buffer's claim is handed to this turn.
-    Buffer(BufferId),
+    /// Until the claim is handed to this turn.
+    Claim(ClaimKey),
 }
 
 /// Why a parked turn resumes.
@@ -35,8 +46,8 @@ pub enum Wait {
 pub enum Woke {
     /// Its poll returned: each fd's events, all zero when the deadline passed.
     Polled(Vec<i16>),
-    /// The buffer it waited on is now claimed for it.
-    Claimed(BufferId),
+    /// The resource it waited on is now claimed for it.
+    Claimed(ClaimKey),
     /// C-g in its buffer: it quits at this wait.
     Quit,
 }

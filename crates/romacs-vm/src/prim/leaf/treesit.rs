@@ -22,9 +22,6 @@ static LANGUAGES: std::sync::Mutex<Vec<(String, native::Language, Option<String>
 fn fixnum(n: i64) -> Value {
     Value::integer(n).expect("fixnum")
 }
-fn flag(b: bool) -> Value {
-    if b { Value::TRUE } else { Value::NIL }
-}
 /// GNU's C `ptrdiff_t -> uint32_t` offset conversion (treesit.c:3406, 3445):
 /// negative offsets before `visible_beg` wrap modulo 2^32 rather than clamping to 0.
 #[expect(clippy::cast_possible_truncation, reason = "matches GNU C ptrdiff_t-to-uint32_t wrap in treesit.c")]
@@ -481,11 +478,11 @@ impl Leaf<'_> {
     pub(crate) fn ts_tracking(&mut self, buffer: Value) -> Out {
         let buffer = if buffer == Value::NIL { self.current_buffer()? } else { buffer };
         if !self.lifecycle_buffer_p(buffer) { return Err(Fault::Wrong("bufferp", buffer)); }
-        Ok(flag(self.ts_linecols(buffer)[0].bytepos != 0))
+        Ok(Value::from_bool(self.ts_linecols(buffer)[0].bytepos != 0))
     }
 
     pub(crate) fn ts_parser_tracking(&mut self, parser: Value) -> Out {
-        Ok(flag(self.ts_parser(parser)?.core.borrow().linecols.is_some()))
+        Ok(Value::from_bool(self.ts_parser(parser)?.core.borrow().linecols.is_some()))
     }
 
     /// treesit_sync_visible_region for PARSER, and its ranges' fix-up.
@@ -617,7 +614,7 @@ impl Leaf<'_> {
         let early = ts::Early::start(slot, lang, frozen, visible, self.vm.process_jobs.wake());
         let started = early.is_some();
         self.ts_registry_mut(base)?.early = early;
-        Ok(flag(started))
+        Ok(Value::from_bool(started))
     }
     /// `romacs--treesit-parsing-p': whether the current buffer's early parse
     /// has not given a tree yet, so that asking for one would wait.
@@ -626,7 +623,7 @@ impl Leaf<'_> {
         let Some(data::Object::Buffer(_)) = self.vm.object_if(buffer) else { return Ok(Value::NIL) };
         let pending = self.vm.treesit_early_pending(buffer).map_err(Fault::Error)?
             || self.vm.treesit_ahead_running(buffer).map_err(Fault::Error)?;
-        Ok(flag(pending))
+        Ok(Value::from_bool(pending))
     }
     /// The tree of the early parse of PARSER's buffer, which only a first
     /// parse uses: a parser that sees what that parse saw waits for it, and
@@ -1026,7 +1023,7 @@ impl Leaf<'_> {
         self.ts_node(node)?;
         self.ts_symbol(property)?;
         let name = self.symbol_name(property)?;
-        if name == "outdated" { return Ok(flag(!self.ts_node_uptodate(node))); }
+        if name == "outdated" { return Ok(Value::from_bool(!self.ts_node_uptodate(node))); }
         let (ts_node, parser) = self.ts_validate_node(node)?;
         let result = match name.as_str() {
             "named" => ts_node.is_named(),
@@ -1041,7 +1038,7 @@ impl Leaf<'_> {
                 return Err(Fault::Signal(error, data));
             }
         };
-        Ok(flag(result))
+        Ok(Value::from_bool(result))
     }
     pub(crate) fn ts_node_field_name_for_child(&mut self, node: Value, n: Value) -> Out {
         if node == Value::NIL { return Ok(Value::NIL); }
@@ -1097,7 +1094,7 @@ impl Leaf<'_> {
     pub(crate) fn ts_node_eq(&mut self, a: Value, b: Value) -> Out {
         if a == Value::NIL || b == Value::NIL { return Ok(Value::NIL); }
         let (a, b) = (self.ts_node(a)?.node, self.ts_node(b)?.node);
-        Ok(flag(a.same(b)))
+        Ok(Value::from_bool(a.same(b)))
     }
     pub(crate) fn ts_node_parser(&mut self, node: Value) -> Out {
         Ok(self.ts_node(node)?.parser)
@@ -1116,7 +1113,7 @@ impl Leaf<'_> {
         let ts_node = self.ts_node(node)?.node;
         let (depth, width) = (self.ts_depth(depth)?, self.ts_depth(width)?);
         let stat = native::subtree_stat(ts_node, Some((depth, width)));
-        Ok(flag(stat.depth > depth || stat.width > width))
+        Ok(Value::from_bool(stat.depth > depth || stat.width > width))
     }
 }
 
@@ -1291,7 +1288,7 @@ impl Leaf<'_> {
         Ok(if language { q.language } else { q.source })
     }
     pub(crate) fn ts_query_eager(&mut self, query: Value) -> Out {
-        Ok(flag(self.ts_query(query)?.compiled.is_some()))
+        Ok(Value::from_bool(self.ts_query(query)?.compiled.is_some()))
     }
 }
 
@@ -1891,13 +1888,13 @@ impl Leaf<'_> {
         if node == Value::NIL { return Ok(Next::Done(Value::NIL)); }
         let (ts_node, parser) = { let n = self.ts_node(node)?; (n.node, n.parser) };
         if self.ts_is_string(predicate) {
-            return Ok(Next::Done(flag(self.ts_type_match(predicate, ts_node)?)));
+            return Ok(Next::Done(Value::from_bool(self.ts_type_match(predicate, ts_node)?)));
         }
         let missing_ok = ignore_missing != Value::NIL;
         let effective = if self.kind(predicate) == Kind::Symbol && !self.ts_function_pred(predicate)? {
             match self.symbol_name(predicate)?.as_str() {
-                "named" => return Ok(Next::Done(flag(ts_node.is_named()))),
-                "anonymous" => return Ok(Next::Done(flag(!ts_node.is_named()))),
+                "named" => return Ok(Next::Done(Value::from_bool(ts_node.is_named()))),
+                "anonymous" => return Ok(Next::Done(Value::from_bool(!ts_node.is_named()))),
                 _ => {
                     let language = self.ts_parser(parser)?.language;
                     let def = self.ts_thing_definition(predicate, language)?;
@@ -1907,7 +1904,7 @@ impl Leaf<'_> {
                         return Err(self.ts_message("error", "Invalid error symbol", &[cond]));
                     }
                     if self.ts_is_string(def) {
-                        return Ok(Next::Done(flag(self.ts_type_match(def, ts_node)?)));
+                        return Ok(Next::Done(Value::from_bool(self.ts_type_match(def, ts_node)?)));
                     }
                     if !self.ts_walk_validate_at(node, def, missing_ok, 1)? { return Ok(Next::Done(Value::NIL)); }
                     def
@@ -2050,7 +2047,7 @@ impl Leaf<'_> {
         };
         match kind {
             Kind::Match => Ok(match self.ts_walk_match(task, false)? {
-                Ok(found) => Next::Done(flag(found)),
+                Ok(found) => Next::Done(Value::from_bool(found)),
                 Err(call) => call,
             }),
             Kind::Subtree(forward, named) => self.ts_subtree_run(task, forward, named),

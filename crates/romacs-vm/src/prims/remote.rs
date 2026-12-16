@@ -166,12 +166,6 @@ fn remote_watch_rm(cx, conn_key: Value, watch_id: Integer) {
 defsubr! { name = "romacs--remote-drain-watches", gnu = "romacs:remote", effect = Global,
 fn remote_drain_watches(cx) { cx.remote_drain_watches() }}
 
-// Recursively list project files under remote DIR on the remote host, skipping IGNORES up to MAX-ENTRIES.
-defsubr! { name = "romacs--remote-project-files", gnu = "romacs:remote", effect = Global,
-fn remote_project_files(cx, dir: Value; optional ignores: Value, max_entries: Value) {
-    cx.remote_project_files(dir, ignores, max_entries)
-}}
-
 // Search for PATTERN under remote DIR on the remote host; return list of (REL-PATH LINE COL TEXT).
 defsubr! { name = "romacs--remote-grep", gnu = "romacs:remote", effect = Global,
 fn remote_grep(cx, dir: Value, pattern: Value; optional case_insensitive: Value, max_matches: Value) {

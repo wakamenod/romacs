@@ -216,11 +216,10 @@ impl RenderApp {
                 | NamedKey::SymbolLock
                 | NamedKey::Fn
                 | NamedKey::FnLock => 0,
-                // A key winit names and this block does not spell yet — the
-                // media, launch and volume families, whose keysyms live in
-                // the XF86 block.  Logged rather than silently zeroed: GNU
-                // sees these as keysyms (XF86AudioPlay) and binds them, so
-                // one landing here is a gap to close, not "unsupported".
+                // A NamedKey winit adds later that this table does not spell
+                // yet.  Logged rather than silently zeroed: GNU would see it
+                // as a keysym and bind it, so one landing here is a gap to
+                // close, not "unsupported".
                 other => {
                     tracing::debug!("key has no keysym mapping yet: {:?}", other);
                     0

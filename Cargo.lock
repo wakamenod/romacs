@@ -3345,9 +3345,9 @@ version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "image",
- "libc",
  "romacs-display-protocol",
  "romacs-imaging",
+ "rustix",
  "serde_json",
  "sha2",
  "tempfile",
@@ -3596,6 +3596,7 @@ dependencies = [
 name = "romacs-keeper"
 version = "0.2.0"
 dependencies = [
+ "getrandom 0.4.3",
  "libc",
  "romacs-record",
  "rustix",
@@ -3655,6 +3656,7 @@ name = "romacs-mcp"
 version = "0.2.0"
 dependencies = [
  "romacs-json",
+ "rustix",
  "serde_json",
 ]
 
@@ -3831,6 +3833,7 @@ dependencies = [
  "flate2",
  "foldhash",
  "fsrs",
+ "getrandom 0.4.3",
  "icu_casemap",
  "icu_locale_core",
  "icu_normalizer",
@@ -3883,7 +3886,6 @@ dependencies = [
  "twox-hash",
  "unicode-general-category",
  "unicode-script",
- "unicode-segmentation",
  "writeable",
  "zeroize",
 ]

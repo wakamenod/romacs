@@ -156,13 +156,6 @@ pub enum Slot {
 }
 
 impl Slot {
-    fn is_relative(&self) -> bool {
-        matches!(
-            self,
-            Slot::Unspecified | Slot::Set(Value::Height(Height::Relative(_)))
-        )
-    }
-
     /// GNU `merge-face-attribute`: an unspecified or relative value is
     /// completed by the value beneath it.
     pub fn merge(&self, under: &Slot) -> Slot {
@@ -207,11 +200,6 @@ impl Attrs {
             *slot = self.slots[i].merge(&under.slots[i]);
         }
         Attrs { slots }
-    }
-
-    /// Whether any slot still needs a value from beneath.
-    pub fn has_relative(&self) -> bool {
-        self.slots.iter().any(Slot::is_relative)
     }
 
     pub(crate) fn with(&self, attr: Attribute, slot: Slot) -> Attrs {

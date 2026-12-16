@@ -202,19 +202,6 @@ fn proc_setup_decoder(cx, process: Value) {
     Ok(Value::NIL)
 }}
 
-// The default filter's check of its TEXT before it changes the buffer:
-// the error, without the coding system, that inserting TEXT at position
-// AT of a multibyte buffer would signal (a five-byte character, text.rs
-// `Unheld'), or nil.  A string flagged UTF-8 is held without a scan.
-defsubr! { name = "romacs--unheld-text", gnu = "romacs:process", effect = Pure,
-fn unheld_text(cx, text: Value, at: Value) {
-    let at = at.integer_value().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| Fault::Wrong("natnump", at))?;
-    Ok(match cx.unheld_text(text, at)? {
-        None => Value::NIL,
-        Some(message) => cx.make_string(message.into_bytes(), true),
-    })
-}}
-
 defsubr! { name = "set-process-sentinel", gnu = "process.c:1464", effect = Global,
 fn set_process_sentinel(cx, process: Value, sentinel: Value) {
     check_process(cx, process)?;
@@ -528,9 +515,11 @@ defsubr! { name = "romacs--proc-ticks-acknowledge", gnu = "process.c:7859", effe
 fn proc_ticks_acknowledge(cx) { cx.process_ticks_acknowledge(); Ok(Value::NIL) }}
 
 defsubr! { name = "romacs--proc-changed", gnu = "process.c:7867", effect = Global,
-fn proc_changed(cx, process: Value; optional incidental: Value) {
+fn proc_changed(cx, process: Value; optional reader: Value) {
+    // Acknowledge a changed status unless its output is held. READER is
+    // the process waited for, t for any, or nil for explicit deletion.
     check_process(cx, process)?;
-    Ok(if cx.process_changed(process, incidental != Value::NIL) { Value::TRUE } else { Value::NIL })
+    Ok(if cx.process_changed(process, reader) { Value::TRUE } else { Value::NIL })
 }}
 
 // Mark PROCESS's status as changed, as GNU's `p->tick = ++process_tick' does: the next

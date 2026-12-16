@@ -43,6 +43,17 @@ class DesktopInstallTests(unittest.TestCase):
                 installer.install(prefix, applications)
             self.assertEqual(desktop.read_bytes(), original)
 
+    def test_existing_icon_theme_is_refreshed_on_install_and_replace(self):
+        with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(temporary)
+            theme = root / 'icons/hicolor'
+            (theme / 'scalable/apps').mkdir(parents=True)
+            os.utime(theme, (1, 1))
+            for replace in (False, True):
+                previous = int(theme.stat().st_mtime)
+                installer.install(root, root / 'applications', replace=replace)
+                self.assertGreater(int(theme.stat().st_mtime), previous)
+
     def test_packaged_runtime_tracks_switches_and_preserves_server_launcher(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

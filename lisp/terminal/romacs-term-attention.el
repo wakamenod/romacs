@@ -185,7 +185,7 @@ PREV-ATTENTION or OLD-STATE) into `blocked', `done' or `error'."
        (with-current-buffer buffer
          (or romacs-term-session (derived-mode-p 'romacs-term-mode)))))
 
-(defun romacs-term-attention--safe-state (session)
+(defun romacs-term-attention-safe-state (session)
   "Return `romacs--term-state' plist for SESSION, or nil when unavailable."
   (when (and session (fboundp 'romacs--term-state))
     (ignore-errors (romacs--term-state session))))
@@ -194,7 +194,7 @@ PREV-ATTENTION or OLD-STATE) into `blocked', `done' or `error'."
   "Build a structured attention entry plist for terminal BUFFER."
   (with-current-buffer buffer
     (let* ((session romacs-term-session)
-           (term-state (romacs-term-attention--safe-state session))
+           (term-state (romacs-term-attention-safe-state session))
            (status romacs-term-program-status)
            (progress romacs-term-progress)
            (state (romacs-term-attention-effective-state romacs-term-attention-state status progress))

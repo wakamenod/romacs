@@ -6,7 +6,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
@@ -157,15 +156,6 @@ class RisesTest(unittest.TestCase):
         (new,) = lf.rises(base, lf.long_functions(self.found(a=50, b=45, c=41)))
         self.assertIn('long_functions: 3 over 40 code lines, above the 2', new)
         self.assertIn('new: c (lisp/ui/a.el:96)', new)
-
-
-class HeldTest(unittest.TestCase):
-    def test_long_function_findings_warn_until_enforcing(self):
-        found = ['allows: 3, above the 2', 'long_functions: lisp/ui/a.el:1: f grew to 41 code lines from 40']
-        with mock.patch.object(lf, 'ENFORCING', False):
-            self.assertEqual(lf.held(found), (found[:1], found[1:]))
-        with mock.patch.object(lf, 'ENFORCING', True):
-            self.assertEqual(lf.held(found), (found, []))
 
 
 class GitTest(unittest.TestCase):

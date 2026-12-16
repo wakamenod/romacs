@@ -107,7 +107,7 @@ def workspace_suites(metadata):
         ('vm2', packages - DISPLAY_PACKAGES), ('display', packages & DISPLAY_PACKAGES)) if names}
 
 
-BUILD_PREFIXES = ('CARGO_', 'RUST', 'ROMACS_', 'ROMACS_', 'EMACS', 'LC_',
+BUILD_PREFIXES = ('CARGO_', 'RUST', 'ROMACS_', 'EMACS', 'LC_',
                   'PKG_CONFIG', 'SCCACHE_', 'CC_', 'CXX_', 'AR_', 'TARGET_CC', 'TARGET_AR')
 BUILD_NAMES = {'LANG', 'TZ', 'CC', 'CXX', 'AR', 'CFLAGS', 'CXXFLAGS', 'LDFLAGS',
                'LD_LIBRARY_PATH', 'LIBRARY_PATH', 'CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH'}
@@ -643,12 +643,6 @@ def list_suite(src, run_dir, suite, command, environment):
     return json.loads(path.read_text())['rust-suites']
 
 
-def inventory_matches(inventory):
-    return {(binary, name) for binary, record in inventory.items()
-            for name, case in record['testcases'].items()
-            if not case['ignored'] and case['filter-match']['status'] == 'matches'}
-
-
 def start_suite(src, run_dir, suite, command, environment):
     with open(run_dir / f'{suite}.jsonl', 'w') as o, open(run_dir / f'{suite}.log', 'w') as e:
         return subprocess.Popen(command, env=environment, cwd=src, stdout=o, stderr=e)
@@ -895,14 +889,6 @@ def impact(root=None):
     return module
 
 
-def __getattr__(name):
-    """The structural rules and the test-file filter, which tools/dev-check
-    reads here: impact.py's."""
-    if name in ('STRUCTURAL', 'SLOW_RULES', 'CRATE_RULES', 'test_file'):
-        return getattr(impact(), name)
-    raise AttributeError(name)
-
-
 def trunk(wt, base='beta'):
     """BASE, or origin/BASE in a clone that has only the remote-tracking trunk."""
     def resolves(rev):
@@ -947,13 +933,6 @@ def changed_filter(wt, base='beta', staged=False):
     """Nextest filter for the small gate: `filter_for` the paths WT changes
     since its merge-base with BASE."""
     return filter_for(changed_names(wt, base, staged=staged), wt)
-
-
-def crate_rules(names):
-    """The crate rules (impact.py's CRATE_RULES) a change to the paths NAMES
-    can break: those of the crates it touches."""
-    return {crate: rule for crate, rule in impact().CRATE_RULES.items()
-            if any(name.startswith(f'crates/{crate}/') for name in names)}
 
 
 def reuse(wt, args, group):

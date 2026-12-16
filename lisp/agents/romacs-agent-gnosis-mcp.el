@@ -13,14 +13,9 @@
 (require 'cl-lib)
 (require 'romacs-mcp)
 
-(defun romacs-agent-gnosis--arg (arguments name)
-  "Return ARGUMENTS' NAME, translating JSON null to nil."
-  (let ((value (gethash name arguments)))
-    (unless (eq value :null) value)))
-
 (defun romacs-agent-gnosis--req-string (arguments name)
   "Return required string field NAME from ARGUMENTS, or signal `user-error'."
-  (let ((value (romacs-agent-gnosis--arg arguments name)))
+  (let ((value (romacs-mcp-arg arguments name)))
     (unless (stringp value) (user-error "%s must be a string" name))
     value))
 
@@ -33,7 +28,7 @@ WHAT names the field in error messages."
 
 (defun romacs-agent-gnosis--pos-limit (arguments)
   "Return optional positive integer `limit' from ARGUMENTS, or nil."
-  (when-let* ((limit (romacs-agent-gnosis--arg arguments "limit")))
+  (when-let* ((limit (romacs-mcp-arg arguments "limit")))
     (unless (and (integerp limit) (> limit 0)) (user-error "limit must be a positive integer"))
     limit))
 

@@ -597,6 +597,13 @@ editor a write and a rename, which a loaded disk makes long."
       (let ((coding-system-for-read 'utf-8)) (insert-file-contents file))
       (ignore-errors (json-parse-buffer :object-type 'hash-table :null-object nil :false-object nil)))))
 
+(defun romacs-agent--same-path-p (a b)
+  "Whether paths A and B refer to the same file."
+  (and (stringp a) (stringp b)
+       (or (equal (expand-file-name a) (expand-file-name b))
+           (and (file-exists-p a) (file-exists-p b)
+                (equal (file-truename a) (file-truename b))))))
+
 (defun romacs-agent--private-directory (directory)
   (make-directory directory t)
   (set-file-modes directory #o700)

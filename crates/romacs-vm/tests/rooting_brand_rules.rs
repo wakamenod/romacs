@@ -19,7 +19,7 @@ use std::path::Path;
 
 /// Modules converted to rooting as a type (`romacs_brand`): these checks cover
 /// what the types leave.
-const CONVERTED: &[&str] = &["autoload.rs", "command.rs", "command_loop/keyremap.rs", "command_loop/keyseq.rs", "command_loop/mod.rs", "command_loop/read_char.rs", "command_loop/stream.rs", "host_input.rs", "prims/read.rs", "reader/mod.rs", "reader/parse.rs", "threaded.rs", "threaded_signal.rs", "threaded_lend.rs", "traversal.rs"];
+const CONVERTED: &[&str] = &["autoload.rs", "command.rs", "command_loop/keyremap.rs", "command_loop/keyseq.rs", "command_loop/mod.rs", "command_loop/read_char.rs", "command_loop/stream.rs", "host_input.rs", "prims/read.rs", "reader/mod.rs", "reader/parse.rs", "threaded.rs", "threaded_signal.rs", "threaded_lend.rs", "threaded_load.rs", "traversal.rs"];
 
 fn source(name: &str) -> String {
     std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(name)).unwrap()

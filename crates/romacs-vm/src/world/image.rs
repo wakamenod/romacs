@@ -269,6 +269,9 @@ pub(crate) fn prepare_live(mut vm: Vm, key: [u8; 32]) -> Result<ImageFields, Str
 /// tmpfs's `f_type` (linux/magic.h).
 const TMPFS_MAGIC: u32 = 0x0102_1994;
 
+/// Whether statfs's `f_type`, a signed word on Linux and a u32 on macOS, is tmpfs's.
+fn is_tmpfs(f_type: impl TryInto<u32>) -> bool { f_type.try_into().ok() == Some(TMPFS_MAGIC) }
+
 /// The image FILE of LEN bytes, its holes filled where it lies in memory
 /// (tmpfs). There a hole is a page the filesystem makes on first touch,
 /// and a process that maps the image and touches one while the
@@ -278,7 +281,7 @@ const TMPFS_MAGIC: u32 = 0x0102_1994;
 fn whole_in_memory(file: &std::fs::File, len: usize) -> Result<(), String> {
     // HOST(rustix::file, pure): the type of filesystem of the image file the builder opened through host
     let in_memory = rustix::fs::fstatfs(file).map_err(|e| format!("world image: {e}"))?.f_type;
-    if u32::try_from(in_memory).ok() != Some(TMPFS_MAGIC) {
+    if !is_tmpfs(in_memory) {
         return Ok(());
     }
     // HOST(thread, escape): fills the image file's holes, in a world capture, which consumes its VM: no turn follows
@@ -421,7 +424,7 @@ mod tests {
         let tried = |dir: &std::path::Path| {
             let path = dir.join(format!("romacs-image-holes-{}", std::process::id()));
             let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path).ok()?;
-            let in_memory = rustix::fs::fstatfs(&file).is_ok_and(|fs| u32::try_from(fs.f_type).ok() == Some(super::TMPFS_MAGIC));
+            let in_memory = rustix::fs::fstatfs(&file).is_ok_and(|fs| super::is_tmpfs(fs.f_type));
             let filled = file.set_len(len as u64).map_err(|e| e.to_string()).and_then(|()| super::whole_in_memory(&file, len));
             let allocated = std::fs::metadata(&path).map(|m| m.blocks() * 512);
             let _ = std::fs::remove_file(&path);

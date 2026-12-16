@@ -228,21 +228,6 @@ fn parse_camera_args(
     Ok(Some((target_id, v, bounds)))
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    hex_encode(digest.as_slice())
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(char::from(HEX[usize::from(b >> 4)]));
-        out.push(char::from(HEX[usize::from(b & 0xf)]));
-    }
-    out
-}
-
 fn check_parent_not_symlink(path: &Path, err_msg: &str) -> Result<(), String> {
     let dir = path.parent().ok_or_else(|| err_msg.to_owned())?;
     let meta = crate::host::symlink_metadata(dir).map_err(|_| err_msg.to_owned())?;
@@ -273,7 +258,7 @@ fn read_manifest_bytes(path: &Path) -> Result<(Vec<u8>, String), String> {
         }
         bytes.extend_from_slice(&chunk[..n]);
     }
-    let digest = sha256_hex(&bytes);
+    let digest = crate::digest::sha256_hex(&bytes);
     Ok((bytes, digest))
 }
 
@@ -363,7 +348,7 @@ fn read_and_parse_obj(
         }
         other => ModelOpError::Invalid(other.to_string()),
     })?;
-    Ok((mesh, hex_encode(hasher.finalize().as_slice())))
+    Ok((mesh, crate::digest::hex(&hasher.finalize())))
 }
 
 fn validate_scene_file(
@@ -411,7 +396,7 @@ fn validate_scene_file(
             SceneValidationError::Cancelled => ModelOpError::Cancelled,
             SceneValidationError::Invalid(msg) => ModelOpError::Invalid(msg),
         })?;
-    let revision = sha256_hex(format_revision_lisp(&hashes).as_bytes());
+    let revision = crate::digest::sha256_hex(format_revision_lisp(&hashes).as_bytes());
     Ok((validated, revision))
 }
 

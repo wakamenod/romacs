@@ -205,7 +205,7 @@ pub(super) struct WindowState {
     /// The last frame identity or stacking rank handed out (`frame.rs`).
     pub next_frame: u64,
     /// An owner's: its frames are laid out for its master's display, so
-    /// they show fringes with no display open here (`owner/display.rs`).
+    /// they show fringes with no display open here (`display_host.rs`).
     pub laid_for_display: bool,
 }
 
@@ -213,6 +213,15 @@ impl Default for WindowState {
     fn default() -> Self {
         Self { next: 1, select_count: 0, line: 20, column: 10, next_frame: 1, laid_for_display: false }
     }
+}
+
+/// What [`Vm::decode_window`] asks of its window: live (showing a buffer),
+/// valid (not deleted), or any window object at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WindowReq {
+    Live,
+    Valid,
+    Any,
 }
 
 impl Vm {
@@ -426,11 +435,17 @@ impl Vm {
         Ok(self.window_root_peek(SELECTED))
     }
 
-    pub(super) fn decode_window(&mut self, v: Value, live: bool, dead_ok: bool) -> Result<Value> {
+    /// V as a window meeting REQ; nil is the selected window.
+    pub(super) fn decode_window(&mut self, v: Value, req: WindowReq) -> Result<Value> {
         self.ensure_windows()?;
         let v = if v == Value::NIL { self.window_root_peek(SELECTED) } else { v };
         let w = self.window(v)?;
-        if (live && !w.live()) || (!dead_ok && w.dead) {
+        let ok = match req {
+            WindowReq::Live => w.live(),
+            WindowReq::Valid => !w.dead,
+            WindowReq::Any => true,
+        };
+        if !ok {
             return Err("live/valid window required".into());
         }
         Ok(v)

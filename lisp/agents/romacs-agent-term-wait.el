@@ -22,8 +22,6 @@
 (require 'romacs-term-events)
 (require 'romacs-term-attention)
 
-(declare-function romacs--term-state "terminal.rs" (session))
-
 (defconst romacs-agent-term-wait--sources '("visible" "recent" "recent-unwrapped" "last-output")
   "Allowed `source' values for `term_read' and `term_wait'.")
 
@@ -46,11 +44,6 @@
   "Active deferred `term_wait' watch plists.")
 
 ;;;; Pure helpers
-
-(defun romacs-agent-term-wait--arg (arguments name)
-  "Return NAME from JSON hash table ARGUMENTS, treating `:null' as nil."
-  (let ((value (gethash name arguments)))
-    (unless (eq value :null) value)))
 
 (defun romacs-agent-term-wait--clamp-lines (lines)
   "Validate and clamp LINES to 1..`romacs-agent-term-wait--max-lines'."
@@ -194,18 +187,13 @@ Applies native SGR-8 HIDDEN-RANGES and `romacs-term-hidden'/`invisible' spans."
                 (romacs-agent-term-wait--redact-concealed (point-min) (point-max) hidden)
                 (or (plist-get state :rows) 24)))))))
 
-(defun romacs-agent-term-wait--term-state (session)
-  "Return `romacs--term-state' plist for SESSION, or nil when unavailable."
-  (when (and session (fboundp 'romacs--term-state))
-    (ignore-errors (romacs--term-state session))))
-
 (defun romacs-agent-term-read-snapshot (buffer source lines)
   "Read terminal BUFFER text according to SOURCE and line limit LINES.
 Returns a plist `(:text STR :lines N :note STR-OR-NIL)'."
   (with-current-buffer buffer
     (save-restriction
       (widen)
-      (let* ((state (romacs-agent-term-wait--term-state romacs-term-session))
+      (let* ((state (romacs-term-attention-safe-state romacs-term-session))
              (note nil)
              (text (pcase source
                      ("visible"
@@ -228,17 +216,17 @@ Returns a plist `(:text STR :lines N :note STR-OR-NIL)'."
 
 (defun romacs-agent-term-wait--parse (buffer arguments)
   "Validate `term_wait' ARGUMENTS for BUFFER and return a watch plist."
-  (let* ((match (romacs-agent-term-wait--arg arguments "match"))
-         (regex (romacs-agent-term-wait--check-regex (romacs-agent-term-wait--arg arguments "regex")))
+  (let* ((match (romacs-mcp-arg arguments "match"))
+         (regex (romacs-agent-term-wait--check-regex (romacs-mcp-arg arguments "regex")))
          (source (romacs-agent-term-wait--check-source
-                  (romacs-agent-term-wait--arg arguments "source") "recent-unwrapped"))
-         (lines (romacs-agent-term-wait--clamp-lines (romacs-agent-term-wait--arg arguments "lines")))
+                  (romacs-mcp-arg arguments "source") "recent-unwrapped"))
+         (lines (romacs-agent-term-wait--clamp-lines (romacs-mcp-arg arguments "lines")))
          (statuses (romacs-agent-term-wait--check-statuses
-                    (romacs-agent-term-wait--arg arguments "until_status")))
-         (cmd-done (eq (romacs-agent-term-wait--arg arguments "until_command_done") t))
-         (until-exit (eq (romacs-agent-term-wait--arg arguments "until_exit") t))
+                    (romacs-mcp-arg arguments "until_status")))
+         (cmd-done (eq (romacs-mcp-arg arguments "until_command_done") t))
+         (until-exit (eq (romacs-mcp-arg arguments "until_exit") t))
          (timeout-ms (romacs-agent-term-wait--check-timeout
-                      (romacs-agent-term-wait--arg arguments "timeout_ms"))))
+                      (romacs-mcp-arg arguments "timeout_ms"))))
     (when (and match regex) (user-error "Give match or regex, not both"))
     (when (and match (or (not (stringp match)) (string-empty-p match)))
       (user-error "match must be a non-empty string"))

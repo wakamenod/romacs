@@ -11,7 +11,7 @@ pub mod tls;
 use std::fmt;
 use std::time::Duration;
 
-pub use allowlist::{ALLOW_RCPT_ENV, Refused, allow_recipients, check_env_allowlist};
+pub use allowlist::{ALLOW_RCPT_ENV, Refused, allow_recipients};
 pub use auth::{lookup_netrc, match_pass_entry, pass_show, resolve_password};
 pub use config::{
     AccountConfig, ConfigureParams, ImapConfig, SecretString, SmtpConfig, SyncMode, TlsMode,

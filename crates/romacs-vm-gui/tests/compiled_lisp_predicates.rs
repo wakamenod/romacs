@@ -4,6 +4,8 @@
 //! is a compiled closure to the predicates, `cl-typep', cl-generic's
 //! dispatch, `cl-prin1', `describe-function' and `disassemble'. With
 //! compiled Lisp off, the same function is interpreted.
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#![cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

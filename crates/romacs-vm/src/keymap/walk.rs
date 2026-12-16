@@ -125,9 +125,6 @@ pub(crate) struct KeyWalk {
 /// Where a step leaves the walk: `Some` when it stops.
 type Step = Result<Option<Walked>>;
 
-fn flag(value: bool) -> Value {
-    if value { Value::TRUE } else { Value::NIL }
-}
 fn count(n: usize) -> Value {
     Value::integer(i64::try_from(n).unwrap_or(i64::MAX)).unwrap_or(Value::NIL)
 }
@@ -222,13 +219,13 @@ impl KeyWalk {
         };
         let (meta_base, meta_map) = self.meta.map_or((Value::NIL, Value::NIL), |meta| (meta.base, meta.map));
         let mut values = vec![key, count(self.length), count(self.next), meta_base, meta_map,
-                              self.event, flag(self.defaults), count(pending), self.byte.map_or(Value::NIL, count)];
+                              self.event, Value::from_bool(self.defaults), count(pending), self.byte.map_or(Value::NIL, count)];
         for frame in &self.frames {
             let returns = RETURNS.iter().position(|r| *r == frame.returns).unwrap_or(0);
             let prefixes = vm.list_value(&frame.prefixes);
-            values.extend([frame.tail, frame.found.unwrap_or(Value::NIL), flag(frame.found.is_some()),
-                           frame.fallback.unwrap_or(Value::NIL), flag(frame.fallback.is_some()), prefixes,
-                           flag(frame.inherit), count(returns), count(frame.steps), flag(frame.t_ok)]);
+            values.extend([frame.tail, frame.found.unwrap_or(Value::NIL), Value::from_bool(frame.found.is_some()),
+                           frame.fallback.unwrap_or(Value::NIL), Value::from_bool(frame.fallback.is_some()), prefixes,
+                           Value::from_bool(frame.inherit), count(returns), count(frame.steps), Value::from_bool(frame.t_ok)]);
         }
         values
     }

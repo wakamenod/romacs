@@ -14,6 +14,8 @@
 //! the installer named the tree, and as a launcher names it: the
 //! installation's top directory, whose lisp/ and etc/ link share/romacs's,
 //! which must be the same tree by every name a compile identity keys.
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#![cfg(target_os = "linux")]
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;

@@ -860,12 +860,12 @@ Connects and queues the request if the handshake has not finished yet."
     ("status"
      (setq romacs-mail--status params)
      (run-hook-with-args 'romacs-mail-status-functions params))
-    ("changed"
-     (run-hook-with-args 'romacs-mail-changed-functions params))
-    ("snippets"
-     (run-hook-with-args 'romacs-mail-snippets-functions params))
-    ("arrived"
-     (romacs-mail--notify-arrived params))))
+    ("changed" (run-hook-with-args 'romacs-mail-changed-functions params))
+    ("snippets" (run-hook-with-args 'romacs-mail-snippets-functions params))
+    ("arrived" (romacs-mail--notify-arrived params))
+    ("error" (romacs-mail--notify (format "Mail %s failed: %s" (gethash "op" params)
+                                          (gethash "message" params))
+                                  'error))))
 
 (defun romacs-mail--receive (conn msg)
   "Route parsed JSON hash table MSG received on CONN."

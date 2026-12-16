@@ -147,12 +147,12 @@ fn row_starts(text: &str, width: usize, wrap: LineWrap, rule: &WidthRule) -> Vec
     starts
 }
 
-/// How a string character displays with `ctl-arrow' at COLUMN: a tab as
-/// spaces to the next tab stop, other controls as ^X, a raw byte as \OOO.
-fn displayed(c: u32, column: usize, out: &mut String) {
+/// Leave tabs for row measurement and layout, which know the widths
+/// of the preceding glyphs. Show other controls as ^X and raw bytes as \OOO.
+fn displayed(c: u32, out: &mut String) {
     match c {
         0x0a => out.push('\n'),
-        0x09 => out.extend(std::iter::repeat_n(' ', 8 - column % 8)),
+        0x09 => out.push('\t'),
         0x00..=0x1f | 0x7f => { out.push('^'); out.push(char::from_u32(c ^ 0x40).unwrap()); }
         0x3fff80..=0x3fffff => out.push_str(&format!("\\{:o}", c - 0x3fff00)),
         _ => out.push(char::from_u32(c).unwrap_or('\u{fffd}')),
@@ -190,8 +190,7 @@ impl Vm {
         let chars: Vec<u32> = self.str_view(string).ok_or("overlay string required")?.chars().collect();
         for (i, c) in chars.into_iter().enumerate() {
             let start = out.text.len();
-            let column = out.text[..start].rfind('\n').map_or(start, |n| start - n - 1);
-            displayed(c, column, &mut out.text);
+            displayed(c, &mut out.text);
             let value = self.property_textget(string, i as i64, face).map_err(crate::forwarded::fault_text)?;
             match out.string_faces.last_mut() {
                 Some((run, last)) if run.end == start && *last == value => run.end = out.text.len(),

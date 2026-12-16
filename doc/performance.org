@@ -128,9 +128,52 @@ such as =call-process= that does not read other processes, ordinary
 background delivery to that buffer through the default process filter
 waits too.  Bytes stay in the pipe, so a producer can block when it
 fills.  The output drains before its exit sentinel runs.  An explicit
-wait for that process can still read it.  A custom filter may write
-anywhere, so keep its updates short and account for reentry when
-waiting for output.
+wait for that process can still read it.
+
+* Process filters and sentinels
+
+Between commands the host runs process output in its own turn.  If a
+filter waits in =call-process=, the editor can run keys, timers and
+other processes.  Background reads leave later bytes in that process's
+pipe and postpone its exit sentinel until the filter returns.  Keep
+filters reentrant.  An explicit read or a send needing pipe space can
+still dispatch output.
+
+A command waiting in =accept-process-output= can run its own filter.
+The background pass leaves it the channels it polled, so a filter can
+throw to the command's =catch=.  This does not reserve processes created
+later or assign all output to one of several unnamed waiters.
+
+A background callback claims free buffers it edits until its turn
+ends.  A filter inside a command's wait adds no claims to that command.
+A custom filter can write anywhere, including a buffer held by the
+command that needs its reply.  Queueing the reply behind that command
+could deadlock.  Such writes still go through.  The =process-turn=
+entry of =(romacs-turn-claim-throughs)= counts these conflicts during
+background callbacks.  Prepare an update before editing and use markers
+for positions that must survive a wait.
+
+* Commands that finish during a prompt
+
+If one command waits for a process and a second opens the minibuffer,
+the first can finish while the prompt is still open.  Its edits can
+appear in another frame before the next key.  The outer minibuffer
+allows this between key sequences, with no pending input.  A partial
+key sequence, a nested prompt or a saved window configuration can
+delay resumption.
+
+The prompt keeps the keyboard.  A command resumed in the meantime can
+inspect =active-minibuffer-window= and =minibuffer-depth=.  If it asks
+for a second prompt or tries to read a key from the keyboard without
+a timeout, it gets an error.  A timed keyboard read waits out its
+timeout.  Collect interactive arguments before starting work that
+can wait, and check that the destination still exists on return.
+
+Command history follows input order.  If a process finishes between
+=yank= and =yank-pop=, its command does not replace =yank= as
+=last-command=.  A later command's =pre-command-hook= can run before
+the waiting command's =post-command-hook=.  Keep any state those
+hooks share specific to the command or its buffer.
 
 * Evaluating a computation
 
@@ -219,6 +262,43 @@ usual behavior.  For larger jobs over actual buffer contents, use
   job silently. Let the worker drive its own loop, and give every
   request a deadline with a watchdog that re-requests once and then fails
   by name.
+
+* Waiting while a library loads
+
+When a command can park, it can do so inside a top-level form in
+=eval-buffer=, a source file, a Romacs-compiled library or an autoload.
+This also works in after-load hooks.  For example, loading =ffap= can
+run a compiler to find C++ headers.  While =call-process= waits, another
+command can edit an unrelated buffer.  When the process exits, the first
+command resumes inside the form with its own dynamic bindings.  Earlier
+forms do not run again.
+
+A nested evaluator, such as one running a macro expander, cannot park.
+A blocking call there can still stall the editor.  If a file or feature
+belongs to another turn, a caller that cannot park signals an error
+instead of waiting.
+
+- *Use =require= to depend on a library.* A parkable turn requiring
+  a feature held by another turn waits for the load to finish, even if
+  the library called =provide= early.  After a failed require the waiter
+  can try loading it.  A second explicit =load= in a parkable turn waits
+  its turn and then loads the file again.  Different paths to the same
+  canonical file share the claim.
+- *Publish complete definitions.* Other turns can read global variables,
+  call functions already defined and see an early =provide= with
+  =featurep=.  Put =provide= at the end of the file.  Use =unwind-protect=
+  to clean up resources on error or quit.  A failed =require= or autoload
+  can undo redefinitions and feature announcements.  A plain =load= has
+  no such rollback.  Writes to files persist in either case.
+- *Avoid circular dependencies.* Each resource has its own queue.
+  One wait graph spans files, features and buffers.  The youngest turn
+  in a cycle signals =buffer-lock-cycle=.  For a load wait the error
+  data names the file or feature.
+- *Inspect unfinished forms.* The internal debugging aid
+  =(romacs--loads-in-progress)= reports =(FILE LINE ORDINAL BYTE)= for
+  each active top-level file form, including suspended and compiled
+  forms, in entry order across turns.  The final form leaves this list
+  before after-load hooks run.
 
 * Starting workers and subprocesses
 

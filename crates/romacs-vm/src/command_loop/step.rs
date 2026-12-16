@@ -23,15 +23,20 @@ pub(crate) fn command_loop_step(cx: &mut Leaf<'_>) -> Next {
         vm.typing_end(id, false);
         return Err(Fault::Error(error));
     }
+    Ok(read_step(cx, id))
+}
+
+fn read_step(cx: &mut Leaf<'_>, id: u64) -> Step {
     let f = cx.known_symbol(Known::RomacsCommandLoopRead);
     let saved = cx.step_vec(&[fixnum(id)]);
-    Ok(Step::Protected { f, args: Vec::new(), protect: &READ, saved })
+    Step::Protected { f, args: Vec::new(), protect: &READ, saved }
 }
 
 /// The read, an escape from which ends the step's typing.
-const READ: Protect = Protect { guard: Guard::NONE, then: read, caught: read, thrown: read, unwound: Some(read_unwound), free_level: false };
+const READ: Protect = Protect { guard: Guard::NONE, then: read, caught: read, thrown: read, unwound: Some(read_unwound), frame: crate::step_call::CallFrame::Ordinary };
 
 fn read_unwound(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    cx.vm_mut().reads.take_handoff();
     cx.vm_mut().typing_end(step_id(saved[0]), false);
     Ok(Step::Done(Value::NIL))
 }
@@ -41,6 +46,10 @@ fn read_unwound(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 fn read(cx: &mut Leaf<'_>, keys: Value, saved: &[Value]) -> Next {
     let id = step_id(saved[0]);
     let vm = cx.vm_mut();
+    if vm.reads.take_handoff() && keys == Value::NIL {
+        let wait = Box::new(crate::quit::WaitRecord::prompt());
+        return Ok(Step::Park { wait, then: resume_prompt, saved: cx.step_vec(saved) });
+    }
     let (command, buffer, tick) = match resolve(vm, keys) {
         Ok(Some(command)) => command,
         Ok(None) => {
@@ -57,6 +66,39 @@ fn read(cx: &mut Leaf<'_>, keys: Value, saved: &[Value]) -> Next {
     super::turn::turn(cx, &Turn { label, object: keys, step: Some(id), value: keys, body, args: &[command, buffer, tick], busy: true })
 }
 
+/// The same step still owns the prompt and the next key, including C-g.
+fn resume_prompt(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
+    let id = step_id(saved[0]);
+    let vm = cx.vm_mut();
+    if let Err(fault) = vm.stop_at_wait().and_then(|()| vm.quit_fault()) {
+        Leaf::new(vm).set_idle_since(None);
+        vm.typing_end(id, false);
+        // The recursive loop catches signals and reads again. Leave it
+        // through its exit tag, so cancellation unwinds the prompt too.
+        let exit = match fault {
+            Fault::Signal(tag, _) if tag == vm.known_symbol(Known::Quit) => Value::TRUE,
+            Fault::Signal(tag, data) if tag == vm.known_symbol(Known::Error) => vm.cons_pair(data).map_err(Fault::Error)?.0,
+            other => return Err(other),
+        };
+        vm.mutator.propagated_escape = Some(crate::threaded::Escape::Throw(vm.intern("exit"), exit));
+        return Err(Fault::Escape);
+    }
+    Ok(read_step(cx, id))
+}
+
+fn prompt_read(vm: &mut Vm, at: usize) {
+    if at != 0 { return; }
+    vm.reads.prompt = if !vm.owner_turns.none_parked() && vm.owner_turns.owner.is_some()
+        && vm.host_parks() && vm.may_park() && vm.mutator.window_configs == 0
+        && get(vm, Known::RomacsMinibufLevel).integer_value() == Some(1)
+        && get(vm, Known::RomacsCommandLoopLevel).integer_value() == Some(0)
+        && get(vm, Known::ExecutingKbdMacro) == Value::NIL {
+        super::stream::Prompt::First
+    } else {
+        super::stream::Prompt::Ordinary
+    };
+}
+
 /// `romacs--command-loop-read`: the command loop's read
 /// (`read_key_sequence` with CMD-LOOP and CAN-RETURN-SWITCH-FRAME),
 /// `romacs--reading-command-keys` bound. Value: the keys, or nil.
@@ -64,9 +106,13 @@ pub(crate) fn command_loop_read(call: ReadCall<'_, '_, '_, '_>) -> bool {
     let ReadCall { m, mut gc, out, .. } = call;
     let outcome = super::activation_value(m, gc.by_ref(), |m, mut gc, at| {
         super::ensure_lisp_half(m, gc.by_ref(), at)?;
+        m.leaf(at, prompt_read);
         reading(m, gc, |m, gc| super::keyseq::read(m, gc, at, (false, true, true), out))
     });
     m.leaf((out, outcome), |vm, (out, outcome)| {
+        if vm.reads.idle() && (outcome.is_err() || !vm.reads.handing_off(0)) {
+            vm.reads.prompt = super::stream::Prompt::Ordinary;
+        }
         let keys = vm.rooted(out, 0);
         landed(vm, out, outcome.map(|()| keys))
     })
@@ -181,6 +227,7 @@ fn resolve(vm: &mut Vm, keys: Value) -> Result<Option<(Value, Value, Value)>, Fa
     if vm.route_waiting_quit(buffer, last) { return Ok(None); }
     // A waiting turn's buffer takes commands: one that writes it parks on
     // its claim (`turn_claims.rs`).
+    super::turn::overtake(vm)?;
     vm.note_command_owner(buffer);
     Ok(Some((command, buffer, modified_tick(vm)?)))
 }
@@ -264,7 +311,7 @@ fn bounded(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
 
 /// `call-interactively` under `command-execute`'s backtrace record, which
 /// every exit leaves.
-const EXECUTE: Protect = Protect { guard: Guard::NONE, then: executed, caught: executed, thrown: executed, unwound: Some(execute_unwound), free_level: false };
+const EXECUTE: Protect = Protect { guard: Guard::NONE, then: executed, caught: executed, thrown: executed, unwound: Some(execute_unwound), frame: crate::step_call::CallFrame::Ordinary };
 
 fn leave_execute(vm: &mut Vm, saved: &[Value]) {
     let mark = usize::try_from(saved[MARK].integer_value().expect("a saved mark")).expect("a saved mark");
