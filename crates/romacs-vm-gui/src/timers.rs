@@ -61,10 +61,18 @@ pub fn idle(vm: &mut Vm, auto_save: bool) -> Result<Idle, String> {
     Ok(Idle { ran: round.ran, message: round.message, delay })
 }
 
-/// The host gives page hooks one batch and timers their usual budget.
-/// Both can park without either starving the other.
+/// Service output once, both between key batches and when idle.
+pub fn process_turn(vm: &mut Vm, waits: &mut romacs_vm_gui::turn_waits::TurnWaits) -> Result<bool, String> {
+    let id = waits.next_id();
+    let Some(step) = vm.run_process_turn(id)? else { return Ok(false) };
+    if let romacs_core::Step::Waiting(wait) = step { waits.park_lisp(id, wait); }
+    Ok(true)
+}
+
+/// Give processes and page hooks a batch each and timers their usual budget.
 pub fn idle_turns(vm: &mut Vm, waits: &mut romacs_vm_gui::turn_waits::TurnWaits, auto_save: bool) -> Result<Idle, String> {
     let mut pass = idle(vm, auto_save)?;
+    pass.ran |= process_turn(vm, waits)?;
     let id = waits.next_id();
     if let Some(step) = vm.run_browser_turn(id)? {
         if let romacs_core::Step::Waiting(wait) = step { waits.park_lisp(id, wait); }

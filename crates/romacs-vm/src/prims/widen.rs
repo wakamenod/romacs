@@ -448,12 +448,18 @@ fn concat_list(cx, parts: Value; optional separator: Value) {
     concat(cx, &joined)
 }}
 
-/// The elements of LIST, a proper list a mapping function built.
+/// The elements of LIST, as `list_elements_into` reads them.
 pub(super) fn list_elements(cx: &mut Leaf<'_>, list: Value) -> std::result::Result<Vec<Value>, Fault> {
     list_elements_into(cx, list, Vec::new())
 }
 
-fn list_elements_into(cx: &mut Leaf<'_>, list: Value, mut values: Vec<Value>) -> std::result::Result<Vec<Value>, Fault> {
+/// GNU `FOR_EACH_TAIL` (lisp.h:5839) then `CHECK_LIST_END (tail, tail)`: the
+/// elements of LIST appended to VALUES, `(wrong-type-argument listp
+/// TERMINATOR)` for a dotted list, and `(circular-list TAIL)` naming the tail
+/// at which Brent's check fired (the tortoise teleports at power-of-two
+/// multiples of 4096 steps). Quit is polled every 4096 steps; nothing is
+/// made from the elements yet.
+pub(super) fn list_elements_into(cx: &mut Leaf<'_>, list: Value, mut values: Vec<Value>) -> std::result::Result<Vec<Value>, Fault> {
     let (mut tail, mut tortoise, mut steps) = (list, list, 0u64);
     while let Some((car, rest)) = cx.pair(tail) {
         values.push(car);

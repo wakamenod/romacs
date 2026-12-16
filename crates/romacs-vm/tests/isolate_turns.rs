@@ -4,6 +4,10 @@
 //! end it at the wait; a zero wait, or one not at an await's pump, never
 //! parks. Each job waits for a gate file the test makes, so the worker is
 //! still computing while it looks.
+//!
+//! Linux's: worker VMs need `SOCK_SEQPACKET` and pidfds, and refuse to start
+//! elsewhere (src/host/isolate.rs).
+#![cfg(target_os = "linux")]
 use romacs_core::{Step, TurnId, Wait, Woke};
 use romacs_vm::Vm;
 use tempfile::TempDir;

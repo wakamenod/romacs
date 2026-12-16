@@ -382,38 +382,6 @@ impl Overlays {
         }
     }
 
-    /// Visit OWNER's overlays meeting RANGE with their typed metadata.
-    pub fn visit_range_typed(
-        &self,
-        owner: u32,
-        range: Range<usize>,
-        z: usize,
-        f: &mut impl FnMut(OverlayId, Range<usize>, &Overlay),
-    ) {
-        let Some(tree) = self.tree(owner) else {
-            return;
-        };
-        if let Some(last) = range.end.checked_sub(1) {
-            tree.walk(range.start + 1, 0..=last, &mut |h| {
-                if h.begin < range.end && h.end > range.start {
-                    f(h.id, h.begin..h.end, h.ov);
-                }
-            });
-        }
-        let ends = if range.end == z && range.end != range.start {
-            [Some(range.start), Some(range.end)]
-        } else {
-            [Some(range.start), None]
-        };
-        for at in ends.into_iter().flatten() {
-            tree.walk(at, at..=at, &mut |h| {
-                if h.begin == at && h.end == at {
-                    f(h.id, h.begin..h.end, h.ov);
-                }
-            });
-        }
-    }
-
     /// The first start or end of OWNER's overlays after POS, else LIMIT: expected O(log o).
     #[must_use]
     pub fn next_change(&self, owner: u32, pos: usize, limit: usize) -> usize {

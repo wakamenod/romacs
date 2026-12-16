@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
 """Isolated, fail-closed whole-tree VM2 census. No shared generated indexes."""
-import os as _portable_os
-import tempfile as _portable_tempfile
-from pathlib import Path as _PortablePath
 import argparse
 import collections
 import concurrent.futures
@@ -22,11 +19,19 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools/lib'))
 import lisp_layout  # noqa: E402
-ARTIFACT = ROOT / 'LISP-CENSUS.json'
-# R210 dual census. COLD keeps the historical artifact name and method so old
-# numbers stay comparable; WARM is the parity metric and has its own artifact.
-ARTIFACTS = {'cold': ARTIFACT, 'warm': ROOT / 'LISP-CENSUS-WARM.json'}
-EAGER_ARTIFACT = ROOT / 'LISP-CENSUS-EAGER.json'
+# Outputs live in the user cache, never in the tree, where smells would flag them.
+
+def cache_dir(root):
+    cache = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache')
+    return cache / 'romacs/lisp-census' / hashlib.sha256(os.fsencode(root.resolve())).hexdigest()
+
+
+CACHE = cache_dir(ROOT)
+ARTIFACT = CACHE / 'LISP-CENSUS.json'
+# R210 dual census. COLD keeps the historical method so old numbers stay
+# comparable; WARM is the parity metric and has its own artifact.
+ARTIFACTS = {'cold': ARTIFACT, 'warm': CACHE / 'LISP-CENSUS-WARM.json'}
+EAGER_ARTIFACT = CACHE / 'LISP-CENSUS-EAGER.json'
 EAGER_METHOD = 'EAGER COUNTERFACTUAL: after the unchanged normal bootstrap (if warm), bind internal-macroexpand-for-load to a Lisp identity solely in the census adapter to select the loader eager regime. This is measurement instrumentation, NOT the GNU Lisp implementation of macroexpansion. '
 METHODS = {
     'cold': 'COLD (diagnostic of raw capability). ',
@@ -424,7 +429,7 @@ def main():
     ap.add_argument('--eager-target', action='store_true', help='counterfactual only: select eager loader using identity after normal bootstrap; not GNU macroexpansion')
     ap.add_argument('--compare', nargs=2, type=Path, metavar=('DEFAULT', 'EAGER'), help='report matched-artifact eager delta and prefix regressions, without measurement')
     ap.add_argument('--output', type=Path)
-    ap.add_argument('--files', nargs='*', type=Path, help='diagnostic subset, never the committed whole-tree artifact')
+    ap.add_argument('--files', nargs='*', type=Path, help='diagnostic subset; needs an --output separate from the whole-tree artifacts')
     args = ap.parse_args()
     if args.compare:
         if args.output and (args.output.resolve() in {p.resolve() for p in [*ARTIFACTS.values(), EAGER_ARTIFACT, *args.compare]}):
@@ -435,7 +440,8 @@ def main():
             args.output.write_text(text)
         print(text, end='')
         return 0
-    args.output = args.output or (ROOT / 'LISP-CENSUS-INVENTORY.json' if args.inventory_only else EAGER_ARTIFACT if args.eager_target else ARTIFACTS[args.mode])
+    args.output = args.output or (CACHE / 'LISP-CENSUS-INVENTORY.json' if args.inventory_only else EAGER_ARTIFACT if args.eager_target else ARTIFACTS[args.mode])
+    args.output.parent.mkdir(parents=True, exist_ok=True)
     if not args.inventory_only and args.eager_target and args.output.resolve() in {a.resolve() for a in ARTIFACTS.values()}:
         ap.error('--eager-target must not overwrite an ordinary census artifact')
     if not args.inventory_only and not args.eager_target and args.output.resolve() == EAGER_ARTIFACT.resolve():
@@ -459,10 +465,10 @@ def main():
     if args.files and args.output.resolve() in {a.resolve() for a in [*ARTIFACTS.values(), EAGER_ARTIFACT]}:
         ap.error('--files requires a separate --output')
     before = fingerprint()
-    target = Path(os.environ.get('CENSUS_TARGET_DIR', str(next(p for p in _PortablePath(__file__).resolve().parents if (p / 'ledger/parity-reference.toml').is_file()) / 'target')))
+    target = Path(os.environ.get('CENSUS_TARGET_DIR', ROOT / 'target'))
     env = os.environ.copy()
     env['CARGO_TARGET_DIR'] = str(target)
-    env['TMPDIR'] = str(_PortablePath(_portable_tempfile.gettempdir()) / '')
+    env['TMPDIR'] = tempfile.gettempdir()
     subprocess.run(['cargo', 'build', '--manifest-path', 'crates/romacs-vm/Cargo.toml', '--release', '--bin', 'romacs-vm-census', '--bin', 'romacs-vm'], cwd=ROOT, env=env, check=True)
     started = time.monotonic()
     files = sorted(p.resolve() for p in (args.files or lisp_layout.census_files(ROOT)))
@@ -514,9 +520,10 @@ def main():
     if args.eager_target:
         result.update(eager_target=True, measurement_regime='eager_counterfactual')
         result['method'] = EAGER_METHOD + result['method']
-    temporary = args.output.with_suffix(args.output.suffix + '.tmp')
-    temporary.write_text(json.dumps(result, indent=2, ensure_ascii=True) + '\n')
-    temporary.replace(args.output)
+    with tempfile.TemporaryDirectory(dir=args.output.parent) as directory:
+        temporary = Path(directory) / args.output.name
+        temporary.write_text(json.dumps(result, indent=2, ensure_ascii=True) + '\n')
+        temporary.replace(args.output)
     print(json.dumps({'summary': summary, 'runtime_seconds': result['runtime_seconds'], 'output': str(args.output)}, indent=2))
     return 0 if summary['measurement_complete'] else 2
 

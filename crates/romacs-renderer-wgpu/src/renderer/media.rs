@@ -216,13 +216,6 @@ impl WgpuRenderer {
         self.caches.surface.take_referenced()
     }
 
-    /// The surfaces referenced so far in the frame's collection, which
-    /// goes on: what a retained build within the frame reached.
-    #[must_use]
-    pub fn referenced_surfaces(&self) -> &std::collections::HashSet<u32> {
-        self.caches.surface.referenced()
-    }
-
     /// Surface `id`'s content revision, stamped whenever its texture is
     /// installed or written outside the glyph pass; `None` when it has
     /// none (never written, or freed).

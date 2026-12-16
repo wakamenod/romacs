@@ -1,7 +1,7 @@
 //! `ignore` and `always`, Lisp in GNU (subr.el:498, natively compiled
 //! there): subrs here, so a call is a primitive call, with no frame and no
 //! `&rest` entry. GNU's DOC has no record of them, so each docstring is the
-//! comment above it (subr.el's text). `ignore` is a command (callint.rs
+//! comment above it (subr.el's text). `ignore` is a command (intspec.rs
 //! `subr_intspec`); subr.el keeps their declarations.
 use super::*;
 

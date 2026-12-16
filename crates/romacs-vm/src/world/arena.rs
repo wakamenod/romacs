@@ -61,6 +61,8 @@ use loaded::executable;
 mod loaded;
 mod map;
 mod save;
+mod sys;
+pub use sys::images_possible;
 mod write;
 pub(crate) use save::{Routing, close_save, open_save, write_save};
 pub use write::write_image;
@@ -733,6 +735,7 @@ pub fn reserved(at: usize, len: usize) -> bool {
 /// in BUILD, where images are made, any other process's first arena in
 /// FIRST.
 fn start(locked: &mut Locked) -> u8 {
+    if !images_possible() { return SYSTEM; }
     loaded::take_inventory();
     map::reserve_window();
     // HOST(libc::getenv, pure): the world allocator reads whether it runs in a builder at its first
@@ -747,9 +750,8 @@ fn start(locked: &mut Locked) -> u8 {
     let (low, high) = if building { BUILD } else { FIRST };
     for _ in 0..8 {
         let mut random = [0u8; size_of::<usize>()];
-        // HOST(rustix::query, pure): the world allocator picks a random arena address at its first
-        // allocation; no Lisp value depends on it
-        if rustix::rand::getrandom(&mut random, rustix::rand::GetRandomFlags::empty()) != Ok(random.len()) {
+        // The world allocator picks a random arena address at its first allocation.
+        if !sys::random(&mut random) {
             break;
         }
         let random = usize::from_ne_bytes(random);
@@ -783,8 +785,8 @@ fn start(locked: &mut Locked) -> u8 {
 /// none: a builder without one cannot publish (`write_image`). Use a memfd
 /// so touching a page cannot exhaust a small /dev/shm mount and raise SIGBUS.
 fn backing_file(reserve: usize) -> Option<OwnedFd> {
-    // HOST(rustix::file, pure): private arena memory before host.rs can run. The static name needs no allocation.
-    let fd = rustix::fs::memfd_create(c"romacs-world", rustix::fs::MemfdFlags::CLOEXEC).ok()?;
+    // Private arena memory before host.rs can run. The static name needs no allocation.
+    let fd = sys::memory_file(c"romacs-world").ok()?;
     // HOST(rustix::file, pure): in-process memory: sizing the arena's unlinked memory file, which no
     // other process sees; no Lisp value depends on it
     rustix::fs::ftruncate(&fd, reserve as u64).ok()?;
@@ -799,9 +801,7 @@ fn release(words: Words, at: usize, len: usize) -> usize {
     let Some((at, len)) = map::whole_os_pages(at, len) else { return 0 };
     let ok = if let Some(backing) = BACKING.get().filter(|_| in_backing(at)) {
         let offset = (at - words.start) as u64;
-        let punch = rustix::fs::FallocateFlags::PUNCH_HOLE | rustix::fs::FallocateFlags::KEEP_SIZE;
-        // HOST(pure): in-process memory: punches holes in the arena's unlinked backing file, which no other process sees
-        rustix::fs::fallocate(backing, punch, offset, len as u64).is_ok()
+        sys::punch(backing.as_fd(), offset, len as u64).is_ok()
     } else {
         // UNSAFE(madvise on memory this module maps has no safe wrapper: rustix's is unsafe)
         // SAFETY: the LEN bytes from AT are whole OS pages inside free arena

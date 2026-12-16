@@ -117,7 +117,7 @@ in Oklch lightness so bands stay visible on pure-black backgrounds."
 (defun romacs-org-table-faces-refresh (&rest _)
   "Refresh derived Org table surface faces for the current theme."
   (pcase-dolist (`(,face . ,attrs) (romacs-org-table-faces-derive (romacs-ui-faces-colours)))
-    (romacs-ui-faces--set face attrs)))
+    (romacs-faces-derive face attrs)))
 
 (add-hook 'romacs-chrome-faces-functions #'romacs-org-table-faces-refresh)
 (romacs-org-table-faces-refresh)

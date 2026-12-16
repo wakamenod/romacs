@@ -360,6 +360,10 @@ pub(crate) struct MutatorRest {
     /// A closed eval request on trial, and the polls left before handoff.
     // GC_CLASS(Free)
     pub(crate) computation: Option<(usize, u8)>,
+    /// Top-level form walks awaiting a request. Values stay in the
+    /// continuation registers, never in the walk's offsets.
+    // GC_CLASS(Free)
+    pub(crate) walks: Vec<crate::loader::toplevel::Paused>,
     /// The browser ticket this turn alone is waiting on. Its continuation
     /// takes it back before running any more Lisp.
     // GC_CLASS(Free)

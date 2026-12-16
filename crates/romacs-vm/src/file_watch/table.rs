@@ -159,6 +159,14 @@ struct PendingRename {
     deadline: std::time::Instant,
 }
 
+/// How a watched directory ended: deleted or moved itself, or merely
+/// stopped (unmount, kernel `IN_IGNORED`, overflow revalidation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DirEnd {
+    Gone,
+    Stopped,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Table {
     watches: HashMap<WatchId, Watch>,
@@ -287,7 +295,7 @@ impl Table {
     ) {
         let stopped: Vec<WatchId> = self.dirs.get(&wd).map(DirEntry::all_watches).unwrap_or_default();
         out.retain(|d| !(d.action == Action::Overflow && stopped.contains(&d.id)));
-        self.route_stopped_dir(wd, need_rm_wd, out, rm_wds);
+        self.drop_dir(wd, DirEnd::Stopped, need_rm_wd, out, rm_wds);
     }
 
     /// Next expiry time of a pending rename that still has interested watches.
@@ -368,7 +376,7 @@ impl Table {
             self.route_simple(record, Action::Deleted, true, false, scratch, out, rm_wds);
         }
         if mask & (IN_DELETE_SELF | IN_MOVE_SELF) != 0 {
-            self.route_dir_gone(record.wd, mask & IN_IGNORED == 0, out, rm_wds);
+            self.drop_dir(record.wd, DirEnd::Gone, mask & IN_IGNORED == 0, out, rm_wds);
         }
         if mask & IN_MOVED_FROM != 0 {
             self.route_moved_from(record, now, scratch, out, rm_wds);
@@ -377,7 +385,7 @@ impl Table {
             self.route_moved_to(record, scratch, out, rm_wds);
         }
         if mask & (IN_UNMOUNT | IN_IGNORED) != 0 {
-            self.route_stopped_dir(record.wd, mask & IN_IGNORED == 0, out, rm_wds);
+            self.drop_dir(record.wd, DirEnd::Stopped, mask & IN_IGNORED == 0, out, rm_wds);
         }
     }
 
@@ -427,19 +435,11 @@ impl Table {
         rm_wds: &mut Vec<i32>,
     ) {
         self.flush_pending_rename(out, rm_wds);
-        let Some(entry) = self.dirs.get(&record.wd) else { return };
-        entry.matches(&record.name, scratch);
-        let watches: Vec<WatchId> = scratch
-            .iter()
-            .copied()
-            .filter(|id| self.watches.get(id).is_some_and(|w| w.change))
-            .collect();
-        let dir = watches
-            .first()
-            .and_then(|id| self.watches.get(id))
-            .map(|w| Arc::clone(&w.dir))
-            .or_else(|| entry.paths.first().map(|p| Arc::from(p.as_slice())))
-            .unwrap_or_else(|| Arc::from(&b""[..]));
+        if !self.dirs.contains_key(&record.wd) {
+            return;
+        }
+        let watches = self.matching_change_watches(record.wd, &record.name, scratch);
+        let dir = self.dir_bytes_for(record.wd, &watches, &Arc::from(&b""[..]));
         self.pending_rename = Some(PendingRename {
             wd: record.wd,
             dir,
@@ -524,24 +524,20 @@ impl Table {
         }
     }
 
-    /// Stop every watch under WD when the watched directory itself is deleted
-    /// or moved (`IN_DELETE_SELF` / `IN_MOVE_SELF`): directory watches with
-    /// `change` receive `Deleted` before `Stopped`, and every file watch under
-    /// that directory receives `Stopped` so auto-revert rebinds or polls.
-    fn route_dir_gone(&mut self, wd: i32, need_rm_wd: bool, out: &mut Vec<Delivery>, rm_wds: &mut Vec<i32>) {
+    /// Stop every watch under WD when its directory ends. On `DirEnd::Gone`
+    /// (`IN_DELETE_SELF` / `IN_MOVE_SELF`) directory watches with `change`
+    /// receive `Deleted` before `Stopped`; every other watch under that
+    /// directory receives `Stopped` so auto-revert rebinds or polls.
+    fn drop_dir(&mut self, wd: i32, end: DirEnd, need_rm_wd: bool, out: &mut Vec<Delivery>, rm_wds: &mut Vec<i32>) {
         if self.pending_rename.as_ref().is_some_and(|p| p.wd == wd) {
             self.flush_pending_rename(out, rm_wds);
         }
         let Some(entry) = self.dirs.remove(&wd) else { return };
-        for path in &entry.paths {
-            if self.wd_by_dir.get(path) == Some(&wd) {
-                self.wd_by_dir.remove(path);
-            }
-        }
+        self.forget_dir_paths(wd, &entry.paths);
         for id in entry.all_watches() {
             if let Some(watch) = self.watches.remove(&id) {
                 let file = watch.full_path();
-                if watch.is_dir_watch() && watch.change {
+                if end == DirEnd::Gone && watch.is_dir_watch() && watch.change {
                     out.push(Delivery {
                         id,
                         action: Action::Deleted,
@@ -564,29 +560,12 @@ impl Table {
         }
     }
 
-    fn route_stopped_dir(&mut self, wd: i32, need_rm_wd: bool, out: &mut Vec<Delivery>, rm_wds: &mut Vec<i32>) {
-        if self.pending_rename.as_ref().is_some_and(|p| p.wd == wd) {
-            self.flush_pending_rename(out, rm_wds);
-        }
-        let Some(entry) = self.dirs.remove(&wd) else { return };
-        for path in &entry.paths {
+    /// Drop each of PATHS from `wd_by_dir` while it still maps to WD.
+    fn forget_dir_paths(&mut self, wd: i32, paths: &[Vec<u8>]) {
+        for path in paths {
             if self.wd_by_dir.get(path) == Some(&wd) {
                 self.wd_by_dir.remove(path);
             }
-        }
-        for id in entry.all_watches() {
-            if let Some(watch) = self.watches.remove(&id) {
-                out.push(Delivery {
-                    id,
-                    action: Action::Stopped,
-                    file: watch.full_path(),
-                    file1: None,
-                    client: watch.client,
-                });
-            }
-        }
-        if need_rm_wd {
-            rm_wds.push(wd);
         }
     }
 
@@ -633,11 +612,7 @@ impl Table {
         entry.refcount = entry.refcount.saturating_sub(1);
         if entry.refcount == 0 {
             let removed = self.dirs.remove(&watch.wd)?;
-            for path in &removed.paths {
-                if self.wd_by_dir.get(path) == Some(&watch.wd) {
-                    self.wd_by_dir.remove(path);
-                }
-            }
+            self.forget_dir_paths(watch.wd, &removed.paths);
             Some(watch.wd)
         } else {
             None

@@ -14,10 +14,18 @@ use romacs_vm::Vm;
 
 const N: usize = 300;
 
+#[cfg(target_os = "linux")]
 fn rss_kb() -> usize {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
     let line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
     line.split_whitespace().nth(1).unwrap().parse().unwrap()
+}
+
+/// This process's resident memory in kB, as ps reads it: macOS has no /proc.
+#[cfg(target_os = "macos")]
+fn rss_kb() -> usize {
+    let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().parse().unwrap()
 }
 
 fn vm(setup: &str) -> Vm {

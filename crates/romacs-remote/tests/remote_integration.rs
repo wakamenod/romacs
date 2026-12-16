@@ -36,7 +36,8 @@ fn mock_native_fs_cache_exec_and_pty_roundtrip() {
     // 2. ReadDir with attrs + cache population + inotify watch
     let listing = mgr.read_dir(&dir_remote, true).expect("read_dir");
     assert!(listing.entries.iter().any(|e| e.name == "hello.txt"));
-    assert!(listing.watched, "native Linux agent should enable inotify cache watch");
+    // macOS's agent has no file watcher (`server/watch_none.rs`).
+    assert_eq!(listing.watched, cfg!(target_os = "linux"), "a native Linux agent enables the inotify cache watch");
 
     // Cache hit for stat
     let stat = mgr.stat(&file_remote, false).expect("cached stat").expect("exists");
@@ -103,7 +104,11 @@ fn mock_native_fs_cache_exec_and_pty_roundtrip() {
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0].line, 1);
 
-    // 8. Push invalidation via external modification on disk
+    // 8. Push invalidation via external modification on disk: only an
+    // agent with a watcher pushes one.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     fs::write(root.join("hello.txt"), b"externally updated content!\n").expect("external write");
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
@@ -160,6 +165,25 @@ fn python3_fallback_agent_speaks_identical_protocol() {
         }
         other => panic!("unexpected response: {other:?}"),
     }
+
+    let link = root.join("link");
+    let other = root.join("other");
+    fs::hard_link(root.join("sample.bin"), &other).unwrap();
+    std::os::unix::fs::symlink("sample.bin", &link).unwrap();
+    let response = conn.call(Request::WriteFile {
+        path: link.to_string_lossy().into_owned(),
+        data: b"saved".to_vec(),
+        offset: None,
+        append: false,
+        atomic: true,
+        mode: None,
+    }).unwrap();
+    assert!(matches!(response, Response::WriteOk { written: 5, .. }));
+    assert!(link.is_symlink());
+    assert_eq!(fs::canonicalize(&link).unwrap(), fs::canonicalize(root.join("sample.bin")).unwrap());
+    assert_eq!(fs::read(&link).unwrap(), b"saved");
+    assert_eq!(std::os::unix::fs::MetadataExt::nlink(&fs::metadata(&link).unwrap()), 2);
+    assert_eq!(fs::read(other).unwrap(), b"saved");
 
     // Exec via python3 agent
     let exec = conn

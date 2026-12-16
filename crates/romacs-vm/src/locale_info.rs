@@ -6,7 +6,8 @@
 //! `Locale` is the only unsafe code here. glibc's locale objects
 //! (newlocale, `nl_langinfo_l`, `towlower_l`, `wcscoll_l`) have no safe crate:
 //! icu's collation is not glibc's, and `string-collate-lessp` answers in
-//! glibc's order.
+//! glibc's order. macOS's libc has the same calls (xlocale.h), and answers
+//! in its own order there, as GNU's build on macOS does.
 
 /// What `locale-info' asks for.
 pub(crate) enum Item { Codeset, Days, Months, Paper }
@@ -63,13 +64,19 @@ fn to_wchar(c: u32) -> libc::wchar_t {
     { c.cast_signed() }
 }
 
-// UNSAFE(the libc crate does not declare glibc's wcscoll_l or towlower_l)
-// SAFETY: these are glibc's own prototypes (wchar.h, wctype.h): wcscoll_l
-// takes two NUL-terminated wide strings and a locale, towlower_l a wide
-// character and a locale.
+#[cfg(target_os = "linux")]
+use libc::nl_langinfo_l;
+
+// UNSAFE(the libc crate declares neither glibc's wcscoll_l and towlower_l nor macOS's nl_langinfo_l)
+// SAFETY: these are the C libraries' own prototypes (wchar.h, wctype.h,
+// xlocale/_langinfo.h): wcscoll_l takes two NUL-terminated wide strings and
+// a locale, towlower_l a wide character and a locale, nl_langinfo_l an item
+// and a locale.
 unsafe extern "C" {
     fn wcscoll_l(a: *const libc::wchar_t, b: *const libc::wchar_t, locale: libc::locale_t) -> libc::c_int;
     fn towlower_l(c: u32, locale: libc::locale_t) -> u32;
+    #[cfg(target_os = "macos")]
+    fn nl_langinfo_l(item: libc::nl_item, locale: libc::locale_t) -> *const libc::c_char;
 }
 
 /// A glibc locale object, never null, freed when dropped.
@@ -105,7 +112,7 @@ impl Locale {
         // UNSAFE(no crate exposes glibc's nl_langinfo_l: a C call)
         // SAFETY: the call takes a number and reads only the live locale
         // object; what it returns is read only by `text`, for text items.
-        unsafe { libc::nl_langinfo_l(item, self.0) }
+        unsafe { nl_langinfo_l(item, self.0) }
     }
 
     /// `towlower_l` of C.

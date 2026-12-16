@@ -15,9 +15,9 @@ pub struct Totals {
 /// Whether process PID is alive (signal 0 reaches it, or exists but is
 /// another user's).
 fn alive(pid: i32) -> bool {
-    // SAFETY: kill with signal 0 only checks that the process exists.
-    let reached = unsafe { libc::kill(pid, 0) == 0 };
-    reached || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    rustix::process::Pid::from_raw(pid).is_some_and(|pid| {
+        rustix::process::test_kill_process(pid).map_or_else(|e| e == rustix::io::Errno::PERM, |()| true)
+    })
 }
 
 /// ROOT's `staging/<pid>` directories whose process is gone, removed.

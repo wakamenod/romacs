@@ -1,6 +1,7 @@
 //! GNU fns.c base64 coding of strings and buffer regions (RFC 4648, with
 //! the URL variant).
 use super::*;
+use super::insdel::fixnum;
 
 /// MIME_LINE_LENGTH: base64-encode-string breaks lines at 76 characters.
 const LINE_GROUPS: usize = 76 / 4;
@@ -244,7 +245,6 @@ fn base64_decode_string(cx, string: Value; optional base64url: Value, ignore_inv
 // hooks (insertion first keeps the markers at BEG), then point is restored.
 // Registers between the steps: [BEG, END, OLD-POINT, LENGTH].
 
-fn fixnum(n: i64) -> Value { Value::integer(n).expect("buffer position") }
 fn position(v: Value) -> i64 { v.integer_value().expect("saved buffer position") }
 
 /// Insert TEXT, the coded region BEG..END, at BEG, then delete the old text.

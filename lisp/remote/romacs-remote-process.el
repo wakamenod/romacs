@@ -118,21 +118,53 @@
    :file-handler t))
 
 (defun romacs-remote--shell-command (command &optional output-buffer error-buffer)
-  "Handle `shell-command' on a remote host via `romacs-remote--process-file'."
-  (let* ((buf (or output-buffer (get-buffer-create "*Shell Command Output*")))
-         (err-file (and error-buffer (make-temp-file "romacs-remote-err-"))))
+  "Handle `shell-command' on a remote host, as GNU's does locally.
+COMMAND ending in `&' runs asynchronously; OUTPUT-BUFFER neither nil, a
+buffer nor a name inserts the output at point in the current buffer."
+  (cond
+   ((string-match "[ \t]*&[ \t]*\\'" command)
+    (romacs-remote--shell-command-async (substring command 0 (match-beginning 0)) output-buffer))
+   ((and output-buffer (not (or (bufferp output-buffer) (stringp output-buffer))))
+    (romacs-remote--shell-command-sync command (current-buffer) error-buffer nil))
+   (t
+    (romacs-remote--shell-command-sync
+     command (get-buffer-create (or output-buffer "*Shell Command Output*"))
+     error-buffer (not output-buffer)))))
+
+(defun romacs-remote--shell-command-sync (command buf error-buffer display)
+  "Run COMMAND remotely into BUF and return its exit status.
+Output replaces BUF's text, or goes at point between point and mark
+when BUF is current.  Stderr goes to ERROR-BUFFER when non-nil.
+DISPLAY non-nil shows BUF."
+  (let ((err-file (and error-buffer (make-temp-file "romacs-remote-err-")))
+        (here (eq buf (current-buffer))))
     (unwind-protect
-        (let ((status (with-current-buffer (get-buffer-create buf)
-                        (erase-buffer)
-                        (romacs-remote--process-file
-                         "/bin/sh" nil (if err-file (list t err-file) t) nil "-c" command))))
-          (when (and err-file (file-exists-p err-file) (> (file-attribute-size (file-attributes err-file)) 0))
-            (with-current-buffer (get-buffer-create error-buffer)
-              (erase-buffer)
-              (insert-file-contents err-file)))
-          (unless output-buffer (display-buffer buf))
+        (let ((status (with-current-buffer buf
+                        (if here (push-mark nil t) (erase-buffer))
+                        (prog1 (romacs-remote--process-file
+                                "/bin/sh" nil (if err-file (list t err-file) t) nil "-c" command)
+                          (when here
+                            (goto-char (prog1 (mark t) (set-marker (mark-marker) (point)))))))))
+          (when err-file (romacs-remote--show-stderr err-file error-buffer))
+          (when display (display-buffer buf))
           status)
       (when err-file (ignore-errors (delete-file err-file))))))
+
+(defun romacs-remote--show-stderr (err-file error-buffer)
+  "Put ERR-FILE's text, when there is any, in ERROR-BUFFER."
+  (when (and (file-exists-p err-file) (> (file-attribute-size (file-attributes err-file)) 0))
+    (with-current-buffer (get-buffer-create error-buffer)
+      (erase-buffer)
+      (insert-file-contents err-file))))
+
+(defun romacs-remote--shell-command-async (command output-buffer)
+  "Start COMMAND remotely with output to OUTPUT-BUFFER; return the process."
+  (unless (or (null output-buffer) (bufferp output-buffer) (stringp output-buffer))
+    (error "Asynchronous shell commands cannot output to current buffer"))
+  (let ((buf (get-buffer-create (or output-buffer "*Async Shell Command*"))))
+    (with-current-buffer buf (erase-buffer))
+    (prog1 (romacs-remote--start-file-process "Shell" buf "/bin/sh" "-c" command)
+      (display-buffer buf))))
 
 ;;;; Remote file-notify bridge
 

@@ -372,6 +372,7 @@ impl GuiHost {
         let roots = frame.roots.as_deref().unwrap_or(std::slice::from_ref(&first));
         shared.roots.reconcile(roots, &self.sender, &self.images)?;
         if !shared.roots.visible(shared.painted_id()) { forget_window(&mut shared); }
+        shared.roots.clear_peer(frame.frame.id);
         Ok(shared.roots.visible(frame.frame.id))
     }
 }
@@ -527,12 +528,14 @@ impl HostInput for GuiHost {
         discard_pending(&mut self.shared.borrow_mut(), self.sender.input(), self.sender.input_cutoff(), cut);
     }
 
-    fn needs_peer(&mut self, id: u64) -> bool {
+    fn peer_scene(&mut self, id: u64) -> romacs_vm::PeerScene {
         let shared = self.shared.borrow();
-        shared.window_shown() && shared.snapshot_for(id).is_none()
+        if !shared.window_shown() { return romacs_vm::PeerScene::Hidden; }
+        if self.images.borrow().must_repaint(self.sender.as_ref(), id) { return romacs_vm::PeerScene::Missing; }
+        shared.roots.peer_scene(id)
     }
 
-    fn redisplay_peer(&mut self, snapshot: romacs_layout_input::FrameSnapshot, title: Option<String>) -> Result<Vec<romacs_vm::WindowEnd>, String> {
+    fn redisplay_peer(&mut self, snapshot: romacs_layout_input::FrameSnapshot, title: Option<String>, accepted: romacs_vm::DisplayAcceptance) -> Result<Vec<romacs_vm::WindowEnd>, String> {
         let id = snapshot.id;
         self.shared.borrow_mut().roots.ensure(id, snapshot.width, snapshot.height, &self.sender)?;
         if let Some(title) = title && self.shared.borrow_mut().roots.update_title(id, &title) {
@@ -541,7 +544,7 @@ impl HostInput for GuiHost {
         let presentation = crate::next_presentation(&self.shared)?;
         let snapshot = Rc::new(snapshot);
         let crate::PromptPaint { ends, tab_bar, .. } = crate::paint_prompt(&mut self.engine.borrow_mut(), &self.sender, &self.images, presentation, (None, &snapshot))?;
-        self.shared.borrow_mut().roots.first_scene(snapshot, presentation, ends.clone(), tab_bar);
+        self.shared.borrow_mut().roots.prompt_peer(snapshot, presentation, ends.clone(), tab_bar, accepted);
         Ok(ends)
     }
 

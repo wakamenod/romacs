@@ -1,12 +1,26 @@
 //! GNU process.c list-system-processes and process-attributes, with
 //! sysdep.c's /proc reading (the GNU/Linux branch). Reading is pure over the
-//! files' bytes; the host boundary supplies them.
+//! files' bytes; the host boundary supplies them. macOS has no /proc: there
+//! the kernel's process records answer, as sysdep.c's Darwin branch reads
+//! them (`darwin`, from `host::process_record`).
 use super::*;
+#[cfg(target_os = "macos")]
+use darwin::{attributes, process_ids};
 
 defsubr! { name = "list-system-processes", gnu = "process.c:8524", effect = Global,
 fn list_system_processes(cx) -> Step {
     let directory = super::fileio::var(cx, "default-directory")?;
     if let Some(call) = super::fileio::handler(cx, directory, "list-system-processes", vec![])? { return call; }
+    let pids = process_ids(cx)?;
+    let mut list = Value::NIL;
+    for pid in pids.into_iter().rev() { list = cx.cons(Value::integer(pid).map_err(Fault::Error)?, list); }
+    Ok(Step::Done(list))
+}}
+
+/// /proc's processes: directory_files_internal's "[0-9]+" matches, in the
+/// order read, each through string-to-number.
+#[cfg(target_os = "linux")]
+fn process_ids(cx: &mut Leaf<'_>) -> std::result::Result<Vec<i64>, Fault> {
     let entries = match crate::host::read_dir("/proc") {
         Ok(entries) => entries,
         Err(error) => {
@@ -15,17 +29,13 @@ fn list_system_processes(cx) -> Step {
             return Err(cx.file_errno_data("Opening directory", &error, data));
         }
     };
-    // directory_files_internal's "[0-9]+" matches, in the order read,
-    // each through string-to-number.
-    let pids: Vec<i64> = entries.filter_map(|e| e.ok()).map(|e| e.file_name())
+    Ok(entries.filter_map(|e| e.ok()).map(|e| e.file_name())
         .filter_map(|name| name.to_str().filter(|n| n.bytes().any(|c| c.is_ascii_digit())).map(leading_number))
-        .collect();
-    let mut list = Value::NIL;
-    for pid in pids.into_iter().rev() { list = cx.cons(Value::integer(pid).map_err(Fault::Error)?, list); }
-    Ok(Step::Done(list))
-}}
+        .collect())
+}
 
 /// string-to-number of a /proc name: its leading decimal digits, else 0.
+#[cfg(target_os = "linux")]
 fn leading_number(name: &str) -> i64 {
     let digits = name.bytes().take_while(u8::is_ascii_digit).count();
     name[..digits].parse().unwrap_or(0)
@@ -54,6 +64,7 @@ fn process_id(cx: &Leaf<'_>, pid: Value) -> std::result::Result<i64, Fault> {
 }
 
 /// The fields of /proc/PID/stat after the command name that GNU reads.
+#[cfg(target_os = "linux")]
 #[derive(Debug, PartialEq)]
 struct Stat {
     state: u8,
@@ -66,6 +77,7 @@ struct Stat {
 /// /proc/PID/stat's first 1024 bytes: the command name between the first
 /// `(' and the last `)' ("???" without both), and the fields after it when
 /// all twenty parse (sysdep.c's sscanf).
+#[cfg(target_os = "linux")]
 fn parse_stat(bytes: &[u8]) -> (Vec<u8>, Option<Stat>) {
     let bytes = &bytes[..bytes.len().min(1024)];
     let bytes = &bytes[..bytes.iter().position(|&c| c == 0).unwrap_or(bytes.len())];
@@ -76,6 +88,7 @@ fn parse_stat(bytes: &[u8]) -> (Vec<u8>, Option<Stat>) {
     (comm, stat_fields(rest))
 }
 
+#[cfg(target_os = "linux")]
 fn stat_fields(rest: &[u8]) -> Option<Stat> {
     let text = std::str::from_utf8(rest).ok()?;
     let state = *rest.first()?;
@@ -96,6 +109,7 @@ fn stat_fields(rest: &[u8]) -> Option<Stat> {
 /// sysdep.c procfs_ttyname: the /proc/tty/drivers device whose major is
 /// RDEV's and whose minor range holds its minor, with the minor appended;
 /// "" when none does.
+#[cfg(target_os = "linux")]
 fn tty_name(drivers: &[u8], rdev: i32) -> Vec<u8> {
     let rdev = rdev as u32;
     let (major, minor) = ((rdev >> 8) & 0xfff, u64::from((rdev & 0xff) | ((rdev & 0xfff0_0000) >> 12)));
@@ -120,6 +134,7 @@ fn tty_name(drivers: &[u8], rdev: i32) -> Vec<u8> {
 
 /// strtoul with base 0: hexadecimal after 0x, octal after 0, else
 /// decimal; the value and what follows it.
+#[cfg(target_os = "linux")]
 fn strtoul(s: &[u8]) -> (u64, &[u8]) {
     let (radix, digits) = match s {
         [b'0', b'x' | b'X', rest @ ..] if rest.first().is_some_and(u8::is_ascii_hexdigit) => (16, rest),
@@ -132,6 +147,7 @@ fn strtoul(s: &[u8]) -> (u64, &[u8]) {
 }
 
 /// sysdep.c procfs_get_total_memory: MemTotal in KiB, else 2 GiB.
+#[cfg(target_os = "linux")]
 fn total_memory(meminfo: &[u8]) -> u64 {
     meminfo.split(|&c| c == b'\n')
         .find_map(|line| line.strip_prefix(b"MemTotal:"))
@@ -142,6 +158,7 @@ fn total_memory(meminfo: &[u8]) -> u64 {
 /// /proc/PID/cmdline as GNU shows it: trailing NULs dropped, NULs as
 /// spaces, whitespace and backslashes escaped with a backslash; when empty,
 /// "[COMM]".
+#[cfg(target_os = "linux")]
 fn command_line(cmdline: &[u8], comm: &[u8]) -> Vec<u8> {
     let end = cmdline.iter().rposition(|&c| c != 0).map_or(0, |i| i + 1);
     let mut out = Vec::with_capacity(end);
@@ -172,6 +189,7 @@ fn account_name(cx: &mut Leaf<'_>, name: Vec<u8>) -> Value {
 
 /// sysdep.c system_process_attributes (GNU/Linux): nil when /proc/PID is
 /// missing, else the alist in GNU's order.
+#[cfg(target_os = "linux")]
 fn attributes(cx: &mut Leaf<'_>, pid: i64) -> Out {
     use std::os::unix::fs::MetadataExt;
     let dir = format!("/proc/{pid}");
@@ -208,6 +226,7 @@ fn attributes(cx: &mut Leaf<'_>, pid: i64) -> Out {
     Ok(list)
 }
 
+#[cfg(target_os = "linux")]
 fn stat_attributes(cx: &mut Leaf<'_>, stat: &Stat, attrs: &mut Vec<(&'static str, Value)>) -> std::result::Result<(), Fault> {
     let int = |n: i128| cx_integer(n);
     let state = cx.make_string(vec![stat.state], false);
@@ -263,12 +282,102 @@ fn stat_attributes(cx: &mut Leaf<'_>, stat: &Stat, attrs: &mut Vec<(&'static str
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn cx_integer(n: i128) -> std::result::Result<Value, Fault> {
     i64::try_from(n).ok().and_then(|n| Value::integer(n).ok())
         .ok_or_else(|| Fault::Error("VM2 process attribute requiring a bignum is unsupported".into()))
 }
 
-#[cfg(test)]
+/// sysdep.c's Darwin branch of list_system_processes and
+/// system_process_attributes, over the kernel's process records that
+/// `host::process_ids` and `host::process_record` read.
+#[cfg(target_os = "macos")]
+mod darwin {
+    use super::*;
+    use crate::host::ProcessRecord;
+
+    /// Every process, as GNU's walk of `KERN_PROC_ALL` conses them: the
+    /// kernel's order reversed. None when the kernel does not answer.
+    pub(super) fn process_ids(_: &mut Leaf<'_>) -> std::result::Result<Vec<i64>, Fault> {
+        Ok(crate::host::process_ids().unwrap_or_default().into_iter().rev().map(i64::from).collect())
+    }
+
+    /// sysdep.c system_process_attributes (Darwin): nil when the kernel has no
+    /// process PID, else the alist in GNU's order.
+    pub(super) fn attributes(cx: &mut Leaf<'_>, pid: i64) -> Out {
+        let Some(record) = i32::try_from(pid).ok().and_then(crate::host::process_record) else { return Ok(Value::NIL) };
+        let mut attrs: Vec<(&str, Value)> = Vec::new();
+        identity(cx, &record, &mut attrs)?;
+        let integer = |n: i64| Value::integer(n).map_err(Fault::Error);
+        attrs.push(("ppid", integer(record.ppid)?));
+        attrs.push(("pgrp", integer(record.pgrp)?));
+        if let Some(name) = record.ttname.clone() { attrs.push(("ttname", cx.make_string(name, false))); }
+        attrs.push(("tpgid", integer(record.tpgid)?));
+        times(cx, &record, &mut attrs)?;
+        if let Some(task) = &record.task {
+            let kib = |bytes: u64| integer(i64::try_from(bytes / 1024).unwrap_or(i64::MAX));
+            attrs.push(("vsize", kib(task.virtual_size)?));
+            attrs.push(("rss", kib(task.resident_size)?));
+            attrs.push(("thcount", integer(task.threads)?));
+            if let Some(total) = task.physical_memory {
+                let pmem = 100.0 * (task.resident_size / 1024) as f64 / (total as f64 / 1024.0);
+                attrs.push(("pmem", cx.float(pmem.min(100.0))));
+            }
+        }
+        if let Some(args) = record.args.clone() {
+            let args = locale_decoded(cx, args)?;
+            attrs.push(("args", args));
+        }
+        let mut list = Value::NIL;
+        for (key, value) in attrs {
+            let key = cx.intern(key);
+            let pair = cx.cons(key, value);
+            list = cx.cons(pair, list);
+        }
+        Ok(list)
+    }
+
+    /// The owner and group, by number and name, the command name and the state.
+    fn identity(cx: &mut Leaf<'_>, record: &ProcessRecord, attrs: &mut Vec<(&'static str, Value)>) -> std::result::Result<(), Fault> {
+        attrs.push(("euid", Value::integer(record.euid.into()).map_err(Fault::Error)?));
+        if let Some(name) = cx.user_entry(record.euid, 16384).ok().and_then(|p| p.name) { attrs.push(("user", account_name(cx, name))); }
+        attrs.push(("egid", Value::integer(record.egid.into()).map_err(Fault::Error)?));
+        if let Ok(name) = cx.group_name_of(record.egid, 16384) { attrs.push(("group", account_name(cx, name))); }
+        let comm = locale_decoded(cx, record.comm.clone())?;
+        attrs.push(("comm", comm));
+        let state = cx.make_string(record.state.clone(), false);
+        attrs.push(("state", state));
+        Ok(())
+    }
+
+    /// The CPU times and page-ins, the nice value, the start, the time since
+    /// it, and the CPU share over that time.
+    fn times(cx: &mut Leaf<'_>, record: &ProcessRecord, attrs: &mut Vec<(&'static str, Value)>) -> std::result::Result<(), Fault> {
+        if let Some(usage) = &record.usage {
+            let user = super::super::time::lisp_time(cx, usage.user)?;
+            attrs.push(("utime", user));
+            let system = super::super::time::lisp_time(cx, usage.system)?;
+            attrs.push(("stime", system));
+            let total = super::super::time::lisp_time(cx, usage.user + usage.system)?;
+            attrs.push(("time", total));
+            attrs.push(("majflt", Value::integer(i64::try_from(usage.pageins).unwrap_or(i64::MAX)).map_err(Fault::Error)?));
+        }
+        attrs.push(("nice", Value::integer(record.nice).map_err(Fault::Error)?));
+        let start = super::super::time::lisp_time(cx, record.start)?;
+        attrs.push(("start", start));
+        // Ftime_convert of now, in microseconds, less the start.
+        let elapsed = super::super::time::now_nanos() / 1000 - record.start / 1000;
+        let etime = super::super::time::ticks_time(cx, elapsed, 1_000_000)?;
+        attrs.push(("etime", etime));
+        if let Some(usage) = record.usage.as_ref().filter(|_| elapsed > 0) {
+            let pcpu = 100.0 * ((usage.user + usage.system) as f64 / 1e9) / (elapsed as f64 / 1e6);
+            attrs.push(("pcpu", cx.float(pcpu)));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 

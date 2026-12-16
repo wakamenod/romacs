@@ -31,7 +31,6 @@ user's own (`romacs-usage-log-user-error-p'), as a JSON object, or nil.")
   "The last of the user's own errors the command loop reported (a C-g, the
 buffer's end, a refusing command), as a JSON object, or nil.")
 (defvar romacs-mcp-session--error-count 0)
-(defvar romacs-mcp-session--last-backtrace nil)
 
 ;;; Plain values
 
@@ -266,7 +265,6 @@ and at most LINES *Messages* lines."
      "messages" (romacs-mcp-session--messages (gethash "messagesFrom" arguments) lines)
      "lastError" (or romacs-mcp-session--last-error :null)
      "lastUserError" (or romacs-mcp-session--last-user-error :null)
-     "lastBacktrace" (or romacs-mcp-session--last-backtrace :null)
      "buffers" (romacs-mcp-session--buffers arguments))))
 
 (declare-function project-root "project" (project))
@@ -341,29 +339,6 @@ those of KIND (bufferKind) or matching bufferRegexp, conversations'
     (if (romacs-usage-log-user-error-p data)
         (setq romacs-mcp-session--last-user-error record)
       (setq romacs-mcp-session--last-error record))))
-
-(defun romacs-mcp-session--debugger (&rest arguments)
-  "Record a backtrace for the signal ARGUMENTS describe; let it proceed."
-  (when (and (eq (car arguments) 'error) (not (eq (car-safe (cadr arguments)) 'quit)))
-    (setq romacs-mcp-session--last-backtrace
-          (romacs-mcp--object
-           "error" (romacs-mcp-session--print (cadr arguments))
-           "command" (romacs-mcp-session--print this-command)
-           "backtrace" (let ((text (with-output-to-string (backtrace))))
-                         (substring text 0 (min (length text) 8000))))))
-  nil)
-
-(defun romacs-mcp-session-capture-backtraces (on)
-  "Record a backtrace for each signal if ON; leave signals alone if not.
-On sets `debug-on-signal', so a signal a handler catches is recorded too
-\(the handler still runs afterwards), and `lastBacktrace' is the newest:
-use it to rerun one failing step, not for a whole session.  Not
-`debug-on-error' alone: a command loop that catches a command's error
-without a `debug' handler never calls the debugger."
-  (setq debug-on-signal (and on t)
-        debug-on-error (and on t)
-        debugger (if on #'romacs-mcp-session--debugger #'debug))
-  on)
 
 ;;; Input and settling
 

@@ -32,8 +32,8 @@
 
 (defun romacs-agent-mail--resolve-read-target (arguments)
   "Return (:thread TID :message MID) from ARGUMENTS or the visible mail buffer."
-  (let* ((tid (romacs-agent-mail--arg arguments "thread"))
-         (mid (romacs-agent-mail--arg arguments "message"))
+  (let* ((tid (romacs-mcp-arg arguments "thread"))
+         (mid (romacs-mcp-arg arguments "message"))
          (rfc-id (romacs-agent-mail--nonempty-arg arguments "message_id")))
     (when (and (null mid) rfc-id)
       (setq mid (or (romacs-agent-mail--db-row-id (romacs-mail-index-db) rfc-id)
@@ -136,7 +136,7 @@ and call ON-READY."
   (let* ((query (romacs-agent-mail--nonempty-arg arguments "query"))
          (words (plist-get opts :words))
          (unread-only (plist-get opts :unread-only))
-         (limit (max 1 (min 200 (or (romacs-agent-mail--arg arguments "limit") 50))))
+         (limit (max 1 (min 200 (or (romacs-mcp-arg arguments "limit") 50))))
          (offset (plist-get opts :offset))
          (params (if query
                      (romacs-agent-rpc-object "thread" tid "query" query
@@ -207,14 +207,14 @@ and call ON-READY."
 (defun romacs-agent-mail--read (arguments)
   "Read messages or reply tree of a mail thread or single message."
   (require 'romacs-mail)
-  (let* ((mode (or (romacs-agent-mail--arg arguments "mode") "messages"))
-         (filter (romacs-agent-mail--arg arguments "filter"))
+  (let* ((mode (or (romacs-mcp-arg arguments "mode") "messages"))
+         (filter (romacs-mcp-arg arguments "filter"))
          (opts (list :words (and (stringp filter) (split-string filter nil t))
                      :unread-only (eq (romacs-agent-mail--bool-arg arguments "unread_only") t)
                      :decrypt (not (eq (romacs-agent-mail--bool-arg arguments "decrypt") :false))
-                     :limit (max 1 (min 100 (or (romacs-agent-mail--arg arguments "limit") 20)))
-                     :offset (max 0 (or (romacs-agent-mail--arg arguments "offset") 0))
-                     :max-body (romacs-agent-mail--arg arguments "max_body_chars")))
+                     :limit (max 1 (min 100 (or (romacs-mcp-arg arguments "limit") 20)))
+                     :offset (max 0 (or (romacs-mcp-arg arguments "offset") 0))
+                     :max-body (romacs-mcp-arg arguments "max_body_chars")))
          (show (eq (romacs-agent-mail--bool-arg arguments "show") t)))
     (unless (member mode '("messages" "tree"))
       (user-error "mode must be \"messages\" or \"tree\""))
@@ -224,7 +224,7 @@ and call ON-READY."
        (let* ((target (romacs-agent-mail--resolve-read-target arguments))
               (tid (plist-get target :thread))
               (mid (plist-get target :message)))
-         (when show (romacs-agent-mail--show-read-ui tid mid (romacs-agent-mail--arg arguments "query")))
+         (when show (romacs-agent-mail--show-read-ui tid mid (romacs-mcp-arg arguments "query")))
          (if (equal mode "tree")
              (if (integerp tid)
                  (romacs-agent-mail--read-tree tid arguments opts resolve reject)
@@ -292,13 +292,13 @@ and call ON-READY."
 (defun romacs-agent-mail--attachment (arguments)
   "Extract an attachment from a message, optionally copying and returning text."
   (require 'romacs-mail)
-  (let ((mid (romacs-agent-mail--arg arguments "message"))
+  (let ((mid (romacs-mcp-arg arguments "message"))
         (rfc-id (romacs-agent-mail--nonempty-arg arguments "message_id"))
-        (part (romacs-agent-mail--arg arguments "part"))
-        (name (romacs-agent-mail--arg arguments "name"))
+        (part (romacs-mcp-arg arguments "part"))
+        (name (romacs-mcp-arg arguments "name"))
         (save-to (romacs-agent-mail--nonempty-arg arguments "save_to"))
         (inc-text (romacs-agent-mail--bool-arg arguments "include_text"))
-        (max-chars (max 1 (min 65536 (or (romacs-agent-mail--arg arguments "max_chars") 16000)))))
+        (max-chars (max 1 (min 65536 (or (romacs-mcp-arg arguments "max_chars") 16000)))))
     (romacs-agent-mail--defer
      romacs-agent-mail--rpc-timeout
      (lambda (resolve reject)

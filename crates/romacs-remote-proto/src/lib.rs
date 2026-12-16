@@ -22,4 +22,4 @@ pub use msg::{
     DirEntry, Event, ExecResult, FileAttr, FileKind, Frame, FsInfo, GrepMatch, HelloOk,
     OpenProbeResult, PtyInfo, Request, Response, RpcError, SysProcInfo, WatchEventKind,
 };
-pub use path::{Hop, Method, RemotePath, expand_remote_file_name, format_remote_path, parse_remote_path};
+pub use path::{Hop, Method, RemotePath, expand_remote_file_name, parse_remote_path};

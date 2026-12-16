@@ -86,11 +86,6 @@ it or the glass is no colour the frame knows."
   (romacs-color-legible color (or (face-background 'romacs-popup nil t) (face-background 'default nil t))
                         (or contrast romacs-popup-key-contrast)))
 
-(defun romacs-popup--set-spec (face spec)
-  "Make SPEC FACE's default spec, unless it is already."
-  (unless (equal spec (get face 'face-defface-spec))
-    (face-spec-set face spec 'face-defface-spec)))
-
 (defun romacs-popup--key-spec (&rest _)
   "Make `romacs-popup-key' the theme's accent (`romacs-layer-glow') and
 `romacs-popup-also' its dim text, each legible on the menu's glass
@@ -109,11 +104,13 @@ one) gives its keys its link colour, else the text's.  Run from
          ;; face its inherited colour.
          (key (romacs-popup--floor accent))
          (also (romacs-popup--floor (face-foreground 'romacs-popup-dim nil t))))
-    (romacs-popup--set-spec 'romacs-popup-key `((t :inherit romacs-layer-glow :weight bold ,@(and key (list :foreground key)))))
-    (romacs-popup--set-spec 'romacs-popup-also `((t :inherit romacs-popup-dim ,@(and also (list :foreground also)))))
-    (let ((rule (or (face-foreground 'romacs-popup-dim nil t) (face-foreground 'shadow nil t))))
-      (romacs-popup--set-spec 'romacs-popup-drawer-footer
-                              `((t :inherit romacs-popup :box nil ,@(and rule (list :overline rule))))))))
+    (romacs-faces-derive 'romacs-popup-key (list :inherit 'romacs-layer-glow :weight 'bold :foreground key))
+    (romacs-faces-derive 'romacs-popup-also (list :inherit 'romacs-popup-dim :foreground also))
+    ;; Not `romacs-faces-derive': it would drop `:box nil', a value here.
+    (let* ((rule (or (face-foreground 'romacs-popup-dim nil t) (face-foreground 'shadow nil t)))
+           (spec `((t :inherit romacs-popup :box nil ,@(and rule (list :overline rule))))))
+      (unless (equal spec (get 'romacs-popup-drawer-footer 'face-defface-spec))
+        (face-spec-set 'romacs-popup-drawer-footer spec 'face-defface-spec)))))
 
 ;; Whenever the chrome has derived the glow and the glass.
 (add-hook 'romacs-chrome-faces-functions #'romacs-popup--key-spec)
@@ -169,11 +166,11 @@ Run `romacs-floater-show-functions' once shown."
                                                            ((memq kind '(card viewer)) lines)
                                                            ((eq kind 'drawer)
                                                             (max romacs-layer-max-lines
-                                                                 (frame-text-lines (romacs-layer--root-frame))))
+                                                                 (frame-text-lines (romacs-chrome-root-frame))))
                                                            ((and lines (eq kind 'panel)) lines)
                                                            ((eq kind 'panel)
                                                             (max romacs-layer-max-lines
-                                                                 (- (frame-text-lines (romacs-layer--root-frame)) 4)))))))
+                                                                 (- (frame-text-lines (romacs-chrome-root-frame)) 4)))))))
       (when (eq kind 'panel)
         (unless (gethash buffer romacs-popup--panels)
           (puthash buffer t romacs-popup--panels)
@@ -543,7 +540,7 @@ its MESSAGE (shown once, here, while the hints show)."
 (defun romacs-popup--hints-follow (frame)
   "After a change to FRAME's windows (the selection, a size), reconcile
 the shown hints when FRAME is the root frame."
-  (when (and romacs-popup--hints-shown (eq frame (romacs-layer--root-frame)))
+  (when (and romacs-popup--hints-shown (eq frame (romacs-chrome-root-frame)))
     (romacs-popup--hints-schedule)))
 
 (defun romacs-popup--hints-follow-hooks (on)
@@ -1076,7 +1073,7 @@ in WINDOW nor a shown minibuffer layer; bottom right when all are."
                (body (window-edges window t nil t))
                (posn (posn-at-point (window-point window) window))
                (xy (and posn (posn-x-y posn)))
-               (cw (frame-char-width (romacs-layer--root-frame))) (ch (frame-char-height (romacs-layer--root-frame)))
+               (cw (frame-char-width (romacs-chrome-root-frame))) (ch (frame-char-height (romacs-chrome-root-frame)))
                ;; Point's glyph where the window draws it: after an hscroll, or
                ;; at a truncated row's last column for a point past it (GNU's
                ;; posn too), a column the card's inset bounds never reach.
@@ -1105,7 +1102,7 @@ in WINDOW nor a shown minibuffer layer; bottom right when all are."
   "PREFIX's card: (PAGES WINDOW BOUNDS), or nil when no card fits: the
 selected pane's bounds, at most half its lines and 70% of its columns,
 else the frame's above the minibuffer line."
-  (let* ((root (romacs-layer--root-frame))
+  (let* ((root (romacs-chrome-root-frame))
          (window (romacs-layer--toast-window))
          (cw (frame-char-width root)) (ch (frame-char-height root))
          (padding (plist-get (alist-get 'card romacs-popup-look) :padding))
@@ -1156,7 +1153,7 @@ else the frame's above the minibuffer line."
                    (title (propertize (key-description prefix) 'face 'romacs-popup-key))
                    (text (concat title "\n\n" (nth page pages)))
                    (all (cons title (mapcan (lambda (p) (split-string p "\n")) (copy-sequence pages))))
-                   (root (romacs-layer--root-frame))
+                   (root (romacs-chrome-root-frame))
                    (cw (frame-char-width root)) (ch (frame-char-height root))
                    (padding (plist-get (alist-get 'card romacs-popup-look) :padding))
                    (lines (+ 2 (seq-reduce (lambda (n p) (max n (length (split-string p "\n")))) pages 1)))
@@ -1177,7 +1174,7 @@ else the frame's above the minibuffer line."
   "A window change on FRAME: hide the card when FRAME is the root frame
 and the card's pane moved (another window selected, its edges changed);
 showing the card itself changes nothing it was placed for."
-  (when (and (eq frame (romacs-layer--root-frame))
+  (when (and (eq frame (romacs-chrome-root-frame))
              (not (equal romacs-popup--card-place
                          (let ((window (romacs-layer--toast-window))) (list window (window-edges window t nil t))))))
     (romacs-popup--card-hide)))
@@ -1260,7 +1257,7 @@ DIMENSIONS is (LINES . COLUMNS)."
 `romacs-chrome-bottom', less the kind's padding each side and
 `romacs-layer-margin' (above it `romacs-layer-float-gap'), in the
 frame's columns and lines."
-  (let* ((root (romacs-layer--root-frame))
+  (let* ((root (romacs-chrome-root-frame))
          (padding (if romacs-layer-glass
                       (plist-get (alist-get kind romacs-popup-look) :padding)
                     (alist-get 'child-frame-border-width romacs-layer-frame-parameters)))
@@ -1283,27 +1280,11 @@ less the one a fringe-less window keeps for its continuation glyph."
 ;;
 ;; `romacs-popup-display-buffer' shows any buffer as a menu that takes keys.
 
-(defvaralias 'romacs-popup--keys-buffer 'romacs-floater--keys-buffer)
-(defvaralias 'romacs-popup--keys-exit 'romacs-floater--keys-exit)
-(defvaralias 'romacs-popup--keys-map 'romacs-floater--keys-map)
-(defalias 'romacs-popup--keys-window #'romacs-floater--keys-window)
-(defalias 'romacs-popup--keys-done #'romacs-floater--keys-done)
-(defalias 'romacs-popup--keys-restore #'romacs-floater--keys-restore)
-(defalias 'romacs-popup--menu-command #'romacs-floater--menu-command)
-(defalias 'romacs-popup--outside-mouse-p #'romacs-floater--outside-mouse-p)
-(defalias 'romacs-popup--menu-key #'romacs-floater--menu-key)
-
 (defun romacs-popup-take-keys (buffer &optional on-exit)
   "Make the menu showing BUFFER take the keys its local map binds
 \(`romacs-floater-take-keys'), hidden by `romacs-popup-hide' on its
 exit, then ON-EXIT, if given."
   (romacs-floater-take-keys buffer on-exit #'romacs-popup-hide))
-
-(defun romacs-popup-menu-key ()
-  "Run the key just typed in the menu taking keys, or hide it and replay it."
-  (declare (completion ignore))
-  (interactive)
-  (romacs-floater--menu-key (this-command-keys-vector)))
 
 ;;;###autoload
 (defun romacs-popup-display-buffer (buffer alist)
@@ -1313,7 +1294,7 @@ exit, then ON-EXIT, if given."
 the frame's columns or a number of them (by default 0.7), and
 `window-height', its most lines (by default the frame's less six), size
 it.  Return its window, or nil when it cannot show."
-  (let* ((root (romacs-layer--root-frame))
+  (let* ((root (romacs-chrome-root-frame))
          (width (or (alist-get 'window-width alist) 0.7))
          (columns (if (integerp width) width (floor (* (frame-width root) width))))
          (most (or (alist-get 'window-height alist) (max 6 (- (frame-text-lines root) 6))))
@@ -1360,7 +1341,7 @@ is `left' (default) or `right', `window-width' is a column count or
 fraction of the frame's width (default 56, clamped to the frame), and
 non-nil `footer' keeps BUFFER's `mode-line-format' pinned at the bottom
 as a glass footer (otherwise hidden).  Return its window, or nil."
-  (let* ((root (romacs-layer--root-frame))
+  (let* ((root (romacs-chrome-root-frame))
          (total (frame-width root))
          (side (or (alist-get 'side alist) 'left))
          (width (or (alist-get 'window-width alist) 56))

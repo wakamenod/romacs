@@ -160,3 +160,42 @@ fn patch_parameter(bytes: &mut Vec<u8>) {
     let checksum = twox_hash::XxHash3_128::oneshot(&bytes[21..]).to_le_bytes();
     bytes[5..21].copy_from_slice(&checksum);
 }
+
+/// Compiled units leave their bindings before the hook. An error
+/// resuming the hook must return through the original load's handler.
+#[test]
+fn a_compiled_load_parks_in_its_after_load_hook() {
+    use romacs_core::{Step, TurnId, Wait, Woke};
+    in_private_store!(a_compiled_load_parks_in_its_after_load_hook, |root| {
+        let (source, _, _) = artifact(root);
+        let mut vm = gnu_lisp(&[]);
+        vm.set_gc_moving(true);
+        vm.set_gc_verify(true);
+        let name = serde_json::to_string(&source.with_extension("")).unwrap();
+        eval(&mut vm, r#"(progn
+            (setq o7m-hooks 0 o7m-result nil o7m-inside 'unset)
+            (add-hook 'after-load-functions
+              (lambda (path)
+                (when (equal (file-name-nondirectory path) "codec.el")
+                  (setq o7m-hooks (1+ o7m-hooks))
+                  (sleep-for 0.02)
+                  (setq o7m-inside load-in-progress)
+                  (error "after codec")))))"#);
+        let taken = "(plist-get (romacs-compiled-lisp-stats) :taken)";
+        let before = eval(&mut vm, taken).parse::<usize>().unwrap();
+        let run = format!("(setq o7m-result (condition-case err (load {name} nil t) (error err)))");
+        let id = TurnId(112);
+        let mut step = vm.run_turn(id, &run).unwrap();
+        assert_eq!(eval(&mut vm, taken), (before + 1).to_string());
+        assert!(matches!(step, Step::Waiting(Wait::Poll { .. })), "{step:?}");
+        assert_eq!(eval(&mut vm, "(list o7m-hooks o7m-inside o7m-result)"), "(1 unset nil)");
+        while let Step::Waiting(Wait::Poll { fds, deadline: Some(end) }) = step {
+            vm.collect_compacting();
+            std::thread::sleep(end.saturating_duration_since(std::time::Instant::now()));
+            step = vm.resume_turn(id, Woke::Polled(vec![0; fds.len()])).unwrap();
+        }
+        assert_eq!(step, Step::Done);
+        assert_eq!(eval(&mut vm, "(list o7m-hooks o7m-inside o7m-result (romacs--loads-in-progress))"),
+            r#"(1 nil (error "after codec") nil)"#);
+    });
+}

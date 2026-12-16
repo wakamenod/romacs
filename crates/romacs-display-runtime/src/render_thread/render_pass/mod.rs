@@ -261,7 +261,7 @@ fn draw_frame(
     transient_overlays::draw_busy(renderer, render, view, frame, size);
     let models = super::models::picture_of(renderer.take_drawn_surfaces(), models);
     if let Some(placement) = placement {
-        renderer.place_native_content_with_opacity(
+        renderer.place_native_content(
             placement,
             frame.background,
             render.applied_frame_alpha,

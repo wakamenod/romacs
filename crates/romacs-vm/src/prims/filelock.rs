@@ -276,16 +276,6 @@ fn default_lock_path(path: &Path) -> std::io::Result<std::path::PathBuf> {
     Ok(path.parent().unwrap_or_else(|| Path::new(".")).join(lock_name))
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::Digest as _;
-    use std::fmt::Write as _;
-    let mut hex = String::with_capacity(64);
-    for b in sha2::Sha256::digest(bytes) {
-        let _ = write!(hex, "{b:02x}");
-    }
-    hex
-}
-
 fn replace_with_lock(cx: &mut Leaf<'_>, lock: Value, saved: &[Value]) -> Next {
     let file = saved[0];
     let file_path = super::fileio::file_name_path(cx, file)?;
@@ -311,7 +301,7 @@ fn replace_with_lock(cx: &mut Leaf<'_>, lock: Value, saved: &[Value]) -> Next {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(io_fault(cx, "Reading file", file, e)),
     };
-    if sha256_hex(&current).as_bytes() != expected.as_slice() {
+    if crate::digest::sha256_hex(&current).as_bytes() != expected.as_slice() {
         return Ok(Step::Done(cx.intern("mismatch")));
     }
     host::rename(&temp_path, &file_path)

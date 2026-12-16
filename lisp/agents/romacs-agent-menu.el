@@ -28,7 +28,7 @@
 (declare-function romacs-agent-resume-time "romacs-agent-reap" (session))
 (declare-function romacs-agent-tools--cancel-resume "romacs-agent-reap" (session &optional why))
 (declare-function romacs-agent-ui--default-effort "romacs-agent-ui" (session selection))
-(declare-function romacs-agent-ui--selection-label "romacs-agent-ui" (selection))
+(declare-function romacs-agent-log--selection-label "romacs-agent-log-render" (selection))
 (declare-function romacs-agent-ui--instance "romacs-agent-ui" (provider harness model default))
 (declare-function romacs-agent-log-attach-paste "romacs-agent-log-attach" (type at &optional spaced))
 (declare-function romacs-agent-log-link "romacs-agent-log-links" (&optional copy))
@@ -210,7 +210,7 @@ with a prefix argument, asked for."
      (cons model (romacs-agent-menu--effort-for fields (plist-get (romacs-agent--wanted session) :effort))))
    romacs-agent-log-mode)
   (unless (romacs-agent-run-on (romacs-agent-menu--session) nil model effort)
-    (message "Already on %s" (romacs-agent-ui--selection-label (list :model model :effort effort)))))
+    (message "Already on %s" (romacs-agent-log--selection-label (list :model model :effort effort)))))
 
 (defun romacs-agent-menu--model-label ()
   "The model entry: the model running, and the one to come if it differs."
@@ -258,7 +258,7 @@ it runs on, and what it switches to meanwhile."
              (romacs-agent-menu--effort-for fields (romacs-agent-ui--current-effort session))))
    romacs-agent-log-mode)
   (unless (romacs-agent-chat-handoff provider model nil effort)
-    (message "Already on %s" (romacs-agent-ui--selection-label (list :model model :effort effort)))))
+    (message "Already on %s" (romacs-agent-log--selection-label (list :model model :effort effort)))))
 
 (defun romacs-agent-menu--handoff-default-effort (session fields same)
   "The default effort for FIELDS, retaining SESSION when SAME."

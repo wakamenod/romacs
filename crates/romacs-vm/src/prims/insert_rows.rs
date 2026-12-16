@@ -9,7 +9,6 @@ use super::*;
 const BEFORE: usize = 6;
 const OPOINT: usize = 7;
 
-fn flag(b: bool) -> Value { if b { Value::TRUE } else { Value::NIL } }
 
 // Insert ROWS, a sequence of rows, each a vector or a list, at point as
 // lines, as one change.
@@ -73,11 +72,11 @@ fn insert_rows(cx: &mut Leaf<'_>, mut saved: Vec<Value>) -> Next {
         return install_half(cx, installed, saved);
     }
     saved[OPOINT] = fixnum(point);
-    saved[OPOINT + 1] = flag(prepared.inhibited);
+    saved[OPOINT + 1] = Value::from_bool(prepared.inhibited);
     if !prepared.before { return edit(cx, saved, rows); }
     // Its Lisp may change the rows: what was printed is dropped.
     let buffer = cx.current_buffer()?;
-    let args = vec![buffer, fixnum(point), fixnum(point), Value::NIL, flag(prepared.undoable)];
+    let args = vec![buffer, fixnum(point), fixnum(point), Value::NIL, Value::from_bool(prepared.undoable)];
     Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: hooked, saved })
 }
 

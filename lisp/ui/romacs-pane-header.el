@@ -307,9 +307,7 @@ the focused pane's."
 A theme's own spec for one still wins, as does one set by hand
 \(`face-modified'); a display without colours keeps their inherited specs."
   (pcase-dolist (`(,face . ,attributes) (romacs-pane-header-faces-derive (romacs-pane-header-colours)))
-    (let ((spec `((t ,@(cl-loop for (key value) on attributes by #'cddr when value append (list key value))))))
-      (unless (or (get face 'face-modified) (equal spec (get face 'face-defface-spec)))
-        (face-spec-set face spec 'face-defface-spec)))))
+    (unless (get face 'face-modified) (romacs-faces-derive face attributes))))
 
 ;;;; Segment state
 

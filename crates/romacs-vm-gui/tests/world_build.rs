@@ -5,6 +5,8 @@
 //! an installer does beside the executable (src/batch.rs). The batch world
 //! is the GUI's companion: one the installation serves is not built again,
 //! and one that cannot be built is a warning, not a failed build.
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#![cfg(target_os = "linux")]
 
 fn build(home: &std::path::Path) -> (bool, String) {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_romacs-vm-gui"))

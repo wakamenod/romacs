@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # romacs -- build if needed, then open the GUI on this Wayland or X11 session.
 #
-#   tools/romacs [--loadup | --gnu-lisp] [--geometry WxH] [--trace-latency]
+#   tools/romacs [--loadup | --gnu-lisp | --no-gnu-lisp] [--geometry WxH] [--trace-latency]
 #
-#   (default)      VM2's own workspace, no GNU Lisp; every journey key is a
-#                  romacs stand-in (also --no-gnu-lisp).
+#   (default)      connect to the server named $ROMACS_SERVER (default romacs)
+#                  and open a window there; a server this starts runs
+#                  --loadup unless a mode flag is given. ROMACS_SERVER=off,
+#                  --batch, --world-build, --world-reset and --wayland run a
+#                  standalone session instead, whose default is --no-gnu-lisp.
+#   --no-gnu-lisp  Romacs's own workspace with no GNU Lisp; every journey key
+#                  is a romacs stand-in.
 #   --loadup       run GNU's lisp/loadup.el in its own order, every load site
 #                  the VM can reach; then, for each journey key whose GNU
 #                  command did not load, a romacs stand-in named romacs-...
@@ -16,7 +21,7 @@
 #                  in well under a second. ROMACS_WORLD=off boots from source;
 #                  romacs-vm-gui --world-reset forgets failed builds, and
 #                  --world-reset=all removes the store.
-#   --gnu-lisp     loadup.el alone: no stand-ins, no Rum workspace.
+#   --gnu-lisp     loadup.el alone: no stand-ins, no workspace.
 #
 # Builds romacs-vm-gui in RELEASE (debug is 10-50x slower and makes typing
 # lag) from the checkout this script lives in, into a target directory owned by
@@ -27,6 +32,7 @@
 #   ROMACS_GUI_FONT / ROMACS_GUI_FONT_SIZE   font family / points (default Romacs's
 #                                            own, Iosevka 14; either alone keeps
 #                                            the other)
+#   ROMACS_SERVER                            server name, or off for a standalone session
 #   ROMACS_TARGET_DIR                        build directory
 #   ROMACS_NO_BUILD=1                        run the existing binary as-is
 set -euo pipefail

@@ -16,7 +16,7 @@
   ;; A menu's map over every key would take `y' and `n': it goes first,
   ;; and they answer.
   (let ((menu (generate-new-buffer " *menu*"))
-        (romacs-popup--keys-buffer nil) (romacs-popup--keys-exit nil)
+        (romacs-floater--keys-buffer nil) (romacs-floater--keys-exit nil)
         (overriding-terminal-local-map nil) (pre-command-hook nil)
         (romacs-gui-pending nil) (hidden nil))
     (unwind-protect
@@ -25,8 +25,8 @@
             (romacs-popup-take-keys menu)
             (romacs-gui-confirm 'quit)
             (should (equal hidden (list menu)))
-            (should-not romacs-popup--keys-buffer)
-            (should-not (memq romacs-popup--keys-map overriding-terminal-local-map))
+            (should-not romacs-floater--keys-buffer)
+            (should-not (memq romacs-floater--keys-map overriding-terminal-local-map))
             (should (eq (lookup-key (current-local-map) "y") 'romacs-gui-answer-yes))
             (romacs-gui-answer-no)))
       (kill-buffer menu))))

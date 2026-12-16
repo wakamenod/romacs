@@ -117,12 +117,6 @@ SESSION's driver `:subagent-tool' hook."
           (meta (list :title (plist-get event :title)))
           (t (romacs-agent-ui--subagent-tool-p session (plist-get event :name) (plist-get event :input))))))
 
-(defun romacs-agent-ui--selection-label (selection)
-  "SELECTION, a model and effort, for a person: unnamed, the harness's own."
-  (mapconcat #'identity (or (delq nil (list (plist-get selection :model) (plist-get selection :effort)))
-                            '("harness's own"))
-             " · "))
-
 (defun romacs-agent-ui--context-share (used window)
   "How full a context of WINDOW tokens is with USED of them, as \"NN%\",
 or nil when either is not known."

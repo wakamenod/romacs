@@ -98,7 +98,7 @@ fn wrong_size_required_native_owner_retires_before_child_under_same_pressure() {
     .unwrap();
     let out = target(&renderer);
     let view = out.create_view(&Default::default());
-    renderer.place_native_content_with_opacity(
+    renderer.place_native_content(
         NativeContentPlacement::new(RenderTarget::new(&view, surface), &native).unwrap(),
         root.background,
         1.0,

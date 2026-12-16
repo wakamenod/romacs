@@ -7,7 +7,9 @@
 ;; before the command loop has seen it; the display server then closes it.
 ;; Scenario `eval' runs M-: on a pooled worker in the first frame, makes
 ;; the second frame while it computes, hides the first from the second
-;; (F7), and records where the result shows.
+;; (F7), and records where the result shows.  Scenario `progress' parks
+;; a command of the first frame (F7) in `call-process' on a child held by
+;; a file gate while the second frame prompts (F6) in place.
 
 (setq inhibit-startup-screen t
       initial-scratch-message nil
@@ -38,6 +40,9 @@
 (defvar nf-frame-2-deleted nil "Non-nil once `nf-frame-2' has been deleted.")
 (defvar nf-frame-1-refocused-written nil "Non-nil once focus returns to frame 1.")
 (defvar nf-frame-1-deleted nil "Non-nil once `nf-frame-1' has been deleted.")
+(defvar nf-a-started nil "Non-nil once the parked command has started.")
+(defvar nf-a-done nil "Non-nil once the parked command has finished.")
+(defvar nf-frame-2-refocused-written nil "Non-nil once focus returns to frame 2.")
 (defvar nf-error-count 0 "Number of command or setup errors observed.")
 (defvar nf-orig-command-error command-error-function
   "Original `command-error-function' preserved for delegation.")
@@ -201,8 +206,15 @@
      (nf-kv
       `(("frame2_id" . ,nf-frame-2-id)
         ("selected_frame_id" . ,(nf-safe-selected-frame-id))))))
+  (when (and nf-a-started
+             (frame-live-p nf-frame-2)
+             (not nf-frame-2-refocused-written)
+             (eq (frame-focus-state nf-frame-2) t))
+    (setq nf-frame-2-refocused-written t)
+    (nf-write-whole "frame2-refocused" (nf-kv `(("frame2_id" . ,nf-frame-2-id)))))
   (when (and (or nf-frame-2-deleted
-                 (and nf-frame-2-edited-written (equal nf-scenario "peer")))
+                 (and nf-frame-2-edited-written (equal nf-scenario "peer"))
+                 (and nf-frame-2-focused-written (equal nf-scenario "progress")))
              nf-frame-1
              (frame-live-p nf-frame-1)
              (not nf-frame-1-refocused-written)
@@ -319,21 +331,30 @@
   (interactive)
   (delete-frame nf-frame-1))
 
-(defun nf-on-prompt-change (_beg _end _len)
-  "Record a key typed into the second frame's prompt."
-  (nf-write-whole
-   "prompt-typed"
-   (nf-kv
-    `(("contents" . ,(minibuffer-contents-no-properties))
-      ("selected_frame_id" . ,(nf-safe-selected-frame-id))
-      ,@(nf-native)))))
+(defun nf-peer-tick ()
+  "Edit the peer only after the driver has seen the prompt paint."
+  (if (file-exists-p (expand-file-name "timer-gate" nf-dir))
+      (with-current-buffer nf-buf-2
+        (goto-char (point-max))
+        (insert "t")
+        (nf-write-whole "timer-edited" (nf-kv (nf-prompt-state))))
+    (run-at-time 0.05 nil #'nf-peer-tick)))
 
-(defun nf-cmd-prompt-frame ()
-  "Select a new frame and prompt in it before the command loop sees it.
-Append the answer to `nf-buf-2', which the new frame shows."
-  (interactive)
-  (let ((new (make-frame)))
-    (select-frame (if (equal nf-scenario "peer") nf-frame-1 new)))
+(defun nf-on-prompt-change (_beg _end _len)
+  "Record a key typed into the prompt: as `prompt-typed', and as
+`prompt-typed-N' for N characters, so a later key has its own marker."
+  (let* ((contents (minibuffer-contents-no-properties))
+         (state (nf-kv
+                 `(("contents" . ,contents)
+                   ("selected_frame_id" . ,(nf-safe-selected-frame-id))
+                   ,@(nf-native)))))
+    (when (and (equal nf-scenario "peer") (equal contents "q"))
+      (run-at-time 0.05 nil #'nf-peer-tick))
+    (nf-write-whole "prompt-typed" state)
+    (nf-write-whole (format "prompt-typed-%d" (length contents)) state)))
+
+(defun nf-prompt-answer ()
+  "Prompt in the selected frame, append the answer to `nf-buf-2', record it."
   (let ((answer (minibuffer-with-setup-hook
                     (lambda ()
                       (add-hook 'after-change-functions #'nf-on-prompt-change nil t))
@@ -347,7 +368,63 @@ Append the answer to `nf-buf-2', which the new frame shows."
       `(("answer" . ,answer)
         ("selected_frame_id" . ,(nf-safe-selected-frame-id))
         ("buf2_text" . ,(with-current-buffer nf-buf-2 (buffer-string)))
+        ("buf1_text" . ,(with-current-buffer nf-buf-1 (buffer-string)))
+        ("a_done" . ,(nf-bool nf-a-done))
         ,@(nf-native))))))
+
+(defun nf-cmd-prompt-frame ()
+  "Select a new frame and prompt in it before the command loop sees it.
+Append the answer to `nf-buf-2', which the new frame shows."
+  (interactive)
+  (let ((new (make-frame)))
+    (select-frame (if (equal nf-scenario "peer") nf-frame-1 new)))
+  (nf-prompt-answer))
+
+(defun nf-cmd-prompt-here ()
+  "Prompt in the selected frame, appending the answer to `nf-buf-2'."
+  (interactive)
+  (nf-prompt-answer))
+
+;;; Scenario `progress'
+
+(defconst nf-gate-script
+  (concat "d=$1; mark() { printf '%s\n' \"$2\" > \"$d/$1.part\" && mv \"$d/$1.part\" \"$d/$1\"; }; "
+          "mark child-started pid=$$; i=0; "
+          "while [ ! -e \"$d/gate\" ] && [ $i -lt 1500 ]; do sleep 0.02; i=$((i+1)); done; "
+          "[ -e \"$d/gate\" ] || exit 7; mark child-done gate=open; printf ok")
+  "A child that waits, at most about 30 seconds, for the file `gate'.")
+
+(defun nf-prompt-state ()
+  "The open prompt's depth and text, and whether its window is selected."
+  (let ((window (active-minibuffer-window)))
+    `(("minibuffer_depth" . ,(minibuffer-depth))
+      ("prompt_contents" . ,(if window
+                                (with-current-buffer (window-buffer window)
+                                  (minibuffer-contents-no-properties))
+                              "none"))
+      ("minibuffer_selected" . ,(nf-bool (and window (eq window (selected-window))))))))
+
+(defun nf-cmd-progress ()
+  "Write this buffer, then park in `call-process' until the gate opens."
+  (interactive)
+  (goto-char (point-max))
+  (insert "w")
+  (setq nf-a-started t)
+  (nf-write-whole "a-started" (nf-kv `(("buffer" . ,(buffer-name))
+                                       ("text" . ,(buffer-string))
+                                       ("selected_frame_id" . ,(nf-safe-selected-frame-id))
+                                       ,@(nf-native))))
+  (let ((status (call-process "sh" nil t nil "-c" nf-gate-script "nf-gate" nf-dir)))
+    (setq nf-a-done t)
+    (nf-write-whole
+     "a-done"
+     (nf-kv `(("status" . ,status)
+              ("buffer" . ,(buffer-name))
+              ("buf1_text" . ,(with-current-buffer nf-buf-1 (buffer-string)))
+              ("buf2_text" . ,(with-current-buffer nf-buf-2 (buffer-string)))
+              ("selected_frame_id" . ,(nf-safe-selected-frame-id))
+              ("error_count" . ,nf-error-count)
+              ,@(nf-prompt-state))))))
 
 (defun nf-cmd-spin ()
   "Keep the VM busy in this frame while the compositor focuses another."
@@ -509,8 +586,9 @@ eval chip's claim and chip."
           (add-hook 'minibuffer-setup-hook #'nf-eval-minibuffer-setup)
           (add-hook 'minibuffer-exit-hook #'nf-eval-minibuffer-exit)
           (add-hook 'post-command-hook #'nf-eval-post-command))
-        (global-set-key [f6] #'nf-cmd-prompt-frame)
+        (global-set-key [f6] (if (equal nf-scenario "progress") #'nf-cmd-prompt-here #'nf-cmd-prompt-frame))
         (global-set-key [f7] (cond ((equal nf-scenario "quit") #'nf-cmd-spin)
+                                   ((equal nf-scenario "progress") #'nf-cmd-progress)
                                    ((equal nf-scenario "caption") #'nf-cmd-caption)
                                    ((equal nf-scenario "failure") #'nf-cmd-window-failed)
                                    ((equal nf-scenario "eval") #'nf-cmd-hide-first)

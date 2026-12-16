@@ -7,6 +7,10 @@
 //! (`all/standalone.txt`): a syntax table's flat view keys on the
 //! char-table writes of the whole process, so another test's write renews
 //! it in the middle of a measurement.
+
+// Linux's: it counts instructions, which macOS gives no thread (`romacs-instructions` is nil there).
+#![cfg(target_os = "linux")]
+
 use romacs_vm::Vm;
 
 #[path = "support/gnu_lisp.rs"]

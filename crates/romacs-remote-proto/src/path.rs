@@ -133,11 +133,6 @@ fn format_hop_into(out: &mut String, hop: &Hop) {
     }
 }
 
-/// Format a `RemotePath` back into its Emacs string form.
-pub fn format_remote_path(path: &RemotePath) -> String {
-    path.format()
-}
-
 fn find_prefix_end(rest: &str) -> Option<usize> {
     let bytes = rest.as_bytes();
     let mut in_brackets = false;

@@ -83,7 +83,7 @@ fn dispatch<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, read: bo
         call_quiet(m, gc.by_ref(), own, notify, read)?;
         dispatched |= answered(m, own);
     }
-    if processes && m.leaf((), |vm, ()| has_processes(vm) && fboundp_at(vm, Known::RomacsProcessIdle)) {
+    if processes && m.leaf(read, |vm, read| (read || !vm.host_parks()) && process_idle(vm)) {
         call_quiet(m, gc.by_ref(), own, Known::RomacsProcessIdle, read)?;
         dispatched |= answered(m, own);
     }
@@ -101,10 +101,10 @@ fn dispatch<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, read: bo
     Ok(Output { dispatched })
 }
 
-/// Whether any process exists, as a non-empty `process-list` says.
-fn has_processes(vm: &mut Vm) -> bool {
+/// Only enter the process pass with a non-empty list and its Lisp installed.
+pub(crate) fn process_idle(vm: &mut Vm) -> bool {
     let slot = vm.known_slot(Known::ProcessAlist);
-    !matches!(vm.var(slot), Value::NIL | Value::UNBOUND)
+    !matches!(vm.var(slot), Value::NIL | Value::UNBOUND) && fboundp_at(vm, Known::RomacsProcessIdle)
 }
 
 /// Completed background commands' callbacks run while the command loop
@@ -441,13 +441,24 @@ fn host_char<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds
     let idle = timers && seconds.is_none();
     if idle { start_idle(m, gc.by_ref(), own)?; }
     let outcome = wait(m, gc, own, seconds, auto_save, timers);
-    // keyboard.c `timer_stop_idle`, however the wait ended.
-    if idle { m.leaf((), |vm, ()| Leaf::new(vm).set_idle_since(None)); }
+    // A handoff continues the same idle interval. Only the end stops it.
+    if idle { m.leaf(outcome.is_err(), |vm, failed| {
+        if failed || !vm.reads.handing_off(0) { Leaf::new(vm).set_idle_since(None); }
+    }); }
     outcome
 }
 
 fn timers_pass<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, own: &RootFrame) -> Done<()> {
     timers(m, gc, own, TimerPass::ReadWait).map(|_| ())
+}
+
+/// Yield only between keys, never partway through decoding an event.
+fn hand_off_prompt(vm: &mut Vm) -> bool {
+    if !vm.reads.first_prompt_key() || !vm.prompt_peer_ready() || vm.deferred_event.is_some() || input_waits(vm) {
+        return false;
+    }
+    vm.reads.prompt = super::stream::Prompt::HandOff;
+    true
 }
 
 /// The rounds of `host_char`, `inhibit-quit` bound to t.
@@ -459,6 +470,7 @@ fn wait<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Opt
     let mut shown: Option<i64> = None;
     let mut collect_ok = true;
     loop {
+        if seconds.is_none() && m.leaf((), |vm, ()| hand_off_prompt(vm)) { return Ok(()); }
         // Each round, as wait_reading_process_output's: completed background
         // commands' callbacks, special events, the processes' ready output,
         // the workers' messages, then one timer_check pass, which runs each
@@ -481,14 +493,13 @@ fn wait<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, own: &RootFrame, seconds: Opt
         // from the timers as they are now: one a callback or timer added and
         // ripe already gives 0 and another round, so a timer that keeps
         // rescheduling itself never starves the keyboard or the limit.
-        let (ran, delay, collect) = m.leaf((timers, end.is_none() && collect_ok), |vm, (timers, may_collect)| {
+        let (ran, mut delay, collect) = m.leaf((timers, end.is_none() && collect_ok), |vm, (timers, may_collect)| {
             let ran = if timers { var(vm, Known::RomacsTimersRun).integer_value().unwrap_or(0) } else { 0 };
             let delay = if timers { vm.next_timer_deadline().ok().flatten().map(|d| d.as_secs_f64()) } else { None };
             let collect = if may_collect { collect_due(vm, true) } else { None };
             (ran, delay, collect)
         });
         let current = shown == Some(ran) && !output.dispatched;
-        let mut delay = delay;
         if let Some(at) = save_at {
             let to_save = at.saturating_duration_since(now).as_secs_f64();
             delay = Some(delay.map_or(to_save, |delay| delay.min(to_save)));

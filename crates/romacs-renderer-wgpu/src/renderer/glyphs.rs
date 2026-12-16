@@ -276,63 +276,6 @@ impl WgpuRenderer {
         );
     }
 
-    /// Draw only the cursor layer onto `view`, preserving existing content
-    /// (`LoadOp::Load`). Used by the retained-scene composite path: the static
-    /// scene is blitted first, then the cursor is drawn on top. Correct only
-    /// for clean top-layer cursor styles (bar/hbar/hollow); the filled-box
-    /// inverse-video cursor paints through the ordinary scene path.
-    /// See `CursorStyle::is_clean_top_layer`.
-    pub fn render_cursor_only(
-        &mut self,
-        view: &wgpu::TextureView,
-        frame_glyphs: &FrameGlyphBuffer,
-        mapping: romacs_display_protocol::PresentMapping,
-        cursor_visible: bool,
-    ) {
-        assert_frame_mapping(mapping, frame_glyphs);
-        let draw = self.prepare_frame_uniforms(mapping);
-        let params = FrameParams {
-            frame_glyphs,
-            faces: &frame_glyphs.faces,
-            cursor_visible,
-            cursor_inverse_video: None,
-            device_scale: mapping.surface().device_scale(),
-            glyph_cull_bounds: None,
-            offset: (0.0, 0.0),
-        };
-        let chrome = self.collect_chrome_layers(&params);
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Cursor-Only Encoder"),
-            });
-        {
-            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Cursor-Only Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            // As in the full frame pass, layers inherit the target's group 0.
-            render_pass.set_bind_group(0, draw.binding(), &[]);
-            let rounded = wgpu::RenderPipeline::clone(&self.pipelines.rounded_rect);
-            self.draw_cursor_glow(&mut render_pass, &rounded, &chrome.cursor_glow);
-            let quad = wgpu::RenderPipeline::clone(&self.pipelines.quad);
-            self.draw_quad_layer(&mut render_pass, &quad, &chrome.cursors);
-        }
-        self.submit_commands(std::iter::once(encoder.finish()));
-    }
-
     pub(super) fn prepare_frame_uniforms(
         &mut self,
         mapping: romacs_display_protocol::PresentMapping,

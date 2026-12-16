@@ -59,7 +59,7 @@ pub(crate) struct DisplayStats {
     /// counts.
     pub(crate) rebuilt: u64,
     /// Mode lines and header lines expanded
-    /// (`Vm::mode_line_band`): twice for a window whose reuse the bands'
+    /// (`Vm::mode_line_expand`): twice for a window whose reuse the bands'
     /// own Lisp undid, since its full build expands them again.
     pub(crate) bands: u64,
     /// Reused windows the reuse check found different (`Vm::check_reuse`).

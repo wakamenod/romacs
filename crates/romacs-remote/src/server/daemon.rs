@@ -43,24 +43,47 @@ fn ensure_private_parent(path: &Path) -> Result<(), String> {
     verify_private_dir(parent)
 }
 
-/// Refuse `dir` unless it is a directory (not a symlink) this user owns.
+/// Refuse `dir` unless it is a directory (not a symlink) this user owns,
+/// and on macOS one no other user may enter or write (mode 0700 or less).
 pub fn verify_private_dir(dir: &Path) -> Result<(), String> {
     let st = rustix::fs::lstat(dir).map_err(|e| format!("stat {}: {e}", dir.display()))?;
     let is_dir = rustix::fs::FileType::from_raw_mode(st.st_mode) == rustix::fs::FileType::Directory;
-    if is_dir && st.st_uid == rustix::process::getuid().as_raw() {
+    if is_dir && st.st_uid == rustix::process::getuid().as_raw() && private_mode(st.st_mode) {
         Ok(())
     } else {
         Err(format!("{} is not a private directory of this user", dir.display()))
     }
 }
 
+/// Any mode: a peer's uid is checked on Linux (`verify_peer`).
+#[cfg(target_os = "linux")]
+fn private_mode(_mode: rustix::fs::RawMode) -> bool { true }
+
+/// A mode with no group or other bits.
+#[cfg(target_os = "macos")]
+fn private_mode(mode: rustix::fs::RawMode) -> bool { mode & 0o077 == 0 }
+
 /// Refuse a Unix socket whose peer runs as another user.
+#[cfg(target_os = "linux")]
 pub fn verify_peer(stream: &UnixStream) -> Result<(), String> {
     let cred = rustix::net::sockopt::socket_peercred(stream).map_err(|e| format!("peer credentials: {e}"))?;
     if cred.uid == rustix::process::getuid() {
         Ok(())
     } else {
         Err(format!("daemon socket peer runs as uid {}", cred.uid.as_raw()))
+    }
+}
+
+/// Refuse a Unix socket whose peer runs as another user (`getpeereid`,
+/// through the keeper, as this crate forbids unsafe code).
+#[cfg(target_os = "macos")]
+pub fn verify_peer(stream: &UnixStream) -> Result<(), String> {
+    use std::os::fd::AsFd;
+    let uid = romacs_keeper::peer_uid(stream.as_fd()).map_err(|e| format!("peer credentials: {e}"))?;
+    if uid == rustix::process::getuid().as_raw() {
+        Ok(())
+    } else {
+        Err(format!("daemon socket peer runs as uid {uid}"))
     }
 }
 

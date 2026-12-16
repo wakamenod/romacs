@@ -268,9 +268,6 @@ spawner to run on a worker with the features they were queued for.")
 (defun isolate-name (isolate) "ISOLATE's name, or nil." (aref isolate 2))
 (defun isolate-live-p (isolate) "Non-nil while ISOLATE's worker runs." (eq (aref isolate 3) 'live))
 (defun isolate-list () "The live isolates." (copy-sequence romacs--isolates))
-(defun isolate-parent ()
-  "In a worker, `parent', the isolate that spawned it; nil in a spawner."
-  (and (romacs--isolate-parent-p) 'parent))
 (defun isolate-main-p () "Non-nil in the VM that spawns workers, not in one." (not (romacs--isolate-parent-p)))
 
 ;; A future: [isolate-future ISOLATE GENERATION STATE VALUE CALLBACKS JOB

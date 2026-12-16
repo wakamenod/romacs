@@ -57,10 +57,6 @@
 
 ;;;; Pure validation and encoding
 
-(defun romacs-agent-term--arg (arguments name)
-  "Return NAME from JSON hash table ARGUMENTS, treating `:null' as nil."
-  (romacs-agent-term-wait--arg arguments name))
-
 (defun romacs-agent-term--normalize-plus-key (spec)
   "Convert `ctrl+c'-style key SPEC into Emacs `key-parse' syntax."
   (let* ((parts (split-string spec "+"))
@@ -135,8 +131,8 @@ Returns a list of byte strings encoded for APP-CURSOR and KITTY-FLAGS."
 
 (defun romacs-agent-term--resolve (arguments)
   "Resolve target terminal buffer from ARGUMENTS' `buffer' or `session'."
-  (let* ((buf-name (romacs-agent-term--arg arguments "buffer"))
-         (session (romacs-agent-term--arg arguments "session"))
+  (let* ((buf-name (romacs-mcp-arg arguments "buffer"))
+         (session (romacs-mcp-arg arguments "session"))
          (by-name (and buf-name (get-buffer buf-name)))
          (by-sess (and (integerp session) (romacs-agent-term--buffer-by-session session))))
     (unless (or buf-name session)
@@ -157,7 +153,7 @@ Returns a list of byte strings encoded for APP-CURSOR and KITTY-FLAGS."
 Signals `user-error' if BUFFER is not running."
   (with-current-buffer buffer
     (let* ((session romacs-term-session)
-           (state (romacs-agent-term-wait--term-state session)))
+           (state (romacs-term-attention-safe-state session)))
       (unless (and session (or (plist-get state :running) (romacs-term-running-p)))
         (user-error "Terminal %s is not running" (buffer-name buffer)))
       (cons session state))))
@@ -178,7 +174,7 @@ Signals `user-error' if BUFFER is not running."
   "Convert attention ENTRY plist into a `term_list' JSON hash table."
   (let* ((buf (plist-get entry :buffer))
          (session (buffer-local-value 'romacs-term-session buf))
-         (state (romacs-agent-term-wait--term-state session))
+         (state (romacs-term-attention-safe-state session))
          (dims (romacs-agent-term--dimensions buf state)))
     (with-current-buffer buf
       (romacs-mcp--object
@@ -225,13 +221,13 @@ Signals `user-error' if BUFFER is not running."
 
 (defun romacs-agent-term--open (arguments)
   "Open a `romacs-term' buffer according to ARGUMENTS without stealing focus."
-  (let* ((raw-name (romacs-agent-term--arg arguments "name"))
-         (dir (romacs-agent-term--resolve-open-dir (romacs-agent-term--arg arguments "cwd")))
-         (shell (romacs-agent-term--arg arguments "shell"))
-         (command (romacs-agent-term--arg arguments "command"))
-         (focus (eq (romacs-agent-term--arg arguments "focus") t))
-         (cols (romacs-agent-term--check-dimension (or (romacs-agent-term--arg arguments "cols") 80) "cols" 2))
-         (rows (romacs-agent-term--check-dimension (or (romacs-agent-term--arg arguments "rows") 24) "rows" 1))
+  (let* ((raw-name (romacs-mcp-arg arguments "name"))
+         (dir (romacs-agent-term--resolve-open-dir (romacs-mcp-arg arguments "cwd")))
+         (shell (romacs-mcp-arg arguments "shell"))
+         (command (romacs-mcp-arg arguments "command"))
+         (focus (eq (romacs-mcp-arg arguments "focus") t))
+         (cols (romacs-agent-term--check-dimension (or (romacs-mcp-arg arguments "cols") 80) "cols" 2))
+         (rows (romacs-agent-term--check-dimension (or (romacs-mcp-arg arguments "rows") 24) "rows" 1))
          (has-cmd (and (stringp command) (not (string-empty-p command))))
          (buf-name (generate-new-buffer-name (or raw-name "*romacs-term*")))
          (buffer (if has-cmd
@@ -252,8 +248,8 @@ Signals `user-error' if BUFFER is not running."
 (defun romacs-agent-term--read (arguments)
   "Read terminal output from ARGUMENTS' target and source."
   (let* ((buf (romacs-agent-term--resolve arguments))
-         (source (romacs-agent-term-wait--check-source (romacs-agent-term--arg arguments "source") "recent"))
-         (lines (romacs-agent-term-wait--clamp-lines (romacs-agent-term--arg arguments "lines")))
+         (source (romacs-agent-term-wait--check-source (romacs-mcp-arg arguments "source") "recent"))
+         (lines (romacs-agent-term-wait--clamp-lines (romacs-mcp-arg arguments "lines")))
          (snap (romacs-agent-term-read-snapshot buf source lines))
          (entry (romacs-term-attention-entry buf))
          (obj (romacs-mcp--object
@@ -272,9 +268,9 @@ Signals `user-error' if BUFFER is not running."
 (defun romacs-agent-term--send (arguments)
   "Send validated text and/or logical keys to ARGUMENTS' terminal."
   (let* ((buf (romacs-agent-term--resolve arguments))
-         (text (romacs-agent-term--arg arguments "text"))
-         (keys (romacs-agent-term--arg arguments "keys"))
-         (paste (eq (romacs-agent-term--arg arguments "paste") t)))
+         (text (romacs-mcp-arg arguments "text"))
+         (keys (romacs-mcp-arg arguments "keys"))
+         (paste (eq (romacs-mcp-arg arguments "paste") t)))
     (unless (or text keys) (user-error "Give text or keys to send"))
     (pcase-let* ((`(,session . ,state) (romacs-agent-term--require-running buf))
                  (bracketed (and (plist-get state :bracketed-paste) t))
@@ -317,8 +313,8 @@ Signals `user-error' if BUFFER is not running."
 (defun romacs-agent-term--run (arguments)
   "Run a shell command atomically in ARGUMENTS' terminal."
   (let* ((buf (romacs-agent-term--resolve arguments))
-         (command (romacs-agent-term--arg arguments "command"))
-         (require-prompt (not (eq (romacs-agent-term--arg arguments "require_prompt") :false))))
+         (command (romacs-mcp-arg arguments "command"))
+         (require-prompt (not (eq (romacs-mcp-arg arguments "require_prompt") :false))))
     (unless (and (stringp command) (not (string-empty-p command)))
       (user-error "command must be a non-empty string"))
     (pcase-let* ((`(,session . ,state) (romacs-agent-term--require-running buf))

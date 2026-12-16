@@ -2,8 +2,9 @@
 //! in the `fringe' face, the vertical border at the left edge of a window
 //! with another left of it (gui_draw_vertical_border), and the bitmap
 //! update_window_fringes chooses for each row.
+use crate::color;
 use romacs_display_protocol::frame_glyphs::{FrameGlyphBuilder, FringeBitmapData, FringeSide, GlyphRowRole};
-use romacs_display_protocol::{Color, DisplayWindowId, FaceId, Rect};
+use romacs_display_protocol::{DisplayWindowId, FaceId, Rect};
 use romacs_layout_input::{BitmapAlign, FringeBitmap, Indicators, Row, WindowChrome, WindowSnapshot};
 
 /// How a laid-out row breaks: it CONTINUED onto the next row, it is a
@@ -63,14 +64,14 @@ pub(crate) fn paint(frame: &mut FrameGlyphBuilder<'_>, snapshot: &WindowSnapshot
     let face = snapshot.faces.get(chrome.fringe_face.0 as usize).ok_or("missing fringe face")?;
     for side in 0..2 {
         if fringe_width[side] > 0.0 {
-            frame.add_background(fringe_x[side], area.oy, fringe_width[side], area.body_height, rgb(face.background));
+            frame.add_background(fringe_x[side], area.oy, fringe_width[side], area.body_height, color(face.background));
         }
     }
     // pgtk_draw_vertical_window_border: a pixel wide, at the window's left
     // edge, or the pixel before it without a left fringe, down the rows.
     if let Some(border) = chrome.border.and_then(|b| snapshot.faces.get(b.0 as usize)) {
         let x = outer_left - if chrome.left_fringe == 0 { 1.0 } else { 0.0 };
-        frame.add_border(x, area.oy, 1.0, (area.body_height - 1.0).max(0.0), rgb(border.foreground));
+        frame.add_border(x, area.oy, 1.0, (area.body_height - 1.0).max(0.0), color(border.foreground));
     }
     if chrome.left_fringe + chrome.right_fringe > 0 {
         for (row, bitmaps) in row_bitmaps(chrome, rows, marks, &area) {
@@ -134,8 +135,4 @@ fn row_bitmaps<'a>(chrome: &'a WindowChrome, rows: &[Row], marks: &[RowMarks], a
         }
     }
     out
-}
-
-fn rgb(c: [u8; 3]) -> Color {
-    Color::from_pixel((u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2]))
 }

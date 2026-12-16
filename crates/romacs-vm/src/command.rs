@@ -1,5 +1,6 @@
 //! Owned command boundary. Lisp-visible state stays in ordinary traced slots.
 use super::*;
+use crate::repr::{call, quote, sym};
 use crate::brand::{Gc, Mx};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommandEvent {
@@ -77,19 +78,10 @@ pub struct CommandOutcome {
     pub message: Option<String>,
     pub redisplay: bool,
 }
-fn sym(s: &str) -> Form {
-    Form::Sym(s.into())
-}
 /// A lambda's executable FORMS, never empty: GNU's `function' makes an
 /// empty body `(nil)'. A body that has forms is borrowed as it is.
 fn executable_forms(forms: &[Form]) -> std::borrow::Cow<'_, [Form]> {
     if forms.is_empty() { std::borrow::Cow::Owned(vec![sym("nil")]) } else { std::borrow::Cow::Borrowed(forms) }
-}
-fn call(s: &str, a: Vec<Form>) -> Form {
-    Form::List(std::iter::once(sym(s)).chain(a).collect())
-}
-fn quote(f: Form) -> Form {
-    call("quote", vec![f])
 }
 /// A signal as text: its condition and its data.
 type SignalText = (String, String);

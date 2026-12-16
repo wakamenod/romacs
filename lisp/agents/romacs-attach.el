@@ -450,11 +450,6 @@ installed until the first item arrives."
     ;; A declared consumer's name, though also a command's, is the name.
     (if (gethash consumer romacs-attach--consumers) (cons consumer nil) (funcall consumer))))
 
-(defun romacs-attach-replan ()
-  "Plan the tray's items again for its consumer's current context (a
-harness switch), and redraw it."
-  (romacs-attach-set-items romacs-attach-items))
-
 (defun romacs-attach-set-items (items)
   "Install ITEMS as the current buffer's tray: plan them, drop the cached
 string, and redraw it through the host."

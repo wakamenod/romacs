@@ -68,7 +68,7 @@ pub fn after_command(vm: &mut Vm) -> Result<(), String> {
         Ok(printed) if request == "2" => {
             let insertion = vm.eval_source(&format!(
                 "(let ((old (current-buffer))) (unwind-protect (progn (set-buffer romacs-eval-buffer) (goto-char romacs-eval-point) (insert {})) (set-buffer old)))",
-                serde_json::to_string(&printed).map_err(|error| error.to_string())?
+                crate::startup::lisp_string(&printed)
             ));
             if let Err(error) = insertion {
                 echo(vm, &format!("Error: {error}"))?;
@@ -106,9 +106,8 @@ fn preceding_sexp(vm: &mut Vm, source: &str) -> Result<String, String> {
 }
 
 fn echo(vm: &mut Vm, text: &str) -> Result<(), String> {
-    // JSON's escapes (including four-digit Unicode controls) are accepted by
-    // VM2's reader. Never select the minibuffer window just to paint its buffer.
-    let text = serde_json::to_string(text).map_err(|error| error.to_string())?;
+    // Never select the minibuffer window just to paint its buffer.
+    let text = crate::startup::lisp_string(text);
     vm.eval_source(&format!(
         r#"
         (let ((old-buffer (current-buffer)) (old-point (point))

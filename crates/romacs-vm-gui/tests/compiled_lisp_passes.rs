@@ -3,6 +3,8 @@
 //! loop) through the compiled store: a file compiled with them gives
 //! what the same file gives read from source, and is compiled, not
 //! refused.  Folding keeps a value the store cannot hold out of it.
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#![cfg(target_os = "linux")]
 use std::path::Path;
 use std::process::Command;
 

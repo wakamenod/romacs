@@ -1,7 +1,8 @@
 //! The C library calls host.rs makes that no crate in Cargo.lock covers
 //! safely. Each is a small safe function around one unsafe call, declared
-//! with its reason, so this file is the whole of the host boundary's unsafe
-//! code. host.rs records, refuses and replays; these only call.
+//! with its reason. With macOS's process table (`proc_table.rs`) and its
+//! Mach and spawn calls (`darwin.rs`), it is the whole of the host
+//! boundary's unsafe code. host.rs records, refuses and replays; these only call.
 //!
 //! rustix, the system-call layer, has no user database (NSS is the C
 //! library's), `posix_spawn`, getaddrinfo, sysconf, alarm, getrusage,
@@ -12,10 +13,14 @@
 //! only named signals and no flags. Its fork, sigaction, sigprocmask and
 //! `exit_group` are in its runtime module, a feature left off here: it is for
 //! C runtimes that replace the C library rather than run beside it.
+//!
+//! On macOS: no `ioprio_set` (niceness alone lowers a worker), no
+//! `perf_event_open` (no instruction counter), entropy from
+//! `getentropy`, and no pidfd (`ENOSYS`).
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::fd::{BorrowedFd, IntoRawFd, OwnedFd, RawFd};
 use std::time::Duration;
 
 /// A C call's 0-or-error result.
@@ -40,12 +45,18 @@ pub(super) fn close_owned(fd: OwnedFd) -> io::Result<()> {
 
 /// ioprio_set(2) of the calling thread to IO (class << 13 | level); best
 /// effort. rustix has no ioprio call.
+#[cfg(target_os = "linux")]
 pub(super) fn set_io_priority(io: libc::c_long) {
     const IOPRIO_WHO_PROCESS: libc::c_long = 1;
     // UNSAFE(rustix has no ioprio_set: a raw system call)
     // SAFETY: ioprio_set takes three integers and reads no memory.
     unsafe { libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0 as libc::c_long, io) };
 }
+
+/// Nothing: macOS has no `ioprio_set`, and the C library's I/O policy
+/// call (`setiopolicy_np`) is not in the libc crate.
+#[cfg(target_os = "macos")]
+pub(super) fn set_io_priority(_io: libc::c_long) {}
 
 /// sysconf(3) of NAME: the C library's answer, which for the processor
 /// counts and ARG_MAX no kernel interface rustix wraps gives.
@@ -151,6 +162,7 @@ pub(super) fn account_names(groups: bool) -> Vec<Vec<u8>> {
 
 /// A pinned counter of the calling thread's user-space instructions
 /// (perf_event_open, which rustix lacks); None where the kernel refuses.
+#[cfg(target_os = "linux")]
 pub(super) fn open_instruction_counter() -> Option<OwnedFd> {
     // perf_event_attr, PERF_ATTR_SIZE_VER0: type HARDWARE (0) and size,
     // config INSTRUCTIONS (1), flags pinned | exclude_kernel | exclude_hv.
@@ -164,9 +176,13 @@ pub(super) fn open_instruction_counter() -> Option<OwnedFd> {
     // a non-negative result is a new descriptor this thread owns.
     unsafe {
         let fd = libc::syscall(libc::SYS_perf_event_open, attr.as_ptr(), 0, -1, -1, PERF_FLAG_FD_CLOEXEC);
-        (fd >= 0).then(|| OwnedFd::from_raw_fd(fd as RawFd))
+        (fd >= 0).then(|| <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd as RawFd))
     }
 }
+
+/// None: macOS has no `perf_event_open`.
+#[cfg(target_os = "macos")]
+pub(super) fn open_instruction_counter() -> Option<OwnedFd> { None }
 
 /// getrusage(RUSAGE_SELF)'s user and system times.
 pub(super) fn self_usage() -> io::Result<(Duration, Duration)> {
@@ -185,10 +201,15 @@ pub(super) fn self_usage() -> io::Result<(Duration, Duration)> {
 }
 
 /// The CPU-time clock of the thread that made it, readable from any thread
-/// (pthread_getcpuclockid).
+/// (`pthread_getcpuclockid`).
+#[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
-pub(super) struct ThreadCpuClock(pub(super) libc::clockid_t);
+pub(super) struct ThreadCpuClock(libc::clockid_t);
 
+#[cfg(target_os = "macos")]
+pub(super) use super::darwin::{ThreadCpuClock, WatchedClock, spawn_keeps, thread_id};
+
+#[cfg(target_os = "linux")]
 impl ThreadCpuClock {
     pub(super) fn of_this_thread() -> io::Result<Self> {
         let mut clock: libc::clockid_t = 0;
@@ -207,6 +228,104 @@ impl ThreadCpuClock {
         // SAFETY: clock_gettime fills TIME when it returns 0.
         unsafe { (libc::clock_gettime(self.0, time.as_mut_ptr()) == 0).then(|| { let t = time.assume_init(); (t.tv_sec, t.tv_nsec) }) }
     }
+}
+
+/// A thread's clock kept for reading from another thread, lock-free: its
+/// id widened to `i64`, `i64::MIN` when none is kept.
+#[cfg(target_os = "linux")]
+pub(super) struct WatchedClock(std::sync::atomic::AtomicI64);
+
+#[cfg(target_os = "linux")]
+impl WatchedClock {
+    pub(super) const fn new() -> Self { Self(std::sync::atomic::AtomicI64::new(i64::MIN)) }
+
+    /// Keep CLOCK in place of the one kept before.
+    pub(super) fn keep(&self, clock: Option<ThreadCpuClock>) {
+        self.0.store(clock.map_or(i64::MIN, |clock| i64::from(clock.0)), std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The kept clock's reading; None when none is kept or its thread is gone.
+    pub(super) fn now(&self) -> Option<(i64, i64)> {
+        ThreadCpuClock(libc::clockid_t::try_from(self.0.load(std::sync::atomic::Ordering::Acquire)).ok()?).now()
+    }
+}
+
+/// sysinfo(2)'s RAM and swap totals and free amounts, in bytes: (total
+/// RAM, free RAM, total swap, free swap).
+#[cfg(target_os = "linux")]
+#[expect(clippy::unnecessary_wraps, reason = "macOS's twin reads sysctls, which can fail")]
+pub(super) fn memory_info() -> Option<[u64; 4]> {
+    let si = rustix::system::sysinfo();
+    let unit = u64::from(si.mem_unit);
+    Some([si.totalram as u64 * unit, si.freeram as u64 * unit, si.totalswap as u64 * unit, si.freeswap as u64 * unit])
+}
+
+/// The RAM and swap totals and free amounts, in bytes, from macOS's
+/// sysctls: `hw.memsize`, `vm.page_free_count` pages and `vm.swapusage`.
+#[cfg(target_os = "macos")]
+pub(super) fn memory_info() -> Option<[u64; 4]> {
+    let total = sysctl::<u64>(c"hw.memsize")?;
+    let free = u64::from(sysctl::<u32>(c"vm.page_free_count")?) * rustix::param::page_size() as u64;
+    let swap = sysctl::<libc::xsw_usage>(c"vm.swapusage")?;
+    Some([total, free, swap.xsu_total, swap.xsu_avail])
+}
+
+/// What a sysctl's bytes are read as: integers and plain C records, each
+/// bit pattern of whose size is a value. Sealed: these impls are all.
+#[cfg(target_os = "macos")]
+mod sysctl_value {
+    pub trait SysctlValue: Copy {}
+    impl SysctlValue for u32 {}
+    impl SysctlValue for u64 {}
+    impl SysctlValue for libc::xsw_usage {}
+}
+
+/// The sysctl NAME, a value of type T.
+#[cfg(target_os = "macos")]
+pub(super) fn sysctl<T: sysctl_value::SysctlValue>(name: &CStr) -> Option<T> {
+    let mut value = std::mem::MaybeUninit::<T>::zeroed();
+    let mut len = size_of::<T>();
+    // UNSAFE(rustix has no sysctl: sysctlbyname is the C library's)
+    // SAFETY: VALUE is LEN bytes, which sysctlbyname writes at most; a
+    // result of exactly LEN bytes is a whole T, which any bytes make
+    // (`SysctlValue`).
+    unsafe {
+        (libc::sysctlbyname(name.as_ptr(), value.as_mut_ptr().cast(), &raw mut len, std::ptr::null_mut(), 0) == 0 && len == size_of::<T>())
+            .then(|| value.assume_init())
+    }
+}
+
+/// The 1, 5 and 15 minute load averages, as glibc derives them from
+/// `sysinfo(2)`'s fixed-point loads (`SI_LOAD_SHIFT`, 16 bits).
+#[cfg(target_os = "linux")]
+#[expect(clippy::unnecessary_wraps, reason = "macOS's twin calls getloadavg, which can fail")]
+pub(super) fn load_average() -> Option<Vec<f64>> {
+    Some(rustix::system::sysinfo().loads.iter().map(|&load| load as f64 / 65536.0).collect())
+}
+
+/// getloadavg(3): the 1, 5 and 15 minute load averages.
+#[cfg(target_os = "macos")]
+pub(super) fn load_average() -> Option<Vec<f64>> {
+    let mut loads = [0f64; 3];
+    // UNSAFE(rustix has no load average off Linux: getloadavg is the C library's)
+    // SAFETY: LOADS holds the 3 doubles asked for.
+    (unsafe { libc::getloadavg(loads.as_mut_ptr(), 3) } == 3).then(|| loads.to_vec())
+}
+
+/// The uid of the peer of the unix socket STREAM.
+#[cfg(target_os = "linux")]
+pub(super) fn peer_uid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
+    rustix::net::sockopt::socket_peercred(stream).ok().map(|credentials| credentials.uid.as_raw())
+}
+
+/// The uid of the peer of the unix socket STREAM (`getpeereid`, which
+/// rustix lacks on macOS).
+#[cfg(target_os = "macos")]
+pub(super) fn peer_uid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
+    let (mut uid, mut gid) = (0, 0);
+    // UNSAFE(rustix reads peer credentials only on Linux: getpeereid is the C library's)
+    // SAFETY: UID and GID are live locals getpeereid writes.
+    (unsafe { libc::getpeereid(std::os::fd::AsRawFd::as_raw_fd(stream), &raw mut uid, &raw mut gid) } == 0).then_some(uid)
 }
 
 // Files.
@@ -228,10 +347,21 @@ pub(super) fn chmod(path: &CStr, mode: u32, nofollow: bool) -> io::Result<()> {
 pub(super) fn temp_file(template: &[u8]) -> io::Result<(Vec<u8>, File)> {
     temp_file_from(template, || {
         let mut bytes = [0u8; 6];
-        rustix::rand::getrandom(&mut bytes[..], rustix::rand::GetRandomFlags::empty())?;
+        random(&mut bytes)?;
         Ok(bytes)
     })
 }
+
+/// Fill BYTES with entropy.
+#[cfg(target_os = "linux")]
+fn random(bytes: &mut [u8]) -> io::Result<()> {
+    rustix::rand::getrandom(bytes, rustix::rand::GetRandomFlags::empty())?;
+    Ok(())
+}
+
+/// Fill BYTES with entropy (`getentropy`).
+#[cfg(target_os = "macos")]
+fn random(bytes: &mut [u8]) -> io::Result<()> { getrandom::fill(bytes).map_err(|e| io::Error::from_raw_os_error(e.raw_os_error().unwrap_or(libc::EIO))) }
 
 /// `temp_file` with its random bytes from RANDOM, one draw a name tried:
 /// a taken name draws again, as often as the C library tries (62³).
@@ -259,10 +389,28 @@ fn temp_file_from(template: &[u8], mut random: impl FnMut() -> io::Result<[u8; 6
 
 // Processes.
 
+/// `posix_spawn`'s flag that starts the child in a session of its own.
+#[cfg(target_os = "linux")]
+const SPAWN_SETSID: libc::c_int = libc::POSIX_SPAWN_SETSID as libc::c_int;
+
+/// `posix_spawn`'s flag that starts the child in a session of its own:
+/// macOS's `<spawn.h>` value, which the libc crate does not declare.
+#[cfg(target_os = "macos")]
+const SPAWN_SETSID: libc::c_int = 0x0400;
+
+/// macOS's flag that closes in the child every descriptor no file action
+/// names: one made before its close-on-exec flag was set (a pipe or a
+/// socketpair) does not leak into a child another thread spawns between.
+/// Linux makes its descriptors close-on-exec as it opens them.
+#[cfg(target_os = "linux")]
+const SPAWN_CLOEXEC_DEFAULT: libc::c_int = 0;
+#[cfg(target_os = "macos")]
+const SPAWN_CLOEXEC_DEFAULT: libc::c_int = libc::POSIX_SPAWN_CLOEXEC_DEFAULT;
+
 /// GNU's emacs_spawn by posix_spawn, as `host::spawn_child` describes:
 /// ARGV run with ENV in DIR, FDS as its standard streams, in a session of
 /// its own, with SIGINT, SIGQUIT, SIGPROF and SIGPIPE at their defaults and
-/// no signal blocked. Its pid.
+/// no signal blocked, and on macOS no other descriptor. Its pid.
 pub(super) fn spawn(argv: &[CString], env: &[CString], dir: &CStr, fds: [RawFd; 3]) -> io::Result<i32> {
     let invalid = || io::Error::from_raw_os_error(libc::EINVAL);
     let program = argv.first().ok_or_else(invalid)?;
@@ -283,7 +431,10 @@ pub(super) fn spawn(argv: &[CString], env: &[CString], dir: &CStr, fds: [RawFd; 
         let (actions, attr) = (actions.as_mut_ptr(), attr.as_mut_ptr());
         let prepared = (|| -> io::Result<()> {
             for (target, fd) in fds.into_iter().enumerate() {
+                #[cfg(target_os = "linux")]
                 ok(libc::posix_spawn_file_actions_adddup2(actions, fd, target as libc::c_int))?;
+                #[cfg(target_os = "macos")]
+                ok(spawn_keeps(actions, fd, target as libc::c_int))?;
             }
             ok(libc::posix_spawn_file_actions_addchdir_np(actions, dir.as_ptr()))?;
             let mut defaults: libc::sigset_t = std::mem::zeroed();
@@ -295,7 +446,7 @@ pub(super) fn spawn(argv: &[CString], env: &[CString], dir: &CStr, fds: [RawFd; 
             let mut mask: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&mut mask);
             ok(libc::posix_spawnattr_setsigmask(attr, &mask))?;
-            let flags = libc::POSIX_SPAWN_SETSID as libc::c_int | libc::POSIX_SPAWN_SETSIGDEF | libc::POSIX_SPAWN_SETSIGMASK;
+            let flags = SPAWN_SETSID | SPAWN_CLOEXEC_DEFAULT | libc::POSIX_SPAWN_SETSIGDEF | libc::POSIX_SPAWN_SETSIGMASK;
             ok(libc::posix_spawnattr_setflags(attr, flags as libc::c_short))
         })();
         let mut pid: libc::pid_t = 0;
@@ -315,11 +466,59 @@ pub(super) fn kill(pid: i32, signal: i32) -> io::Result<()> {
 }
 
 /// pidfd_send_signal(2) with FLAGS, which rustix's takes none of.
+#[cfg(target_os = "linux")]
 pub(super) fn pidfd_send_signal(pidfd: BorrowedFd<'_>, signal: i32, flags: libc::c_uint) -> io::Result<()> {
     // UNSAFE(rustix's pidfd_send_signal takes no flags and only named signals)
     // SAFETY: a null siginfo asks for the kernel's default; the rest are
     // integers.
-    status(unsafe { libc::syscall(libc::SYS_pidfd_send_signal, pidfd.as_raw_fd(), signal, std::ptr::null::<libc::siginfo_t>(), flags) } as libc::c_int)
+    status(unsafe { libc::syscall(libc::SYS_pidfd_send_signal, std::os::fd::AsRawFd::as_raw_fd(&pidfd), signal, std::ptr::null::<libc::siginfo_t>(), flags) } as libc::c_int)
+}
+
+/// Refused: macOS has no pidfd.
+#[cfg(target_os = "macos")]
+pub(super) fn pidfd_send_signal(_pidfd: BorrowedFd<'_>, _signal: i32, _flags: libc::c_uint) -> io::Result<()> {
+    Err(io::Error::from_raw_os_error(libc::ENOSYS))
+}
+
+/// Name the calling thread NAME (rustix's `set_name` is Linux's).
+#[cfg(target_os = "linux")]
+pub(super) fn set_thread_name(name: &CStr) -> io::Result<()> { Ok(rustix::thread::set_name(name)?) }
+
+/// Name the calling thread NAME: macOS's pthread_setname_np, which names
+/// only the caller.
+#[cfg(target_os = "macos")]
+pub(super) fn set_thread_name(name: &CStr) -> io::Result<()> {
+    // UNSAFE(rustix names a thread only on Linux; pthread_setname_np is the C library's)
+    // SAFETY: NAME is NUL-terminated and only read for the call.
+    match unsafe { libc::pthread_setname_np(name.as_ptr()) } {
+        0 => Ok(()),
+        error => Err(io::Error::from_raw_os_error(error)),
+    }
+}
+
+/// The calling thread's kernel id (gettid).
+#[cfg(target_os = "linux")]
+pub(super) fn thread_id() -> i32 { rustix::thread::gettid().as_raw_nonzero().get() }
+
+/// pathconf(PATH, _PC_CASE_SENSITIVE): whether the filesystem holding PATH
+/// tells names apart by case, which macOS's may not.
+#[cfg(target_os = "macos")]
+pub(super) fn case_sensitive(path: &CStr) -> io::Result<bool> {
+    // UNSAFE(rustix has no pathconf, and std none at all)
+    // SAFETY: PATH is NUL-terminated and only read.
+    match unsafe { libc::pathconf(path.as_ptr(), libc::_PC_CASE_SENSITIVE) } {
+        -1 => Err(io::Error::last_os_error()),
+        answer => Ok(answer != 0),
+    }
+}
+
+/// mkfifo(3): a FIFO at PATH with MODE. rustix makes one only where it
+/// has mknodat, which is not macOS, and std's is unstable.
+#[cfg(target_os = "macos")]
+pub(super) fn mkfifo(path: &CStr, mode: libc::mode_t) -> io::Result<()> {
+    // UNSAFE(rustix has no mkfifo on macOS and std's is unstable)
+    // SAFETY: PATH is NUL-terminated and only read.
+    status(unsafe { libc::mkfifo(path.as_ptr(), mode) })
 }
 
 /// fork(2): 0 in the child, else its pid. The caller states what the
@@ -492,7 +691,8 @@ pub(super) fn error_text(errno: i32) -> String {
     text.unwrap_or_else(|| format!("Unknown error {errno}"))
 }
 
-/// strsignal's text for SIGNAL: glibc's English table, None if it has none.
+/// strsignal's text for SIGNAL, as the C library words it (Darwin's
+/// ends in ": N", as GNU shows it there), None if it has none.
 pub(super) fn signal_text(signal: i32) -> Option<String> {
     // UNSAFE(no crate gives the C library's signal text: strsignal is a C call)
     // SAFETY: strsignal accepts any number; a non-null text is NUL-terminated
@@ -510,7 +710,11 @@ mod tests {
     #[test]
     fn passwd_keeps_absent_fields_absent() {
         let null = std::ptr::null_mut();
+        #[cfg(target_os = "linux")]
         let entry = libc::passwd { pw_name: null, pw_passwd: null, pw_uid: 0, pw_gid: 0, pw_gecos: c"Full Name".as_ptr().cast_mut(), pw_dir: null, pw_shell: null };
+        #[cfg(target_os = "macos")]
+        let entry = libc::passwd { pw_name: null, pw_passwd: null, pw_uid: 0, pw_gid: 0, pw_gecos: c"Full Name".as_ptr().cast_mut(), pw_dir: null, pw_shell: null,
+            pw_change: 0, pw_class: null, pw_expire: 0 };
         let entry = passwd_fields(&entry);
         assert_eq!((entry.name, entry.gecos, entry.dir), (None, b"Full Name".to_vec(), None));
     }
@@ -520,23 +724,29 @@ mod tests {
         let root = passwd(Ok(0), 16384).expect("uid 0 has an entry");
         assert_eq!((root.uid, root.name.as_deref()), (0, Some(&b"root"[..])));
         assert_eq!(passwd(Err(c"romacs-no-such-user"), 16384).err(), Some(0));
-        assert_eq!(group(Ok(0), 16384), Ok((Some(b"root".to_vec()), 0)));
+        // Group 0 is BSD's wheel on macOS.
+        let root_group: &[u8] = if cfg!(target_os = "macos") { b"wheel" } else { b"root" };
+        assert_eq!(group(Ok(0), 16384), Ok((Some(root_group.to_vec()), 0)));
     }
 
     #[test]
     fn texts_are_the_c_librarys() {
         assert_eq!(error_text(libc::ENOENT), "No such file or directory");
-        assert_eq!(error_text(9999), "Unknown error 9999");
-        assert_eq!(signal_text(libc::SIGINT).as_deref(), Some("Interrupt"));
+        // Each C library's own words.
+        assert_eq!(error_text(9999), if cfg!(target_os = "macos") { "Unknown error: 9999" } else { "Unknown error 9999" });
+        assert_eq!(signal_text(libc::SIGINT).as_deref(), Some(if cfg!(target_os = "macos") { "Interrupt: 2" } else { "Interrupt" }));
     }
 
     /// This thread's blocked set, as /proc reports it.
+    #[cfg(target_os = "linux")]
     fn blocked() -> u64 {
         let status = std::fs::read_to_string("/proc/thread-self/status").expect("proc status");
         let mask = status.lines().find_map(|line| line.strip_prefix("SigBlk:")).expect("SigBlk line");
         u64::from_str_radix(mask.trim(), 16).expect("hex mask")
     }
 
+    // Linux's: it reads the blocked set from /proc.
+    #[cfg(target_os = "linux")]
     #[test]
     fn signals_blocked_only_inside() {
         let before = blocked();

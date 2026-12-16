@@ -357,15 +357,6 @@ when SESSION has recorded segments but no readable transcript."
               ((romacs-agent-history-segment-plan session t)))
     (if (functionp note) (funcall note session) note)))
 
-(defun romacs-agent-history-segment-logs (session)
-  "Resolved harness log paths for SESSION's segments, oldest first:
-\(HARNESS . PATHS) when every segment belongs to one paged harness, every
-file is readable on disk, and at least one file holds bytes; nil otherwise."
-  (when-let* ((plan (romacs-agent-history-segment-plan session))
-              ((= (length plan) 1))
-              ((eq (plist-get (car plan) :kind) 'paged)))
-    (cons (plist-get (car plan) :harness) (plist-get (car plan) :paths))))
-
 (defun romacs-agent-history-conversation-log-p (session)
   "Whether SESSION's active harness segment has a non-empty log file on disk."
   (let* ((harness (romacs-agent-harness session))

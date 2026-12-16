@@ -32,25 +32,32 @@ fn sleep_for(cx, seconds: Value; optional milliseconds: Value) -> Step {
     if milliseconds != Value::NIL {
         duration += milliseconds.integer_value().ok_or_else(|| Fault::Wrong("fixnump", milliseconds))? as f64 / 1000.0;
     }
+    Ok(sleep_seconds(cx, duration))
+}}
+
+/// A timed read without keyboard ownership pumps output just as sleep-for does.
+pub(crate) fn sleep_seconds(cx: &mut Leaf<'_>, duration: f64) -> Step {
     if duration > 0.0 {
         let wait = cx.intern("romacs--wait-reading-process-output");
-        let end = cx.float(now() + duration.min(1e9));
-        return slept(cx, Value::NIL, &[wait, end]);
+        let duration = duration.min(1e9);
+        let end = cx.float(now() + duration);
+        return sleep_slice(cx, duration, &[wait, end]);
     }
-    Ok(Step::Done(Value::NIL))
-}}
+    Step::Done(Value::NIL)
+}
 
 /// The wait returns as soon as it reads output, so wait again until the
 /// end time saved after the wait function, as Fsleep_for loops.
 fn slept(cx: &mut Leaf<'_>, _: Value, saved: &[Value]) -> Next {
-    let (wait, end) = (saved[0], saved[1]);
-    let remaining = cx.float_value(end)? - now();
-    if remaining <= 0.0 {
-        return Ok(Step::Done(Value::NIL));
-    }
+    let remaining = cx.float_value(saved[1])? - now();
+    if remaining <= 0.0 { return Ok(Step::Done(Value::NIL)); }
+    Ok(sleep_slice(cx, remaining, saved))
+}
+
+fn sleep_slice(cx: &mut Leaf<'_>, remaining: f64, saved: &[Value]) -> Step {
     let limit = cx.float(remaining);
     let zero = Value::integer(0).expect("fixnum");
-    Ok(Step::Call { f: wait, args: vec![limit, Value::NIL, zero], then: slept, saved: saved.to_vec() })
+    Step::Call { f: saved[0], args: vec![limit, Value::NIL, zero], then: slept, saved: saved.to_vec() }
 }
 
 /// current_timespec, as `float-time' reads it.

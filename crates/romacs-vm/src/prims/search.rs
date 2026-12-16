@@ -1,5 +1,6 @@
 //! GNU search.c match-register translation, in character coordinates.
 use super::*;
+use super::insdel::fixnum;
 
 defsubr! { name = "match-data--translate", gnu = "search.c:3062", effect = Global,
 fn match_data_translate(cx, n: Value) {
@@ -7,8 +8,6 @@ fn match_data_translate(cx, n: Value) {
     cx.translate_match_data(delta);
     Ok(Value::NIL)
 }}
-
-fn fixnum(n: i64) -> Value { Value::integer(n).expect("buffer position") }
 
 // A buffer replacement is replace_range with its hooks, undo and match-data
 // adjustment (`romacs--replace-range'), the case conversion of the new text

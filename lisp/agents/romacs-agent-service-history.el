@@ -252,17 +252,10 @@ Returns `reset', `empty', or (FROM-SEQ START-BYTE REPORT-FROM)."
 
 ;;; Ring host and native harness transcript backend
 
-(defun romacs-agent-service-history--same-path-p (a b)
-  "Whether paths A and B refer to the same file."
-  (and (stringp a) (stringp b)
-       (or (equal (expand-file-name a) (expand-file-name b))
-           (and (file-exists-p a) (file-exists-p b)
-                (equal (file-truename a) (file-truename b))))))
-
 (defun romacs-agent-service-history--bound-paths (paths log-path log-end)
   "Bound only the entry matching LOG-PATH in PATHS to byte offset LOG-END."
   (cl-loop for p in paths
-           if (romacs-agent-service-history--same-path-p p log-path)
+           if (romacs-agent--same-path-p p log-path)
            when (> log-end 0) collect (cons p log-end)
            else collect p))
 

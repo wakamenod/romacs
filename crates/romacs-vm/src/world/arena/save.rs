@@ -156,17 +156,13 @@ fn hold_open(emptied: bool) -> Result<(), String> {
 /// address in BUILD, published with its header's range.
 fn map_save() -> Result<(), String> {
     let reserve = reserve().ok_or("no room under the address-space limit")?;
-    let flags = rustix::fs::MemfdFlags::CLOEXEC;
-    // HOST(rustix::file, pure): in-process memory: the save arena's memory file, which no other process
-    // sees; no Lisp value depends on it
-    let fd = rustix::fs::memfd_create(c"romacs-save-arena", flags).map_err(|e| format!("save arena: {e}"))?;
+    let fd = super::sys::memory_file(c"romacs-save-arena").map_err(|e| format!("save arena: {e}"))?;
     // HOST(rustix::file, pure): in-process memory: sizing the save arena's memory file
     rustix::fs::ftruncate(&fd, reserve as u64).map_err(|e| format!("save arena: {e}"))?;
     let mut locked = LockedOn::<Saving>::take();
     for _ in 0..8 {
         let mut random = [0u8; size_of::<usize>()];
-        // HOST(rustix::query, pure): a random address for the save arena; no Lisp value depends on it
-        if rustix::rand::getrandom(&mut random, rustix::rand::GetRandomFlags::empty()) != Ok(random.len()) {
+        if !super::sys::random(&mut random) {
             break;
         }
         let base = map::base_in(BUILD.0, BUILD.1, reserve, usize::from_ne_bytes(random));
@@ -223,11 +219,7 @@ const PIECE: usize = 32 << 20;
 fn drop_pages(from: usize, to: usize) -> bool {
     let backing = SAVE_BACKING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(fd) = backing.as_ref() else { return false };
-    let punch = rustix::fs::FallocateFlags::PUNCH_HOLE | rustix::fs::FallocateFlags::KEEP_SIZE;
-    (from..to).step_by(PIECE).all(|at| {
-        // HOST(pure): in-process memory: punches holes in the save arena's memory file, which no other process sees
-        rustix::fs::fallocate(fd, punch, at as u64, PIECE.min(to - at) as u64).is_ok()
-    })
+    (from..to).step_by(PIECE).all(|at| super::sys::punch(fd.as_fd(), at as u64, PIECE.min(to - at) as u64).is_ok())
 }
 
 /// Write the save arena to FILE as an image with FIELDS (its length is set

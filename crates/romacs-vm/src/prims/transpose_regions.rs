@@ -2,9 +2,7 @@
 //! from the first region's start to the second's end, the swap after its
 //! hooks, and one after-change over the span, whose length stays.
 use super::*;
-
-fn flag(b: bool) -> Value { if b { Value::TRUE } else { Value::NIL } }
-fn fixnum(n: i64) -> Value { Value::integer(n).expect("buffer position") }
+use super::insdel::fixnum;
 
 // Registers between the steps:
 //   [STARTR1, ENDR1, STARTR2, ENDR2, LEAVE-MARKERS, S1, E1, S2, E2, INHIBITED, A1, B1, A2, B2]
@@ -17,12 +15,12 @@ fn transpose_regions(cx, startr1: Value, endr1: Value, startr2: Value, endr2: Va
     if (prepared.before || cx.after_change_runs(false, false)?) && super::insdel::half_missing(cx)? {
         return super::insdel::install_half(cx, restart, vec![startr1, endr1, startr2, endr2, leave_markers]);
     }
-    let mut saved = vec![startr1, endr1, startr2, endr2, leave_markers, fixnum(s1), fixnum(e1), fixnum(s2), fixnum(e2), flag(prepared.inhibited)];
+    let mut saved = vec![startr1, endr1, startr2, endr2, leave_markers, fixnum(s1), fixnum(e1), fixnum(s2), fixnum(e2), Value::from_bool(prepared.inhibited)];
     saved.extend(args.map(fixnum));
     if !prepared.before { return swap(cx, Value::NIL, &saved); }
     let buffer = cx.current_buffer()?;
     let hooks = prepared.modification_hooks.iter().rev().fold(Value::NIL, |tail, &h| cx.cons(h, tail));
-    let args = vec![buffer, fixnum(s1), fixnum(e2), hooks, flag(prepared.undoable)];
+    let args = vec![buffer, fixnum(s1), fixnum(e2), hooks, Value::from_bool(prepared.undoable)];
     Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: swap, saved })
 }}
 

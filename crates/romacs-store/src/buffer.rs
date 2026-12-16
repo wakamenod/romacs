@@ -104,9 +104,6 @@ pub struct Buffer<V> {
     /// The newest version trimmed from the log.
     pub(crate) dropped_upto: u64,
     pub(crate) version: u64,
-    pub(crate) modiff: u64,
-    pub(crate) chars_modiff: u64,
-    pub(crate) save_modiff: u64,
 }
 
 impl<V: Value> Buffer<V> {
@@ -125,9 +122,6 @@ impl<V: Value> Buffer<V> {
             dropped: Arc::new(Vec::new()),
             dropped_upto: 0,
             version: 0,
-            modiff: 0,
-            chars_modiff: 0,
-            save_modiff: 0,
         }
     }
 
@@ -167,23 +161,17 @@ impl<V: Value> Buffer<V> {
 
     /// Put all PAIRS over RANGE in one pass without op-log retention; returns whether anything changed.
     pub fn put_props(&mut self, range: Range<usize>, pairs: &[(Key, V, props::Typed)]) -> bool {
-        let changed = self.props.put_props(range, pairs);
-        if changed { self.modiff += 1; }
-        changed
+        self.props.put_props(range, pairs)
     }
 
     /// Remove KEYS over RANGE without op-log retention; returns whether anything changed.
     pub fn remove_props(&mut self, range: Range<usize>, keys: &[Key]) -> bool {
-        let changed = self.props.remove_props(range, keys);
-        if changed { self.modiff += 1; }
-        changed
+        self.props.remove_props(range, keys)
     }
 
     /// Replace RANGE with a uniform property SET without op-log retention.
     pub fn set_prop_set(&mut self, range: Range<usize>, set: PropSet<V>) -> bool {
-        let changed = self.props.set_prop_set(range, set);
-        if changed { self.modiff += 1; }
-        changed
+        self.props.set_prop_set(range, set)
     }
 
     /// Splice pre-built RUNS (whose length must equal `range.len()`) over RANGE without op-log retention.
@@ -191,21 +179,17 @@ impl<V: Value> Buffer<V> {
         debug_assert_eq!(runs.len(), range.len());
         if range.is_empty() { return; }
         self.props.splice(range, runs);
-        self.modiff += 1;
     }
 
     /// Clear every property in the buffer in O(1) without op-log retention.
     pub fn reset_props(&mut self) {
         if self.props_is_empty() { return; }
         self.props = Runs::new(self.text.len_bytes(), PropSet::default());
-        self.modiff += 1;
     }
 
     /// Map each property run over RANGE without op-log retention; returns whether anything changed.
     pub fn map_props_direct(&mut self, range: Range<usize>, f: impl FnMut(Range<usize>, &PropSet<V>) -> PropSet<V>) -> bool {
-        let changed = self.props.map_changed(range, f);
-        if changed { self.modiff += 1; }
-        changed
+        self.props.map_changed(range, f)
     }
 
     /// The properties of the character at byte AT (empty past the end).
@@ -323,25 +307,6 @@ impl<V: Value> Buffer<V> {
         self.version
     }
 
-    /// Whether the buffer changed since it was last marked saved.
-    #[must_use]
-    pub fn modified(&self) -> bool {
-        self.modiff > self.save_modiff
-    }
-
-    /// Text and property changes so far (GNU's `buffer-modified-tick`).
-    /// A tick, not a version: the VM may set it (`restore-buffer-modified-p`).
-    #[must_use]
-    pub fn modiff(&self) -> u64 {
-        self.modiff
-    }
-
-    /// The tick of the last text change (`buffer-chars-modified-tick`).
-    #[must_use]
-    pub fn chars_modiff(&self) -> u64 {
-        self.chars_modiff
-    }
-
     /// The ops applied after version V, oldest first; None when the log no
     /// longer reaches back to V.
     #[must_use]
@@ -395,11 +360,6 @@ impl<V: Value> Buffer<V> {
             self.dropped_upto = v;
         }
         fold_steps_into(Arc::make_mut(&mut self.dropped), &touched[..len]);
-    }
-
-    /// Mark the buffer saved (`set-buffer-modified-p` nil).
-    pub fn mark_saved(&mut self) {
-        self.save_modiff = self.modiff;
     }
 
     /// An insertion of PIECE at PLACE's point, as GNU's `insert` makes it: the

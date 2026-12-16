@@ -72,7 +72,7 @@ fn kill_buffer(cx; optional arg: Value) -> Step {
     let mut saved = vec![Value::NIL; K_WIDTH];
     saved[K_PHASE] = fixnum(QUERY);
     saved[K_BUFFER] = buffer;
-    saved[K_INHIBIT] = flag(inhibit);
+    saved[K_INHIBIT] = Value::from_bool(inhibit);
     saved[K_PREVIOUS] = cx.current_buffer()?;
     saved[K_ALLOW] = Value::TRUE;
     kill_run(cx, saved)
@@ -113,7 +113,6 @@ const PROCESSES: i64 = 12;
 const FINISH: i64 = 13;
 
 fn fixnum(n: i64) -> Value { Value::integer(n).expect("a phase") }
-fn flag(b: bool) -> Value { if b { Value::TRUE } else { Value::NIL } }
 
 /// A Lisp call of the hooks' part, PREVIOUS held across it first.
 fn hooks_call(cx: &mut Leaf<'_>, mut saved: Vec<Value>, phase: i64, f: Value, args: Vec<Value>) -> Next {
@@ -313,7 +312,7 @@ fn kill_called(cx: &mut Leaf<'_>, value: Value, saved: &[Value]) -> Next {
             }
         }
         SAVE => {
-            saved[K_ALLOW] = flag(value != Value::NIL);
+            saved[K_ALLOW] = Value::from_bool(value != Value::NIL);
             if cx.lifecycle_live_p(buffer) { cx.make_current(buffer); }
             saved[K_PHASE] = fixnum(HOOK);
         }
@@ -433,7 +432,7 @@ fn make_indirect_buffer(cx, base_buffer: Value, name: Value; optional clone: Val
         (cx.intern("set"), vec![cx.intern("buffer-file-number"), Value::NIL]),
     ];
     if cx.has_buffer_local(stale, base)? { calls.push((cx.intern("kill-local-variable"), vec![stale])); }
-    let mut saved = vec![buffer, flag(inhibit), Value::NIL];
+    let mut saved = vec![buffer, Value::from_bool(inhibit), Value::NIL];
     for (f, args) in calls.into_iter().rev() {
         saved[C_CALLS] = cx.cons(f, saved[C_CALLS]);
         let args = args.into_iter().rev().fold(Value::NIL, |tail, arg| cx.cons(arg, tail));

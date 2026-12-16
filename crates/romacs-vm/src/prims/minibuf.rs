@@ -50,6 +50,7 @@ fn read_string(cx, prompt: Value; optional initial_input: Value, history: Value,
 /// `read-from-minibuffer' (READ) or `read-string' (DEFAULT-VALUE).
 fn prepare(cx: &mut Leaf<'_>, args: [Value; 7], minibuffer: bool) -> Next {
     let [prompt, initial, keymap, read, hist, default, inherit] = args;
+    cx.vm_mut().check_input_owner().map_err(Fault::Error)?;
     // barf_if_interaction_inhibited (minibuf.c:1303).
     let inhibit = cx.intern("inhibit-interaction");
     if cx.variable_value(inhibit)?.is_some_and(|v| v != Value::NIL) {

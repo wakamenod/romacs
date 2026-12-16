@@ -87,17 +87,6 @@ fn view_direction(view: [f64; 3]) -> [f64; 3] {
     view_rotation(view)[2]
 }
 
-/// Clip `[x, y, depth]` of normalized `point` seen from `view`.
-#[must_use]
-pub fn camera_project(view: [f64; 3], point: [f64; 3]) -> [f64; 3] {
-    let r = view_rotation(view);
-    let scale = 0.8 * view[2];
-    let x = scale * (r[0][0] * point[0] + r[0][1] * point[1] + r[0][2] * point[2]);
-    let y = scale * (r[1][0] * point[0] + r[1][1] * point[1] + r[1][2] * point[2]);
-    let z = r[2][0] * point[0] + r[2][1] * point[1] + r[2][2] * point[2];
-    [x, y, z]
-}
-
 /// Varied cameras around `view` within `bounds` (`[dyaw, dpitch, dzoom]`).
 #[must_use]
 pub fn camera_candidates(view: [f64; 3], bounds: [f64; 3]) -> Vec<[f64; 3]> {
@@ -288,31 +277,6 @@ pub fn camera_occluders_cancellable(
     Ok(kept)
 }
 
-/// Normalized triangles from `meshes` that may hide `points` from any of `views`.
-/// Unlike the legacy Elisp implementation, there is no 20k occluder bailout.
-#[must_use]
-pub fn camera_occluders(
-    meshes: &[&ObjMesh],
-    target_mesh: usize,
-    target_faces: Option<&[u32]>,
-    centre: [f64; 3],
-    radius: f64,
-    points: &[[f64; 3]],
-    views: &[[f64; 3]],
-) -> Vec<[[f64; 3]; 3]> {
-    camera_occluders_cancellable(
-        meshes,
-        target_mesh,
-        target_faces,
-        centre,
-        radius,
-        points,
-        views,
-        &mut || false,
-    )
-    .unwrap_or_default()
-}
-
 struct ProjectedGrid {
     xs: Vec<f64>,
     ys: Vec<f64>,
@@ -486,22 +450,12 @@ pub fn camera_visibility_cancellable(
     Ok((count - hidden, count))
 }
 
-/// Return `(visible, framed)` counts of normalized `points` seen from `view`.
-#[must_use]
-pub fn camera_visibility(
-    occluders: &[[[f64; 3]; 3]],
-    view: [f64; 3],
-    points: &[[f64; 3]],
-) -> (usize, usize) {
-    camera_visibility_cancellable(occluders, view, points, &mut || false).unwrap_or((0, 0))
-}
-
 /// Return varied cameras within `bounds` of `view` keeping the target visible,
 /// polling `cancelled` across occluder and candidate visibility scans.
 ///
 /// # Errors
 /// Returns [`CameraCancelled`] if `cancelled` returns `true`.
-#[expect(clippy::too_many_arguments, reason = "matches camera_views geometry parameters")]
+#[expect(clippy::too_many_arguments, reason = "the camera geometry parameters plus the cancel poll")]
 pub fn camera_views_cancellable(
     meshes: &[&ObjMesh],
     target_mesh: usize,
@@ -550,31 +504,4 @@ pub fn camera_views_cancellable(
         }
     }
     Ok(kept)
-}
-
-/// Return varied cameras within `bounds` of `view` keeping the target visible.
-#[must_use]
-#[expect(clippy::too_many_arguments, reason = "matches camera_views_cancellable geometry parameters")]
-pub fn camera_views(
-    meshes: &[&ObjMesh],
-    target_mesh: usize,
-    target_faces: Option<&[u32]>,
-    centre: [f64; 3],
-    radius: f64,
-    view: [f64; 3],
-    bounds: [f64; 3],
-    points: &[[f64; 3]],
-) -> Vec<[f64; 3]> {
-    camera_views_cancellable(
-        meshes,
-        target_mesh,
-        target_faces,
-        centre,
-        radius,
-        view,
-        bounds,
-        points,
-        &mut || false,
-    )
-    .unwrap_or_default()
 }

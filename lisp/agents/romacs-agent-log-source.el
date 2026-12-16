@@ -26,6 +26,7 @@
 (declare-function romacs-agent-id "romacs-agent-core" (session))
 (declare-function romacs-agent-cwd "romacs-agent-core" (session))
 (declare-function romacs-agent-title "romacs-agent-core" (session))
+(declare-function romacs-agent--same-path-p "romacs-agent-core" (a b))
 (declare-function romacs-agent-state "romacs-agent-core" (session))
 (declare-function romacs-agent-harness "romacs-agent-core" (session))
 (declare-function romacs-agent-harness-session "romacs-agent-core" (session))
@@ -456,13 +457,6 @@ above even when HANDLE is nil.  Releases HANDLE on non-local exit."
               (dolist (seg after) (romacs-agent-log--draw-missing-segment seg))
               (or events t))))))))
 
-(defun romacs-agent-log--same-path-p (a b)
-  "Whether paths A and B refer to the same file."
-  (and (stringp a) (stringp b)
-       (or (equal (expand-file-name a) (expand-file-name b))
-           (and (file-exists-p a) (file-exists-p b)
-                (equal (file-truename a) (file-truename b))))))
-
 (defun romacs-agent-log--active-missing-p (entry log-path active-id)
   "Whether missing segment ENTRY names the live ring's active segment."
   (and (eq (plist-get entry :kind) 'missing)
@@ -474,7 +468,7 @@ above even when HANDLE is nil.  Releases HANDLE on non-local exit."
   "Bound only the entry matching LOG-PATH in PATHS to byte offset LOG-END."
   (let ((out nil))
     (dolist (p paths)
-      (if (romacs-agent-log--same-path-p p log-path)
+      (if (romacs-agent--same-path-p p log-path)
           (when (> log-end 0) (push (cons p log-end) out))
         (push p out)))
     (nreverse out)))

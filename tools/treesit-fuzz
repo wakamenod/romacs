@@ -76,7 +76,7 @@ CORPUS = ['crates/vendor/tree-sitter/src/subtree.c', 'crates/romacs-vm/src/threa
           'crates/romacs-vm-gui/harness/agent_live.py', 'test/gnu/test/manual/etags/cp-src/functions.cpp',
           'test/gnu/test/lisp/progmodes/go-ts-mode-resources/font-lock.go', 'tools/lib/treesit-fuzz/corpus/list.js',
           'Cargo.toml', 'crates/romacs-grammars/sources.json', '.github/workflows/release.yml',
-          'tools/journey-check.sh', 'test/gnu/test/manual/etags/html-src/software.html',
+          'tools/build-gnu-oracle.sh', 'test/gnu/test/manual/etags/html-src/software.html',
           'tools/lib/treesit-fuzz/corpus/Ledger.java', 'test/gnu/test/lisp/textmodes/css-mode-resources/test-indent.css',
           'tools/lib/treesit-fuzz/corpus/store.ts', 'tools/lib/treesit-fuzz/corpus/panel.tsx',
           'tools/lib/treesit-fuzz/corpus/doc.jsdoc', 'test/romacs/lisp/kotlin-ts-mode-resources/Greeter.kt']

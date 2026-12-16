@@ -90,10 +90,8 @@ fn suspend_emacs_stops_between_its_hooks() {
     let run = |binary: &str| {
         let child = Command::new(binary).args(["-Q", "--batch", "--eval", form]).current_dir(&dir).env("HOME", &dir)
             .stdout(std::process::Stdio::piped()).process_group(0).spawn().unwrap();
-        let stat = format!("/proc/{}/stat", child.id());
-        let stopped = || std::fs::read_to_string(&stat).is_ok_and(|text| text.rsplit(") ").next().unwrap_or("").starts_with('T'));
         let started = std::time::Instant::now();
-        while !stopped() {
+        while !stopped(child.id()) {
             assert!(started.elapsed().as_secs() < 30, "{binary} did not stop");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -103,4 +101,17 @@ fn suspend_emacs_stops_between_its_hooks() {
         String::from_utf8(output.stdout).unwrap()
     };
     assert_eq!(run(installed::romacs()), "before\nafter\nnil");
+}
+
+/// Whether process PID is stopped, by its /proc state.
+#[cfg(target_os = "linux")]
+fn stopped(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|text| text.rsplit(") ").next().unwrap_or("").starts_with('T'))
+}
+
+/// Whether process PID is stopped, by ps(1)'s state: macOS has no /proc.
+#[cfg(target_os = "macos")]
+fn stopped(pid: u32) -> bool {
+    Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim_start().starts_with('T'))
 }

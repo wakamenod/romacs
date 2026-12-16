@@ -39,7 +39,6 @@ check-list:
 
 check-runner:
 	$(PYTHON) -m unittest discover -s tools/tests -p test_module_ert.py
-	$(PYTHON) -m unittest discover -s tools/tests -p test_gate_changed.py
 
 check-%:
 	$(PYTHON) tools/test-ert --module $*

@@ -105,7 +105,6 @@ struct Seen {
     props: Vec<(usize, String)>,
     anchors: Vec<Option<(usize, Option<Range<usize>>)>>,
     version: u64,
-    modiff: u64,
 }
 
 fn seen(b: &Buffer<V>, serials: usize) -> Seen {
@@ -119,7 +118,6 @@ fn seen(b: &Buffer<V>, serials: usize) -> Seen {
             .map(|k| b.markers().resolve(id(k)).map(|at| (at, None)).or_else(|| b.overlays().range(id(k)).map(|r| (0, Some(r)))))
             .collect(),
         version: b.version(),
-        modiff: b.modiff(),
     }
 }
 
@@ -179,8 +177,7 @@ fn no_spans_change_nothing() {
     assert!(b.apply(Op::Delete { range: 0..1, keep: false }, &mut place).is_ok());
     let edit = PropEdit::Put { key: FACE, value: V::N(1), typed: Typed::None };
     assert!(b.apply(Op::Props { range: 0..2, edit }, &mut place).is_ok());
-    assert!(b.modiff() > b.chars_modiff(), "a property change leaves the characters' tick behind");
-    let (before, ticks) = (seen(&b, 0), (b.modiff(), b.chars_modiff()));
+    let before = seen(&b, 0);
     assert!(b.delete_spans(&[], &mut place).is_ok());
-    assert_eq!((seen(&b, 0), (b.modiff(), b.chars_modiff())), (before, ticks));
+    assert_eq!(seen(&b, 0), before);
 }

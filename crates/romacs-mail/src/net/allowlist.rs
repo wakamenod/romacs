@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::env;
 use std::fmt;
 
 use super::message::extract_addresses;
@@ -64,16 +63,6 @@ pub fn allow_recipients(env_value: Option<&str>, recipients: &[String]) -> Resul
     } else {
         Err(Refused { disallowed })
     }
-}
-
-/// Check recipients against the process's `ROMACS_MAIL_ALLOW_RCPT` env var.
-///
-/// # Errors
-///
-/// Returns `Err(Refused)` when `ROMACS_MAIL_ALLOW_RCPT` is set and any recipient is outside it.
-pub fn check_env_allowlist(recipients: &[String]) -> Result<(), Refused> {
-    let env_val = env::var(ALLOW_RCPT_ENV).ok();
-    allow_recipients(env_val.as_deref(), recipients)
 }
 
 fn normalize_address(raw: &str) -> String {

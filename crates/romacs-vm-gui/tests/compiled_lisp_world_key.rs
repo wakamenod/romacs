@@ -5,6 +5,8 @@
 //! session that boots from source as in a tree's compile, though nothing
 //! the library's own compile read has changed. A user's session (LOGNAME
 //! set, as no compile process has it) takes what an earlier one compiled.
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#![cfg(target_os = "linux")]
 use std::path::Path;
 use std::process::Command;
 

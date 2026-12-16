@@ -463,19 +463,6 @@ impl Leaf<'_> {
         Ok(self.list(&vals))
     }
 
-    pub(crate) fn remote_project_files(&mut self, dir: Value, ignores: Value, max_entries: Value) -> Out {
-        let rp = self.parse_remote_arg(dir)?;
-        let ig = self.string_list_arg(ignores)?;
-        let lim = max_entries.integer_value().and_then(|n| u32::try_from(n).ok()).unwrap_or(100_000);
-        let files = self
-            .vm
-            .remote
-            .project_files(&rp, ig, lim)
-            .map_err(|e| self.rpc_fault("Listing remote project files", &rp.format(), e))?;
-        let vals: Vec<_> = files.iter().map(|f| self.string(f)).collect();
-        Ok(self.list(&vals))
-    }
-
     pub(crate) fn remote_grep(&mut self, dir: Value, pattern: Value, case_insensitive: bool, max_matches: Value) -> Out {
         let rp = self.parse_remote_arg(dir)?;
         let pat = self.string_text(pattern)?;

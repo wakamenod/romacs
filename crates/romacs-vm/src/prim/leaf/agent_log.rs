@@ -139,8 +139,8 @@ impl Leaf<'_> {
         let items = self.vm.list_value(&items);
         let fields = [
             (":items", items),
-            (":hole", flag(more)),
-            (":writing", flag(page.writing)),
+            (":hole", Value::from_bool(more)),
+            (":writing", Value::from_bool(page.writing)),
             (":scanned", number(page.scanned)?),
             (":unpaired", number(page.unpaired as u64)?),
             (":torn", number(page.torn as u64)?),
@@ -366,7 +366,7 @@ impl Leaf<'_> {
         // HOST(std::fs, pure): normalize agents state root path for owner-lock key
         let key = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
         match self.symbol_name_ref(action)? {
-            "held" => Ok(flag(self.vm.agent_logs.owner_locks.contains_key(&key))),
+            "held" => Ok(Value::from_bool(self.vm.agent_logs.owner_locks.contains_key(&key))),
             "release" => {
                 self.vm.agent_logs.owner_locks.remove(&key);
                 Ok(Value::TRUE)
@@ -408,7 +408,7 @@ impl Leaf<'_> {
         let size = u64::try_from(size.max(0)).unwrap_or(0);
         let head = transcripts::describe_file(&path, size, self.parse_transcript_harness(harness)?);
         let (id, cwd, prompt) = (self.opt_str(&head.id), self.opt_str(&head.cwd), self.opt_str(&head.prompt));
-        Ok(self.plist(&[(":unreadable", flag(head.unreadable)), (":id", id), (":cwd", cwd), (":prompt", prompt)]))
+        Ok(self.plist(&[(":unreadable", Value::from_bool(head.unreadable)), (":id", id), (":cwd", cwd), (":prompt", prompt)]))
     }
 
     fn decode_transcript_places(&self, places: Value) -> Result<Vec<TranscriptPlace>> {
@@ -447,7 +447,7 @@ impl Leaf<'_> {
 
     fn encode_scanned_transcript(&mut self, item: &ScannedTranscript) -> Out {
         let fields = [
-            (":cached", flag(item.cached)), (":unreadable", flag(item.unreadable)),
+            (":cached", Value::from_bool(item.cached)), (":unreadable", Value::from_bool(item.unreadable)),
             (":path", self.string(&item.path)), (":size", number(item.size)?),
             (":mtime", self.float(item.mtime)), (":harness", self.intern(item.harness.as_str())),
             (":provider", self.string(&item.provider)), (":config-dir", self.opt_str(&item.config_dir)),
@@ -470,11 +470,6 @@ impl Leaf<'_> {
         }
         Ok(self.vm.list_value(&out))
     }
-}
-
-/// B as Lisp's boolean.
-fn flag(b: bool) -> Value {
-    if b { Value::TRUE } else { Value::NIL }
 }
 
 /// N as a fixnum.

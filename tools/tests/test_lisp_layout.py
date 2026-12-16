@@ -88,8 +88,8 @@ class LispLayoutTests(unittest.TestCase):
                 children[:] = [name for name in children if name not in ('target', '__pycache__')]
                 for name in files:
                     file = pathlib.Path(parent) / name
-                    # This test and the move's own test hold the retired trees as data.
-                    if file in (pathlib.Path(__file__), ROOT / 'tools/tests/test_lisp_tree.py') or file.suffix not in ('.py', '.sh', '.rs', '.nix'):
+                    # This test holds the retired trees as data.
+                    if file == pathlib.Path(__file__) or file.suffix not in ('.py', '.sh', '.rs', '.nix'):
                         continue
                     with self.subTest(file=file.relative_to(ROOT)):
                         self.assertNotRegex(file.read_text(), stale, 'STALE_LISP_ROOT')

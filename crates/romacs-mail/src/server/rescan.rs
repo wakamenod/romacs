@@ -5,7 +5,7 @@ use super::{SharedState, WriteCmd};
 use crate::db::fast_index::FastIndex;
 use crate::db::index::index_maildir;
 use crate::db::schema::open_reader;
-use crate::model::{IndexingProgress, MailConfig};
+use crate::model::{IndexingProgress, MailConfig, MailError};
 use crate::proto::format_event_line;
 use rusqlite::Connection;
 use serde_json::json;
@@ -99,12 +99,24 @@ fn spawn_background_train(shared: &SharedState) {
     let index_path = shared.paths.index_path.clone();
     let writer_tx = shared.writer_tx.clone();
     std::thread::spawn(move || {
-        if let Ok(reader) = open_reader(&index_path)
-            && let Ok(model) = crate::spam::build_training_model(&reader)
-        {
-            let _ = writer_tx.send(WriteCmd::ApplySpamModel(model));
-        }
+        let model = open_reader(&index_path).and_then(|r| crate::spam::build_training_model(&r));
+        let _ = writer_tx.send(WriteCmd::ApplySpamModel(model));
     });
+}
+
+/// On the writer: store a background training's MODEL and end the training,
+/// so a failed one is tried again on a later index pass; tell clients why
+/// it failed.
+pub(super) fn apply_spam_model(
+    conn: &mut Connection,
+    model: Result<crate::spam::TrainedModel, MailError>,
+    shared: &SharedState,
+) {
+    let applied = model.and_then(|m| crate::spam::apply_trained_model(conn, &m));
+    shared.spam_training.store(false, Ordering::SeqCst);
+    if let Err(e) = applied {
+        shared.broadcast(&format_event_line("error", &json!({ "op": "spam-train", "message": e.to_string() })));
+    }
 }
 
 #[cfg(test)]
@@ -202,5 +214,29 @@ mod tests {
         drop(reader);
         drop(client);
         handle.stop();
+    }
+
+    #[test]
+    fn a_failed_spam_training_ends_and_stays_due() {
+        use super::super::SharedState;
+        use crate::db::fast_index::FastIndex;
+        use crate::model::{MailConfig, MailError};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let paths = ServerPaths {
+            index_path: tmp.path().join("index.sqlite"),
+            socket_path: tmp.path().join("mail.sock"),
+            tmp_dir: tmp.path().join("tmp"),
+        };
+        let mut conn = crate::db::schema::open_writer(&paths.index_path).expect("writer");
+        let (writer_tx, _writer_rx) = crossbeam_channel::unbounded();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let shared =
+            SharedState::new(paths, writer_tx, MailConfig::default(), (0, 0), FastIndex::default(), shutdown);
+        shared.spam_training.store(true, Ordering::SeqCst);
+        super::apply_spam_model(&mut conn, Err(MailError::Internal("busy".into())), &shared);
+        assert!(!shared.spam_training.load(Ordering::SeqCst));
+        assert!(crate::spam::needs_auto_train(&conn).expect("query"));
     }
 }

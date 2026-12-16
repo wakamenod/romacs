@@ -8,16 +8,6 @@ use super::WgpuRenderer;
 use super::frame_pass::{ChromeLayerVertices, FrameParams, FramePassCtx};
 
 impl WgpuRenderer {
-    /// Collect cursor rects (inverse-video bg, front cursors) and window
-    /// borders.
-    pub(super) fn collect_chrome_layers(&mut self, params: &FrameParams<'_>) -> ChromeLayerVertices {
-        let mut borders = Vec::new();
-        for glyph in params.frame_glyphs.rows.loose_glyphs() {
-            self.push_border(&mut borders, glyph, params.offset);
-        }
-        self.chrome_layers(params, borders)
-    }
-
     /// The cursor layers of PARAMS' frame, over BORDERS, its window borders.
     /// A filled box cursor's body draws before the text, so the character
     /// under it draws over it inverse; bar, hbar and hollow cursors draw
@@ -75,10 +65,7 @@ impl WgpuRenderer {
         self.draw_quad_layer(&mut ctx.pass, ctx.pipes.quad(), cursor_bg_vertices);
     }
 
-    /// The light around lit cursors, drawn with the cursors, after text: the
-    /// cursor-only fast path draws over a retained cursorless scene, so light
-    /// drawn anywhere else would sit behind text in one frame and over it in
-    /// the next.
+    /// The light around lit cursors, drawn with the cursors, after text.
     pub(super) fn draw_cursor_glow(
         &mut self,
         render_pass: &mut wgpu::RenderPass<'_>,

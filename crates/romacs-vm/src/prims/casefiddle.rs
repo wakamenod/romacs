@@ -1,4 +1,5 @@
 use super::*;
+use super::insdel::fixnum;
 use crate::prim::leaf::RegionCase;
 
 defsubr! { name = "upcase", gnu = "casefiddle.c:368", effect = Reads,
@@ -6,9 +7,6 @@ fn upcase(cx, value: Value) { cx.quittable(|cx| cx.case_convert(value, false)) }
 
 defsubr! { name = "downcase", gnu = "casefiddle.c:383", effect = Reads,
 fn downcase(cx, value: Value) { cx.quittable(|cx| cx.case_convert(value, true)) }}
-
-fn flag(b: bool) -> Value { if b { Value::TRUE } else { Value::NIL } }
-fn fixnum(n: i64) -> Value { Value::integer(n).expect("buffer position") }
 
 /// The region commands and the case each applies, by register code.
 const REGION_CASES: [(&str, RegionCase); 4] = [("upcase-region", RegionCase::Up), ("downcase-region", RegionCase::Down),
@@ -39,11 +37,11 @@ fn casify_region(cx: &mut Leaf<'_>, case: Value, beg: Value, end: Value, noncont
     if (prepared.before || cx.after_change_runs(false, false)?) && super::insdel::half_missing(cx)? {
         return super::insdel::install_half(cx, casify_restart, vec![case, fixnum(start), fixnum(end), Value::NIL, word]);
     }
-    let saved = vec![fixnum(start), fixnum(end), case, flag(prepared.inhibited), word];
+    let saved = vec![fixnum(start), fixnum(end), case, Value::from_bool(prepared.inhibited), word];
     if !prepared.before { return casify_edit(cx, Value::NIL, &saved); }
     let buffer = cx.current_buffer()?;
     let hooks = prepared.modification_hooks.iter().rev().fold(Value::NIL, |tail, &h| cx.cons(h, tail));
-    let args = vec![buffer, fixnum(start), fixnum(end), hooks, flag(prepared.undoable)];
+    let args = vec![buffer, fixnum(start), fixnum(end), hooks, Value::from_bool(prepared.undoable)];
     Ok(Step::Call { f: cx.intern("romacs--before-change"), args, then: casify_edit, saved })
 }
 

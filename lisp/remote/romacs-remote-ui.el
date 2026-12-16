@@ -46,7 +46,6 @@
     (define-key map (kbd "RET") #'romacs-remote-ui-open)
     (define-key map (kbd "d") #'romacs-remote-ui-open)
     (define-key map (kbd "t") #'romacs-remote-ui-term)
-    (define-key map (kbd "p") #'romacs-remote-ui-ping)
     (define-key map (kbd "D") #'romacs-remote-ui-deploy)
     (define-key map (kbd "x") #'romacs-remote-ui-disconnect)
     (define-key map (kbd "X") #'romacs-remote-disconnect-all)

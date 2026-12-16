@@ -176,8 +176,8 @@ impl Vm {
     }
     /// The selected top-level frame at the start of a host redisplay.
     pub(crate) fn freeze_host_frame(&mut self) -> (std::time::Instant, Result<romacs_layout_input::FrameSnapshot>) {
-        // REENTRY(show_new_peers, clean): no Lisp values are held across peer callbacks
-        let native = self.ensure_windows().and_then(|()| self.show_new_peers()).and_then(|()| self.top_geometry(self.selected_top_frame()));
+        // REENTRY(show_peers, clean): no Lisp values are held across peer callbacks
+        let native = self.ensure_windows().and_then(|()| self.show_peers()).and_then(|()| self.top_geometry(self.selected_top_frame()));
         let started = crate::host::monotonic();
         let (width, height) = match native {
             Ok(native) => (native.width, native.height),

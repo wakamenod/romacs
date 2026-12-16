@@ -1,0 +1,1 @@
+romacs--inotify-available-p: inotify.el provides inotify where the host has it, not by system-type

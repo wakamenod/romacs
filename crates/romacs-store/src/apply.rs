@@ -102,8 +102,7 @@ impl<V: Value> Buffer<V> {
 
     /// The text read again under HOW, every position moved with its
     /// character (`Buffer::apply` drops one that changes nothing, as GNU
-    /// returns at once). GNU keeps the modified flag as it was, and so does
-    /// this, and refuses a narrowed buffer.
+    /// returns at once). It refuses a narrowed buffer.
     fn set_multibyte(&mut self, how: Recode, place: &mut Place) -> Result<Delta<V>, Error> {
         let old_len = self.text.len_bytes();
         if place.accessible() != (0..old_len) {
@@ -113,12 +112,6 @@ impl<V: Value> Buffer<V> {
             self.text.set_multibyte(how.multibyte());
         } else {
             self.recode(how, place)?;
-        }
-        let unmodified = !self.modified();
-        self.modiff += 1;
-        self.chars_modiff = self.modiff;
-        if unmodified {
-            self.save_modiff = self.modiff;
         }
         Ok(Delta::text(0..old_len, self.text.len_bytes()))
     }
@@ -192,8 +185,6 @@ impl<V: Value> Buffer<V> {
         place.begv = shift_in(place.begv, at, len, false);
         place.zv = shift_in(place.zv, at, len, true);
         place.point = shift_in(place.point, at, len, ins.moves_point || ins.before_markers);
-        self.modiff += 1;
-        self.chars_modiff = self.modiff;
         Ok(Delta::text(at..at, len))
     }
 
@@ -221,8 +212,6 @@ impl<V: Value> Buffer<V> {
         place.begv = shift_out(place.begv, range);
         place.zv = shift_out(place.zv, range);
         place.point = shift_out(place.point, range);
-        self.modiff += 1;
-        self.chars_modiff = self.modiff;
         let mut delta = Delta::text(range.clone(), 0);
         delta.removed = removed;
         delta.evaporated = evaporated;
@@ -245,13 +234,10 @@ impl<V: Value> Buffer<V> {
         }
         self.text.remove(range.clone(), false);
         self.text.insert(range.start, piece);
-        self.modiff += 1;
-        self.chars_modiff = self.modiff;
         Ok(Delta::text(range.clone(), piece.len()))
     }
 
-    /// A property edit: `modiff` moves only when something changed, and
-    /// `chars_modiff` never (GNU's `buffer-chars-modified-tick`).
+    /// A property edit.
     fn edit_props(
         &mut self,
         range: &Range<usize>,
@@ -269,9 +255,6 @@ impl<V: Value> Buffer<V> {
             }
             PropEdit::Remove { keys } => self.map_props(range, |set| set.without(keys)),
         };
-        if !changes.is_empty() {
-            self.modiff += 1;
-        }
         let mut delta = Delta::none();
         delta.props = changes;
         Ok(delta)

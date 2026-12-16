@@ -34,7 +34,7 @@ fn isolate_wait(cx, timeout: Value; optional processes: Value, park: Value) -> S
     let timeout = if timeout == Value::NIL { None } else {
         Some(cx.float_value(timeout).or_else(|_| timeout.integer_value().map(|n| n as f64).ok_or_else(|| Fault::Wrong("numberp", timeout)))?)
     };
-    cx.isolate_wait(timeout.map(|s| std::time::Duration::from_secs_f64(s.max(0.0))), processes != Value::NIL, park != Value::NIL)
+    cx.isolate_wait(timeout.and_then(|s| std::time::Duration::try_from_secs_f64(s.max(0.0)).ok()), processes != Value::NIL, park != Value::NIL)
 }}
 
 // (romacs--isolate-wake): wake the turns parked on isolate waits, each to
@@ -98,12 +98,6 @@ fn isolate_pid(cx, isolate: Value) {
 defsubr! { name = "romacs--isolate-frames", gnu = "romacs:isolate", effect = Reads,
 fn isolate_frames(cx, isolate: Value) {
     Value::integer(cx.isolate_frames(id(cx, isolate)?) as i64).map_err(Fault::Error)
-}}
-
-// (romacs--isolate-ids): the ids of the workers this VM spawned.
-defsubr! { name = "romacs--isolate-ids", gnu = "romacs:isolate", effect = Reads,
-fn isolate_ids(cx) {
-    cx.isolate_ids()
 }}
 
 // (romacs--isolate-parent-p): t in a worker, which has a parent peer 0.

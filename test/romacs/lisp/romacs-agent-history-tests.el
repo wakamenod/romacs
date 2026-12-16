@@ -634,6 +634,14 @@ replacement prompt branching from the first."
           (kill-buffer b)))
       (delete-file file))))
 
+(defun romacs-agent-history-tests--paged-logs (session)
+  "SESSION's segment logs as (HARNESS . PATHS) when its plan is one paged
+harness, else nil."
+  (when-let* ((plan (romacs-agent-history-segment-plan session))
+              ((= (length plan) 1))
+              ((eq (plist-get (car plan) :kind) 'paged)))
+    (cons (plist-get (car plan) :harness) (plist-get (car plan) :paths))))
+
 (ert-deftest romacs-agent-history-segments-write-append-and-derive ()
   ;; Launches write `segments' oldest first into manifest.json, updates append
   ;; without duplicates, and existing manifests without `segments' derive one
@@ -668,7 +676,7 @@ replacement prompt branching from the first."
                 (should (equal (romacs-agent-segments reloaded)
                                (list (list :harness 'claude :config-dir claude-dir :id id1)
                                      (list :harness 'claude :config-dir claude-dir :id id2))))
-                (should (equal (romacs-agent-history-segment-logs reloaded)
+                (should (equal (romacs-agent-history-tests--paged-logs reloaded)
                                (cons 'claude (list log1 log2)))))))
           ;; Existing manifest without `segments' derives from `renew' notes
           ;; and persists `segments' on first open.
@@ -678,9 +686,9 @@ replacement prompt branching from the first."
                                              :dir leg-dir :harness-session id1)))
             (romacs-agent--write-json (expand-file-name "manifest.json" leg-dir)
                                       (romacs-mcp--object "id" "s2" "harness" "claude" "configDir" claude-dir "harnessSession" id1))
-            (should (equal (romacs-agent--session-segments legacy)
+            (should (equal (romacs-agent--derive-legacy-segments legacy)
                            (list (list :harness 'claude :config-dir claude-dir :id id1))))
-            (should (equal (romacs-agent-history-segment-logs legacy)
+            (should (equal (romacs-agent-history-tests--paged-logs legacy)
                            (cons 'claude (list log1))))
             (should (= (length (gethash "segments" (romacs-agent--read-json (expand-file-name "manifest.json" leg-dir)))) 1)))
           ;; Legacy manifest with `renew' notes derives full chain; null id falls back.
@@ -693,10 +701,10 @@ replacement prompt branching from the first."
                                       (romacs-mcp--object "id" "s2r" "harness" "claude" "configDir" claude-dir "harnessSession" id2))
             (romacs-agent-history-tests--append-journal
              ren-j 1 "note" (romacs-mcp--object "type" "renew" "from" id1 "to" id2))
-            (should (equal (romacs-agent--session-segments renewed)
+            (should (equal (romacs-agent--derive-legacy-segments renewed)
                            (list (list :harness 'claude :config-dir claude-dir :id id1)
                                  (list :harness 'claude :config-dir claude-dir :id id2))))
-            (should (equal (romacs-agent-history-segment-logs renewed)
+            (should (equal (romacs-agent-history-tests--paged-logs renewed)
                            (cons 'claude (list log1 log2))))
             ;; A null `to' in a renew note rejects derivation (journal fallback).
             (let* ((null-dir (expand-file-name "s2n" root))
@@ -708,7 +716,7 @@ replacement prompt branching from the first."
               (romacs-agent-history-tests--append-journal
                (expand-file-name "journal.jsonl" null-dir) 1 "note"
                (romacs-mcp--object "type" "renew" "from" id1 "to" :null))
-              (should-not (romacs-agent--session-segments null-s))))
+              (should-not (romacs-agent--derive-legacy-segments null-s))))
           ;; Switched harness without recorded segments cannot be derived.
           (let* ((sw-dir (expand-file-name "s3" root))
                  (_ (make-directory sw-dir t))
@@ -717,14 +725,14 @@ replacement prompt branching from the first."
             (romacs-agent--write-json (expand-file-name "manifest.json" sw-dir)
                                       (romacs-mcp--object "id" "s3" "harness" "claude"
                                                           "startHarness" "codex" "harnessSession" id1))
-            (should-not (romacs-agent--session-segments switched))
-            (should-not (romacs-agent-history-segment-logs switched)))
+            (should-not (romacs-agent--derive-legacy-segments switched))
+            (should-not (romacs-agent-history-tests--paged-logs switched)))
           ;; Missing log file falls back (nil).
           (let* ((miss-dir (expand-file-name "s4" root))
                  (_ (make-directory miss-dir t))
                  (missing (romacs-agent--make :id "s4" :harness 'claude :config-dir claude-dir
                                               :dir miss-dir :harness-session "33333333-3333-4333-8333-333333333333")))
-            (should-not (romacs-agent-history-segment-logs missing))))
+            (should-not (romacs-agent-history-tests--paged-logs missing))))
       (delete-directory root t))))
 
 (ert-deftest romacs-agent-history-stored-chat-opens-from-harness-log-pages ()

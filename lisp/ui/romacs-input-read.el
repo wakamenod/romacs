@@ -422,7 +422,7 @@ buffer's method.  DEFAULT follows GNU `read-string' (nil, string, or list)."
       (romacs-input--read-fallback prompt initial history default inherit-input-method input-method)
     (let* ((win (or window (romacs-input--default-anchor-window)))
            (owner (and (window-live-p win) (window-buffer win)))
-           (root (and (window-live-p win) (romacs-layer--root-of (window-frame win))))
+           (root (and (window-live-p win) (romacs-chrome-root-frame (window-frame win))))
            (too-small (or (not (window-live-p win)) (not (frame-live-p root))
                           (let ((edges (window-edges win t nil t)))
                             (plist-get

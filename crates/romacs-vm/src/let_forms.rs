@@ -7,17 +7,14 @@
 //! time, as GNU's xsignal does, so a handler that mutates it changes no
 //! later error.
 use crate::Form;
+use crate::repr::{is_nil, nil, progn, quote};
 
-fn nil() -> Form { Form::Sym("nil".into()) }
-fn is_nil(form: &Form) -> bool { matches!(form, Form::Sym(s) if s == "nil") || matches!(form, Form::List(v) if v.is_empty()) }
-fn quote(form: Form) -> Form { Form::List(vec![Form::Sym("quote".into()), form]) }
 /// `(signal 'CONDITION (list 'DATUM...))'.
 pub(crate) fn signal(condition: &str, data: Vec<Form>) -> Form {
     let data = [vec![Form::Sym("list".into())], data.into_iter().map(quote).collect()].concat();
     Form::List(vec![Form::Sym("signal".into()), quote(Form::Sym(condition.into())), Form::List(data)])
 }
 fn listp(object: &Form) -> Form { signal("wrong-type-argument", vec![Form::Sym("listp".into()), object.clone()]) }
-fn progn(forms: Vec<Form>) -> Form { Form::List([vec![Form::Sym("progn".into())], forms].concat()) }
 
 /// Fcar of a list form, else GNU's (wrong-type-argument listp OBJECT).
 fn car(form: &Form) -> Result<Form, Form> {

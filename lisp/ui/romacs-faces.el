@@ -11,6 +11,8 @@
 
 ;;; Code:
 
+(eval-when-compile (require 'cl-lib))
+
 (defgroup romacs-faces nil
   "The faces of Romacs's chrome."
   :group 'faces)
@@ -75,6 +77,16 @@ orderless's).")
 (defface romacs-complete-prompt '((t :inherit shadow))
   "Face of a completing prompt's label and count in the panel: the input
 is what the panel shows first.")
+
+(defun romacs-faces-derive (face attributes)
+  "Make ATTRIBUTES, those with a value, FACE's default spec when that changed.
+Without any, FACE keeps the spec it has.  A theme's spec for FACE still
+wins (faces.el `face-spec-recalc')."
+  (let* ((kept (cl-loop for (key value) on attributes by #'cddr
+                        when value append (list key value)))
+         (spec `((t ,@kept))))
+    (when (and kept (facep face) (not (equal spec (get face 'face-defface-spec))))
+      (face-spec-set face spec 'face-defface-spec))))
 
 (provide 'romacs-faces)
 ;;; romacs-faces.el ends here

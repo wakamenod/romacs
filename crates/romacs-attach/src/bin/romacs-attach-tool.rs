@@ -21,12 +21,8 @@ fn number<T: std::str::FromStr>(args: &[String], flag: &str) -> Result<Option<T>
 
 /// Limit this process's data segment to BYTES when `--memory-limit` is requested.
 fn limit_memory(bytes: u64) -> Result<(), String> {
-    let limit = libc::rlimit { rlim_cur: bytes, rlim_max: bytes };
-    // SAFETY: setrlimit reads the struct it is given.
-    if unsafe { libc::setrlimit(libc::RLIMIT_DATA, &limit) } != 0 {
-        return Err(format!("--memory-limit: {}", std::io::Error::last_os_error()));
-    }
-    Ok(())
+    let limit = rustix::process::Rlimit { current: Some(bytes), maximum: Some(bytes) };
+    rustix::process::setrlimit(rustix::process::Resource::Data, limit).map_err(|e| format!("--memory-limit: {e}"))
 }
 
 fn run(args: &[String]) -> Result<serde_json::Value, String> {

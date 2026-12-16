@@ -6,7 +6,7 @@
 use std::fmt;
 
 use crate::motion::Animate;
-use crate::node::{NodeId, NodeSpec, SceneId};
+use crate::node::{NodeId, NodeSpec};
 use crate::prop::{Prop, Value};
 
 /// A scene revision. A fresh scene is at 0; every applied diff bumps it.
@@ -52,10 +52,6 @@ pub enum Reason {
     Stale {
         current: Rev,
     },
-    UnknownScene(SceneId),
-    SceneExists(SceneId),
-    /// The scene was destroyed and survives only for its leases.
-    SceneNotLive(SceneId),
     UnknownNode,
     DuplicateId,
     NotAGroup,
@@ -76,8 +72,6 @@ pub enum Reason {
     /// A channel or scene image names something that is not a scene root or
     /// a target group (§2.4), or a stale generation.
     BadReference,
-    /// The dependency graph would have a cycle through these targets.
-    Cycle(Vec<(SceneId, NodeId)>),
     /// An anchored node sits inside a flex group; anchors place a node in
     /// scene coordinates, which flex layout would contradict.
     AnchorInFlex,
@@ -86,10 +80,6 @@ pub enum Reason {
     },
     TooDeep {
         limit: usize,
-    },
-    OverBudget {
-        needed: u64,
-        available: u64,
     },
 }
 

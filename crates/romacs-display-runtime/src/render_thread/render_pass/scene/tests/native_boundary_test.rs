@@ -73,7 +73,7 @@ fn obsolete_native_owner_retires_before_required_child_under_same_pressure() {
         &style,
     )
     .unwrap();
-    renderer.place_native_content_with_opacity(
+    renderer.place_native_content(
         NativeContentPlacement::new(RenderTarget::new(&view, surface), &retained).unwrap(),
         root.background,
         render.applied_frame_alpha,

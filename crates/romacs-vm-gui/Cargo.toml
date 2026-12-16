@@ -25,7 +25,7 @@ romacs-imaging.workspace = true
 romacs-renderer-wgpu.workspace = true
 romacs-display-runtime = { path = "../romacs-display-runtime" }
 serde_json.workspace = true
-rustix = { workspace = true, features = ["event", "net", "process", "termios", "time"] }
+rustix = { workspace = true, features = ["event", "net", "process", "system", "termios", "time"] }
 libc.workspace = true
 crossbeam-channel.workspace = true
 romacs-record = { path = "../romacs-record" }
@@ -38,7 +38,7 @@ alacritty_terminal = { path = "../vendor/alacritty-terminal", default-features =
 [dev-dependencies]
 romacs-display-runtime = { path = "../romacs-display-runtime", features = ["browser-testing"] }
 romacs-infra.workspace = true
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["process", "pty"] }
 romacs-renderer-wgpu = { workspace = true, features = ["test-gpu"] }
 romacs-test-fonts.workspace = true
 tempfile.workspace = true

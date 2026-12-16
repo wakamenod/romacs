@@ -1,9 +1,7 @@
 //! Compiler lowering for variable-defining macros. All Values use existing
 //! traced slots/plists; compiling these forms allocates nothing in Vm::new.
 use super::*;
-fn sym(s: &str) -> Form { Form::Sym(s.into()) }
-fn quote(f: Form) -> Form { Form::List(vec![sym("quote"), f]) }
-fn call(s: &str, args: Vec<Form>) -> Form { Form::List(std::iter::once(sym(s)).chain(args).collect()) }
+use crate::repr::{call, quote, sym};
 
 fn custom_locality(name: Form, expression: Form) -> Form {
     let value = Form::Generated(expand::generated_id());

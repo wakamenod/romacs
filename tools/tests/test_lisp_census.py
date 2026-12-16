@@ -20,6 +20,16 @@ class CensusTests(unittest.TestCase):
         self.assertFalse(census.loaded({'ok': False, 'steps': []}))
         self.assertTrue(census.loaded({'ok': True, 'steps': [{'status': 'ok'}]}))
 
+    def test_default_outputs_stay_out_of_the_tree(self):
+        self.assertIsNotNone(census, 'census implementation missing')
+        for output in [*census.ARTIFACTS.values(), census.EAGER_ARTIFACT]:
+            self.assertEqual(output.parent, census.CACHE)
+            self.assertFalse(output.is_relative_to(census.ROOT), output)
+
+    def test_default_outputs_are_per_worktree(self):
+        self.assertEqual(census.CACHE, census.cache_dir(census.ROOT))
+        self.assertNotEqual(census.CACHE, census.cache_dir(census.ROOT.parent / 'other-worktree'))
+
     def test_classification(self):
         self.assertIsNotNone(census, 'census implementation missing')
         for error, kind, symbol in [('void function: defgroup', 'missing_function', 'defgroup'), ('void variable: abc', 'missing_variable', 'abc'), ('nonsense', 'unknown', None), ('reader: invalid escape', 'reader_parse', None)]:

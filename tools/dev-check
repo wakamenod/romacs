@@ -237,13 +237,8 @@ def functions(root, trunk):
         found = smells.functions_held_to_base(root, trunk)
     except (ValueError, subprocess.CalledProcessError) as exc:
         return 'SKIP', 'the functions were not measured', [f'{exc}; fix: merge the trunk in, or name it with --trunk']
-    lisp = smells.lisp_functions
-    failing, warned = lisp.held(found)
-    warnings = [f'warning until {lisp.ENFORCED_FROM}: {finding}' for finding in warned]
-    if failing:
-        return 'FAIL', f'{len(failing)} failing function finding(s), {len(warned)} warning(s)', failing + warnings
-    if warned:
-        return 'ok', (f'{len(warned)} function finding(s), warned until {lisp.ENFORCED_FROM}, then failing'), warnings
+    if found:
+        return 'FAIL', f'{len(found)} failing function finding(s)', found
     return 'ok', 'no long Lisp or Rust function added or grown, no Rust floor risen', []
 
 

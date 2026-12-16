@@ -61,7 +61,6 @@ fn returned_nil(_: &mut Leaf<'_>, _: Value, _: &[Value]) -> Next {
     Ok(Step::Done(Value::NIL))
 }
 
-fn flag(b: bool) -> Value { if b { Value::TRUE } else { Value::NIL } }
 /// A change position from a register or an argument.
 pub(super) fn position(v: Value) -> Answer<i64> { v.integer_value().ok_or_else(|| Fault::Wrong("fixnump", v)) }
 fn list(cx: &mut Leaf<'_>, values: &[Value]) -> Value {
@@ -268,7 +267,7 @@ fn signal(cx: &mut Leaf<'_>, saved: &mut [Value]) -> Answer<Option<(Value, Vec<V
         return Ok(None);
     }
     saved[PHASE] = fixnum(SIGNALLED);
-    let mut args = vec![beg, end, saved[PRESERVE], flag(first), Value::NIL];
+    let mut args = vec![beg, end, saved[PRESERVE], Value::from_bool(first), Value::NIL];
     args.extend_from_slice(&walk);
     Ok(Some((cx.known_symbol(Known::SignalBeforeChange), args)))
 }

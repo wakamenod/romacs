@@ -499,8 +499,8 @@ pub(crate) struct Compiled {
 unsafe impl crate::brand::Plain for Compiled {}
 
 impl Compiled {
-    pub(crate) fn units(&self) -> impl Iterator<Item = (usize, usize, usize, usize)> + '_ {
-        self.artifact_data.units.iter().map(|u| (u.ordinal, u.byte, u.end, u.line))
+    pub(crate) fn unit(&self, index: usize) -> Option<(usize, usize, usize, usize)> {
+        self.artifact_data.units.get(index).map(|u| (u.ordinal, u.byte, u.end, u.line))
     }
     /// In a compile process, record what this artifact's own compile
     /// observed: the compile loading it uses what that compile-time code

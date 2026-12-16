@@ -68,7 +68,7 @@ fn native_content_keeps_completed_content_opacity() {
                     NativeContentPlacement::new(RenderTarget::new(&h.view, surface), &source)
                         .unwrap();
                 h.renderer
-                    .place_native_content_with_opacity(placement, frame.background, alpha);
+                    .place_native_content(placement, frame.background, alpha);
                 let pixels = read_back(&h);
                 let center = px(&pixels, 48, 32);
                 let straight = if format.is_srgb() {

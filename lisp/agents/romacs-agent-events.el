@@ -36,9 +36,6 @@ and a store replaced or gone is asked anew."
   (when-let* ((ids (romacs-agent-store--ids-in 'imported)))
     (and (gethash (romacs-agent-id session) ids) t)))
 
-(defun romacs-agent-events--parse (text)
-  (ignore-errors (json-parse-string text :object-type 'hash-table :null-object :null :false-object :false)))
-
 (defmacro romacs-agent-events--reading (db &rest body)
   "BODY in one snapshot of DB's records: a savepoint, so a read within a
 read nests."
@@ -104,7 +101,7 @@ over (`romacs-agent--read-journal'): with it they are all held at once."
                     (while (setq row (sqlite-next rows)) (insert (car row) "\n"))
                     (romacs-agent--read-lines function skip))
                 (while (setq row (sqlite-next rows))
-                  (when-let* ((record (romacs-agent-events--parse (car row))))
+                  (when-let* ((record (romacs-agent--parse-line (car row))))
                     (when (hash-table-p record) (funcall function record))))))
           (sqlite-finalize rows))))))
 
@@ -270,7 +267,7 @@ SQLite's last turns are read first, then its journal past them."
   "SESSION's notes of TYPE (a string) before place END, oldest first.
 Uses the `events_kind' index, bounded by SESSION's note count."
   (when-let* ((db (romacs-agent-events--db)))
-    (delq nil (mapcar (lambda (row) (let ((record (romacs-agent-events--parse (car row))))
+    (delq nil (mapcar (lambda (row) (let ((record (romacs-agent--parse-line (car row))))
                                       (and (hash-table-p record) (gethash "note" record))))
                       (sqlite-select db (concat "select record from events indexed by events_kind"
                                                 " where session = ? and kind = 'note' and seq < ?"
@@ -287,7 +284,7 @@ come before it."
                                                   " and json_extract(record, '$.note.type') = ?"
                                                   " order by seq desc, rowid desc limit 1")
                                        (list (romacs-agent-id session) end type))))
-              (record (romacs-agent-events--parse (car row)))
+              (record (romacs-agent--parse-line (car row)))
               ((hash-table-p record)))
     (gethash "note" record)))
 
@@ -330,7 +327,7 @@ there: what came before that prompt is SQLite's."
             (let ((seq (pop prompts)))
               (setq seen (1+ seen))
               (when (and (>= seen turns)
-                         (let ((before (mapcar (lambda (row) (romacs-agent-events--parse (car row)))
+                         (let ((before (mapcar (lambda (row) (romacs-agent--parse-line (car row)))
                                                (sqlite-select db (concat "select record from events where session = ?"
                                                                          " and seq < ? order by seq desc limit ?")
                                                               (list id seq romacs-agent--turn-free-reach)))))
@@ -358,7 +355,7 @@ parsed."
         (unwind-protect
             (let (row)
               (while (and (not found) (setq row (sqlite-next rows)))
-                (let ((record (romacs-agent-events--parse (car row))))
+                (let ((record (romacs-agent--parse-line (car row))))
                   (when (and (hash-table-p record) (funcall predicate record)) (setq found record)))))
           (sqlite-finalize rows))
         found))))

@@ -75,7 +75,7 @@ const SIDES: &[(&str, Side)] = &[
     ("input.clipboard_text", Through), ("input.set_clipboard_text", Through), ("input.display_animates", Through),
     ("input.native_window", Through), ("input.monitors", Through), ("input.pointer", Through), ("input.take_key_repeats", Through),
     ("input.top_level_frames", Through), ("input.focus_frame", Through), ("input.event_frame", Through),
-    ("input.needs_peer", Own), ("input.redisplay_peer", Through), ("input.keep_reading", Own),
+    ("input.peer_scene", Own), ("input.redisplay_peer", Through), ("input.keep_reading", Own),
     ("input.discard_input", Through),
     // prompt.rs: a list kept for the next wait, and the images' own flag;
     // the keys' latency records, a diagnostic written only under
@@ -242,8 +242,8 @@ impl HostInput for Counted<Box<dyn HostInput>> {
         fn input_pending(&mut self) -> bool;
         fn key_pending(&mut self) -> bool;
         fn redisplay(&mut self, frame: HostFrame) -> Result<Vec<WindowEnd>, String>;
-        fn needs_peer(&mut self, id: u64) -> bool;
-        fn redisplay_peer(&mut self, frame: romacs_layout_input::FrameSnapshot, title: Option<String>) -> Result<Vec<WindowEnd>, String>;
+        fn peer_scene(&mut self, id: u64) -> crate::PeerScene;
+        fn redisplay_peer(&mut self, frame: romacs_layout_input::FrameSnapshot, title: Option<String>, accepted: crate::DisplayAcceptance) -> Result<Vec<WindowEnd>, String>;
         fn next_event(&mut self, timeout: Option<Duration>) -> Result<HostEvent, String>;
         fn typing_settled(&mut self, outcomes: Vec<crate::KeyOutcome>) -> Vec<crate::KeyOutcome>;
         fn watch_processes(&mut self, fds: &[(std::os::fd::RawFd, i16)]);

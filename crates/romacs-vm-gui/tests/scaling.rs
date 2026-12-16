@@ -8,6 +8,8 @@
 use std::path::Path;
 use std::process::Command;
 
+// Linux's: the harness bounds each session under prlimit(1), util-linux's, which macOS lacks.
+#[cfg(target_os = "linux")]
 #[test]
 fn scaling_harness_verdicts() {
     let output = Command::new("python3")
@@ -20,6 +22,8 @@ fn scaling_harness_verdicts() {
     assert!(output.status.success() && !stderr.contains("skipped"), "SCALING_VERDICTS: {stderr}");
 }
 
+// Linux's: the harness bounds each session under prlimit(1), util-linux's, which macOS lacks.
+#[cfg(target_os = "linux")]
 #[test]
 fn batch_probes_scale_within_their_budgets() {
     let out = std::env::temp_dir().join(format!("romacs-scaling-{}", std::process::id()));

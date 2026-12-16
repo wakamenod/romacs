@@ -29,8 +29,6 @@ mod panes;
 mod target;
 pub use target::{NativeContentPlacement, RenderTarget};
 mod frame_pass;
-mod full_frame_texture;
-pub use full_frame_texture::FullFrameTexture;
 mod glyphs;
 mod gpu_budget;
 pub(crate) use gpu_budget::GpuBudget;
@@ -531,32 +529,10 @@ impl WgpuRenderer {
         self.snapshots.budget()
     }
 
-    /// Report what one full-frame texture the pool does not hand out costs
-    /// its owner right now. Re-reporting replaces the previous figure, so
-    /// this is meant to be called from live state once per frame.
-    ///
-    /// Takes the texture rather than a category and a byte count: both come
-    /// from the allocation itself, so a reporter cannot charge the wrong
-    /// number to a category or keep charging a size the texture no longer has.
-    pub fn record_full_frame_texture(&mut self, owner: GpuBudgetOwner, texture: &FullFrameTexture) {
-        self.snapshots
-            .budget_mut()
-            .record_full_frame_texture(owner, texture);
-    }
-
-    /// Retire `owner`'s census entry for a full-frame texture it no longer
-    /// holds, so a released allocation stops counting against the ceiling.
-    pub fn retire_full_frame_texture(&mut self, owner: GpuBudgetOwner, kind: UnpooledTexture) {
-        self.snapshots
-            .budget_mut()
-            .retire_full_frame_texture(owner, kind);
-    }
-
     /// Report what every resident glyph-atlas page of one frame window costs.
     ///
-    /// The atlas is bytes rather than a [`FullFrameTexture`] because it is a
-    /// page count, not one allocation — see
-    /// [`UnpooledTexture::GlyphAtlas`].
+    /// The atlas reports bytes because it is a page count, not one
+    /// allocation — see [`UnpooledTexture::GlyphAtlas`].
     pub fn record_glyph_atlas_bytes(&mut self, owner: GpuBudgetOwner, bytes: u64) {
         self.snapshots
             .budget_mut()

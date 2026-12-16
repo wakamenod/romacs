@@ -10,31 +10,6 @@ use std::result::Result;
 // variable, so GNU's startup.el:1738 rewrite is not observable (VM2-FR5-2).
 use crate::gc::MEMORY_FULL;
 
-/// GNU `FOR_EACH_TAIL` (lisp.h:5839) then `CHECK_LIST_END (tail, tail)`: the
-/// elements of LIST, `(wrong-type-argument listp TERMINATOR)` for a dotted
-/// list, and `(circular-list TAIL)` naming the tail at which Brent's check
-/// fired (the tortoise teleports at power-of-two multiples of 4096 steps).
-/// LIST's elements, polled every 4096 (`Leaf::native_poll`, which quits only
-/// inside the caller's own scope): nothing is made from them yet.
-fn list_elements(cx: &mut Leaf<'_>, list: Value) -> Result<Vec<Value>, Fault> {
-    let mut out = Vec::new();
-    let mut tail = list;
-    let mut tortoise = list;
-    let mut steps = 0u64;
-    while let Some((car, cdr)) = cx.pair(tail) {
-        out.push(car);
-        tail = cdr;
-        if tail == tortoise { return Err(Fault::Circular(tail)); }
-        steps += 1;
-        if steps & 4095 == 0 {
-            if steps.is_power_of_two() { tortoise = tail; }
-            cx.native_poll()?;
-        }
-    }
-    if tail != Value::NIL { return Err(Fault::Wrong("listp", tail)); }
-    Ok(out)
-}
-
 /// Character codes of STRING as fns.c reads them: SREF bytes for unibyte,
 /// decoded characters (raw bytes as #x3FFF80..) for multibyte.
 /// STRING's character codes, a part at a time, the quit probe asked
@@ -85,7 +60,7 @@ fn vconcat_values(cx: &mut Leaf<'_>, sequences: &[Value]) -> Result<Vec<Value>, 
     for &arg in sequences {
         if arg == Value::NIL { continue; }
         if cx.pair(arg).is_some() {
-            values.extend(list_elements(cx, arg)?);
+            values = super::widen::list_elements_into(cx, arg, values)?;
         } else if let Ok(items) = cx.vector_values(arg) {
             values.extend(items);
         } else if let Ok(bits) = cx.bool_vector(arg) {

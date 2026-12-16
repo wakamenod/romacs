@@ -99,7 +99,7 @@ type ProcessKey = (u64, u64, u64, ProcKey, u64, u64);
 /// Foreground and background, as RGB.
 type ColorPair = ([u8; 3], [u8; 3]);
 /// A bar's geometry facts (`bar_geometry_facts`).
-type Geometry = (usize, usize, usize, usize, usize, usize, usize, Option<(usize, usize)>);
+struct Geometry { line: usize, column: usize, start: usize, end: usize, begv: usize, zv: usize, z: usize, region: Option<(usize, usize)> }
 
 #[derive(Default)]
 pub(super) struct SlowCache {
@@ -229,8 +229,8 @@ fn strip_vc_backend(vc: &str) -> &str {
     if i > 0 && s.as_bytes().get(i).is_some_and(|b| matches!(b, b'-' | b':' | b'@' | b'!' | b'?')) { &s[i + 1..] } else { s }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn format_position(line: usize, col: usize, start: usize, end: usize, begv: usize, zv: usize, line_numbers: bool, size: bool, out: &mut String) {
+fn format_position(facts: &Facts, out: &mut String) {
+    let Facts { line, column: col, start, end, begv, zv, line_numbers, size, .. } = *facts;
     if line_numbers { let _ = write!(out, "C{col} "); } else { let _ = write!(out, "{line}:{col} "); }
     if end < zv && start > begv { let _ = write!(out, "{:2}%", mode_line::percent99(start - begv, zv - begv)); }
     if size { out.push(' '); out.push_str(&mode_line::pint2hrstr(0, (zv - begv) as i64)); }
@@ -326,7 +326,7 @@ impl Vm {
             .then(|| self.buffer_mark_value(buf).and_then(|m| self.marker_position_value(m).ok()?.integer_value()).and_then(|m| usize::try_from(m).ok())).flatten();
         let (_, displayed) = self.window_rows(text_height);
         self.mirror_shown(buf)?;
-        let (line, column, start, end, begv, zv, z, region) = self.bar_geometry_facts(buf, start_pos, point_pos, mark_pos, displayed, need_pos, line_numbers)?;
+        let Geometry { line, column, start, end, begv, zv, z, region } = self.bar_geometry_facts(buf, start_pos, point_pos, mark_pos, displayed, need_pos, line_numbers)?;
         Ok(Facts { line, column, start, end, begv, zv, z, modified, read_only, line_numbers, size, kbd_macro, overwrite, recursive, region, look: None, columns: 0, embedded: false, left: 0, right_text: false })
     }
 
@@ -368,7 +368,7 @@ impl Vm {
             let b = self.shown_text(buf)?;
             col = b.column_range(ls..pb, &r, None)?.unwrap_or(0);
         }
-        Ok((line, col, start, end, begv, zv, z, region))
+        Ok(Geometry { line, column: col, start, end, begv, zv, z, region })
     }
 
     fn append_lisp_str(&mut self, val: Value, def: Option<FaceHandle>, faces: &mut BarFaces, table: &super::super::TableRef, out: &mut String, runs: &mut Vec<FaceRun>) -> Result<usize> {
@@ -718,7 +718,7 @@ impl Vm {
                     Builtin::Position => {
                         let f = faces.resolve(self, self.face_table(table), "romacs-pane-header-dim");
                         let mut pos = String::with_capacity(24);
-                        format_position(facts.line, facts.column, facts.start, facts.end, facts.begv, facts.zv, facts.line_numbers, facts.size, &mut pos);
+                        format_position(facts, &mut pos);
                         o.push_plain(&pos, f);
                     }
                     // A live selection reads as the header's own text on the

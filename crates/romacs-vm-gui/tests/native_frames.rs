@@ -23,6 +23,12 @@
 //! it computes, `C-x 5 2` makes the second frame and F7 (a fixture command)
 //! hides the first. The result must reach the user in the second frame as an
 //! unclaimed message toast, painted there.
+//!
+//! The prompt progress scenario parks a command of the first frame (F7) in
+//! `call-process` on a child held by a file gate, after it writes its
+//! buffer. The second frame prompts (F6) and takes `q`. Opening the gate,
+//! with no further input, must finish the parked command while the prompt
+//! is still open; the prompt then takes `z` and RET, each where typed.
 
 #![cfg(target_os = "linux")]
 
@@ -339,10 +345,16 @@ fn run_prompt_peer(label: &'static str, start: fn(&Path) -> Option<(DisplaySessi
     let typed = s.wait_kv("prompt-typed", timeout);
     assert_native_char(label, "refocused prompt", &typed, 'q');
     s.wait_rendered(t.frame1_id, Some("nf-answer:q"), timeout);
+    s.open_gate("timer-gate");
+    let tick = s.wait_kv("timer-edited", timeout);
+    assert_state(label, "timer edited the peer during the prompt", &tick, &[
+        ("minibuffer_depth", "1"), ("prompt_contents", "q"), ("minibuffer_selected", "t"),
+    ]);
+    s.wait_rendered(t.frame2_id, Some("TWO_bt"), timeout);
     s.send(Key::Return);
     let answer = s.wait_kv("prompt-answered", timeout);
-    assert_state(label, "peer command completed", &answer, &[("answer", "q"), ("buf2_text", "TWO_bq")]);
-    s.wait_rendered(t.frame2_id, Some("TWO_bq"), timeout);
+    assert_state(label, "peer command completed", &answer, &[("answer", "q"), ("buf2_text", "TWO_btq")]);
+    s.wait_rendered(t.frame2_id, Some("TWO_btq"), timeout);
     s.shutdown();
 }
 
@@ -478,3 +490,99 @@ fn run_hidden_eval(label: &'static str, start: fn(&Path) -> Option<(DisplaySessi
 fn wayland_hidden_eval_result_shows_in_second_frame() { run_hidden_eval("wayland", start_wayland); }
 #[test]
 fn x11_hidden_eval_result_shows_in_second_frame() { run_hidden_eval("x11", start_x11); }
+
+fn focus_second(s: &Session, t: &TwoFrames) {
+    if let (Some(x), Some(win)) = (s.x11(), t.x11_win2) {
+        x.focus_window(win);
+    } else {
+        s.send(Key::Cycle);
+    }
+}
+
+/// The parked command's end, which the open gate alone must bring while
+/// frame 2's prompt holds `q`. On a timeout, RET ends the prompt to tell a
+/// turn buried until the minibuffer's end from one never resumed.
+fn wait_parked_end(s: &mut Session) -> Kv {
+    let label = s.label;
+    if let Some(done) = s.try_wait_kv("a-done", Duration::from_secs(5)) { return done; }
+    let stuck = s.diagnostics();
+    s.send(Key::Return);
+    let verdict = match s.try_wait_kv("a-done", Duration::from_secs(5)) {
+        Some(late) => format!("buried until the minibuffer ended: it finished only after RET\nLATE={late:?}"),
+        None => "never resumed, even after RET ended the prompt".to_owned(),
+    };
+    panic!("{label}: the gated child returned, but frame 1's parked command did not finish \
+            while frame 2's prompt stayed open; {verdict}\n{stuck}");
+}
+
+fn run_prompt_progress(label: &'static str, start: fn(&Path) -> Option<(DisplaySession, Backend)>) {
+    let Some(mut s) = Session::launch(label, "progress", start) else { return };
+    let timeout = Duration::from_secs(10);
+    let t = open_two_frames(&mut s, Key::MakeFrame, "*nf-two*", "TWO_");
+    let (id1, id2) = (t.frame1_id.to_string(), t.frame2_id.to_string());
+    focus_first(&s, &t);
+    s.wait_kv("frame1-refocused", timeout);
+
+    s.send(Key::F7);
+    let started = s.wait_kv("a-started", timeout);
+    assert_state(label, "frame 1 command started", &started, &[
+        ("buffer", "*nf-one*"), ("text", "ONE_aw"), ("selected_frame_id", id1.as_str()), ("command", "nf-cmd-progress"),
+    ]);
+    s.wait_kv("child-started", timeout);
+
+    focus_second(&s, &t);
+    s.wait_kv("frame2-refocused", timeout);
+    s.send(Key::F6);
+    s.wait_rendered(t.frame2_id, Some("nf-answer:"), timeout);
+    s.send(Key::Letter('q'));
+    let typed = s.wait_kv("prompt-typed-1", timeout);
+    assert_state(label, "prompt took q while frame 1 is parked", &typed, &[
+        ("contents", "q"), ("selected_frame_id", id2.as_str()),
+    ]);
+    assert_native_char(label, "prompt took q", &typed, 'q');
+    s.wait_rendered(t.frame2_id, Some("nf-answer:q"), timeout);
+    assert!(s.try_wait_kv("a-done", Duration::ZERO).is_none(), "{label}: frame 1's command ended before its gate opened");
+
+    s.open_gate("gate");
+    s.wait_kv("child-done", timeout);
+    let done = wait_parked_end(&mut s);
+    assert_state(label, "parked command finished under the open prompt", &done, &[
+        ("status", "0"), ("buffer", "*nf-one*"), ("buf1_text", "ONE_awok"), ("buf2_text", "TWO_"), ("error_count", "0"),
+    ]);
+    assert!(s.try_wait_kv("prompt-answered", Duration::ZERO).is_none(),
+        "{label}: frame 2's prompt ended without RET\nDONE={done:?}");
+
+    // The completed edit must reach its own frame without a key or RET
+    // in the frame that still owns the prompt.
+    s.wait_rendered(t.frame1_id, Some("ONE_awok"), timeout);
+    s.send(Key::Letter('z'));
+    let typed = s.wait_kv("prompt-typed-2", timeout);
+    assert_state(label, "prompt kept its input and selection", &typed, &[
+        ("contents", "qz"), ("selected_frame_id", id2.as_str()),
+    ]);
+    assert_native_char(label, "prompt took z", &typed, 'z');
+    s.wait_rendered(t.frame2_id, Some("nf-answer:qz"), timeout);
+
+    s.send(Key::Return);
+    let answered = s.wait_kv("prompt-answered", timeout);
+    assert_state(label, "prompt answered", &answered, &[
+        ("answer", "qz"), ("selected_frame_id", id2.as_str()), ("buf2_text", "TWO_qz"),
+        ("buf1_text", "ONE_awok"), ("a_done", "t"), ("kbd_macro", "nil"),
+    ]);
+    assert!(matches!(kv_str(&answered, "last_event"), "return" | "13"),
+        "{label}: prompt must end on a native Return\n{answered:?}");
+    s.wait_rendered(t.frame2_id, Some("TWO_qz"), timeout);
+
+    s.send(Key::F8);
+    let sync = s.wait_kv("sync-done", timeout);
+    s.shutdown();
+    assert_state(label, "final", &sync, &[
+        ("selected_frame_id", id2.as_str()), ("selected_buf", "*nf-two*"), ("buf1_text", "ONE_awok"),
+        ("buf2_text", "TWO_qz"), ("frame1_live", "t"), ("frame2_live", "t"), ("top_frames", "2"), ("error_count", "0"),
+    ]);
+}
+
+#[test]
+fn wayland_parked_command_finishes_under_peer_prompt() { run_prompt_progress("wayland", start_wayland); }
+#[test]
+fn x11_parked_command_finishes_under_peer_prompt() { run_prompt_progress("x11", start_x11); }

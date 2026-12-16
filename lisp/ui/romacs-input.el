@@ -224,7 +224,7 @@ BUFFER defaults to the current buffer."
 (defun romacs-input--pill-fits-p (window session)
   "Non-nil when at least 1 pill row fits inside WINDOW's text rectangle."
   (when (window-live-p window)
-    (let* ((root (romacs-layer--root-of (window-frame window)))
+    (let* ((root (romacs-chrome-root-frame (window-frame window)))
            (edges (window-edges window t nil t))
            (border (if romacs-layer-glass romacs-input--pill-padding 1))
            (avail-h (- (nth 3 edges) (nth 1 edges)
@@ -305,9 +305,9 @@ BUFFER defaults to the current buffer."
 
 (defun romacs-input--session-root (session &optional window frame)
   "Return the top-level root frame owning SESSION."
-  (or (and (window-live-p window) (romacs-layer--root-of (window-frame window)))
-      (and (frame-live-p frame) (romacs-layer--root-of frame))
-      (romacs-layer--root-frame)))
+  (or (and (window-live-p window) (romacs-chrome-root-frame (window-frame window)))
+      (and (frame-live-p frame) (romacs-chrome-root-frame frame))
+      (romacs-chrome-root-frame)))
 
 (defun romacs-input--suspend-for-room (session win)
   "Hide SESSION's input frame over WIN because WIN is `:too-small'."
@@ -375,7 +375,7 @@ BUFFER defaults to the current buffer."
          (win (romacs-input-window-for session window)))
     (when (and (not (romacs-input-session-destroyed-p session))
                (buffer-live-p buf) win (romacs-input-active-p))
-      (let* ((root (romacs-layer--root-of (window-frame win)))
+      (let* ((root (romacs-chrome-root-frame (window-frame win)))
              (pair (romacs-input--session-geometry session win root))
              (edges (car pair))
              (geom (cdr pair)))

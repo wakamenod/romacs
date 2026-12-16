@@ -9,15 +9,15 @@ data, edited by serializable ops and transactions.
   VM roots while a copy lives; `Value` says when the store clones one.
 - A Lisp marker or overlay is a handle to an `AnchorId`. The VM keeps the
   handle; the position lives here.
-- Readers (snapshots, `Shown`) never mutate a node; a write copies its path.
+- Readers (snapshots) never mutate a node; a write copies its path.
 
 ## Contracts
 
 - Positions are byte offsets into GNU's internal form, below 4 GiB: a longer
   edit is `Error::TooLong`. `Text` converts to characters and lines, O(log n).
-- `Buffer::apply` takes one `Op`, bumps the version (not GNU's `modiff`
-  ticks), logs it and returns a `Delta` (old range, new length, removed text
-  with its runs, changed property segments) for the VM's undo and indexes;
+- `Buffer::apply` takes one `Op`, bumps the version, logs it and returns a
+  `Delta` (old range, new length, removed text with its runs, changed
+  property segments) for the VM's undo and indexes;
   `since(V)` reads the log: `LOG_KEEP` ops at least, trimmed 64 at a time.
 - A `Txn` edits a clone of the head and commits if nothing landed since its
   base, else `CommitError::Conflict`; callers serialize by the buffer's lock.

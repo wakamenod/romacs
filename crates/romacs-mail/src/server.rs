@@ -110,7 +110,7 @@ enum WriteCmd {
         commit: SyncCommit,
         reply: Sender<Result<CommitOutcome, MailError>>,
     },
-    ApplySpamModel(crate::spam::TrainedModel),
+    ApplySpamModel(Result<crate::spam::TrainedModel, MailError>),
     Shutdown,
 }
 
@@ -844,9 +844,7 @@ fn handle_write_cmd(
         WriteCmd::SyncCommit { mut commit, reply } => {
             write_sync_commit(conn, &mut commit, &reply, shared);
         }
-        WriteCmd::ApplySpamModel(model) => {
-            let _ = crate::spam::apply_trained_model(conn, &model);
-        }
+        WriteCmd::ApplySpamModel(model) => rescan::apply_spam_model(conn, model, shared),
         WriteCmd::IndexSentFile {
             path,
             folder,

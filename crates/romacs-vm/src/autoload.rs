@@ -24,6 +24,7 @@
 //! in the hidden variable `#:vm2-autoload-queue`, the outer queue in its binding
 //! record, FUNDEF and the saved match data in root frames, so a collection inside
 //! the load traces and forwards them all.
+pub(crate) mod parked;
 use super::*;
 use crate::brand::{Gc, Mx};
 use crate::gc::RootFrame;
@@ -81,7 +82,7 @@ impl Vm {
     }
     /// GNU `Findirect_function (FUNNAME, Qnil)`: the end of the alias chain,
     /// a macro reconstructed as `(macro . F)` from VM2's slot flag.
-    fn autoload_indirect(&mut self, funname: Value) -> Result<Value> {
+    pub(super) fn autoload_indirect(&mut self, funname: Value) -> Result<Value> {
         let mut v = funname;
         let mut steps = 0;
         while v.tag() == 7 && v != Value::UNBOUND && v != Value::NIL {
@@ -106,6 +107,31 @@ impl Vm {
     pub(crate) fn autoload_args(&mut self, fundef: Value, funname: Value, macro_only: Value) -> RootFrame {
         self.root_frame(&[fundef, funname, macro_only, Value::NIL])
     }
+    pub(super) fn autoload_frame(&mut self, args: &RootFrame, arity: usize) -> Result<RootFrame> {
+        if !(1..=3).contains(&arity) { return Err("wrong primitive arity".into()); }
+        let args = &self.rooted_values(args)[..arity];
+        let arg = |i: usize| args.get(i).copied().unwrap_or(Value::NIL);
+        Ok(self.autoload_args(arg(0), arg(1), arg(2)))
+    }
+
+    pub(super) fn autoload_target(&mut self, args: &RootFrame, out: crate::loader::Out<'_>) -> Result<Option<(RootFrame, bool, bool)>> {
+        let frame = self.autoload_frame(args, self.rooted_values(args).len())?;
+        let prepared = self.autoload_prepared(&frame);
+        let [_, _, _, value] = self.release_frame(frame);
+        if let Some(ignore) = prepared? {
+            Ok(Some((self.root_frame(&[value]), ignore, true)))
+        } else {
+            self.set_rooted(out.0, out.1, value);
+            Ok(None)
+        }
+    }
+
+    pub(super) fn finish_autoload(&mut self, args: &RootFrame, arity: usize, ignore: bool, path: &std::path::Path) -> Result<Value> {
+        let frame = self.autoload_frame(args, arity)?;
+        let result = self.autoload_finished(&frame, ignore, path);
+        self.autoload_result(frame, result)
+    }
+
     /// `do_load`'s OUTCOME, and FRAME released: the value it left there.
     pub(crate) fn autoload_result(&mut self, frame: RootFrame, outcome: Result<()>) -> Result<Value> {
         let [_, _, _, value] = self.release_frame(frame);
@@ -175,7 +201,7 @@ impl Vm {
     }
     /// Bind the queue as GNU's `load_with_autoload_queue` does, the match data
     /// saved: the binding mark and the data's frame.
-    fn enter_autoload_queue(&mut self) -> Result<(usize, RootFrame)> {
+    pub(super) fn enter_autoload_queue(&mut self) -> Result<(usize, RootFrame)> {
         // record_unwind_save_match_data (): Fmatch_data (Qnil, Qnil, Qnil).
         let match_data = self.save_match_data_for_load()?;
         let saved = self.root_frame(&[match_data]);
@@ -190,7 +216,7 @@ impl Vm {
     }
     /// Restore the match data (`Fset_match_data (saved, Qt)`) and undo what a
     /// FAILED load recorded: whether the match data went back.
-    fn leave_autoload_queue(&mut self, saved: RootFrame, failed: bool) -> bool {
+    pub(super) fn leave_autoload_queue(&mut self, saved: RootFrame, failed: bool) -> bool {
         let [match_data] = self.release_frame(saved);
         let restored = self.regexp_set_match_data(match_data, Value::TRUE).is_ok();
         if failed {
@@ -204,7 +230,7 @@ impl Vm {
     }
     /// The file `Fload` finds for FILE, and whether a suffix was added to its
     /// name; None when NOERROR found none.
-    fn queued_source(&mut self, file: Value, noerror: bool, must_suffix: bool) -> Result<Option<(std::path::PathBuf, bool)>> {
+    pub(super) fn queued_source(&mut self, file: Value, noerror: bool, must_suffix: bool) -> Result<Option<(std::path::PathBuf, bool)>> {
         let name = self.source_string(file)?.to_owned();
         let Some((path, suffixed)) = self.source_path(&name, false)? else {
             if noerror {
@@ -222,14 +248,14 @@ impl Vm {
     /// GNU `un_autoload`: undo the current level's records, newest first.
     fn un_autoload(&mut self, queue: usize) {
         let mut tail = self.replace_var(queue, Value::TRUE);
+        self.fail_displaced(tail);
         let features = self.slot("features");
         let mut steps = 0;
         while let Ok((record, next)) = self.cons_pair(tail) {
             if let Ok((head, old)) = self.cons_pair(record) {
                 if head == Value::integer(0).unwrap() {
                     self.set_var(features, old);
-                } else if head.tag() == 7 && head != Value::UNBOUND {
-                    let slot = head.payload() as usize - 1;
+                } else if let Some((slot, old)) = self.undo_definition(head, old) {
                     let (definition, is_macro) = match self.cons_pair(old) {
                         Ok((tag, body)) if self.symbol_named(tag, "macro") => (body, true),
                         _ => (old, false),
@@ -257,7 +283,7 @@ impl Vm {
             return;
         }
         let old = if is_macro { cell.macro_cell } else { old };
-        let record = self.alloc_cons(Value::reference(slot + 1, 7), old);
+        let record = self.definition_record(slot, old);
         let tail = self.var(queue);
         let tail = if tail == Value::TRUE { Value::NIL } else { tail };
         let cell_value = self.alloc_cons(record, tail);

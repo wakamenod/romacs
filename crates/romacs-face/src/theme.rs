@@ -236,7 +236,6 @@ struct Inputs {
 struct ThemeInner {
     generation: Generation,
     inputs: Inputs,
-    order: Vec<Arc<str>>,
     faces: FxHashMap<Arc<str>, Face>,
     default_realized: Attrs,
 }
@@ -309,7 +308,6 @@ impl Theme {
         let mut theme = Theme(Arc::new(ThemeInner {
             generation: Generation::mint(),
             inputs,
-            order,
             faces,
             default_realized,
         }));
@@ -349,14 +347,6 @@ impl Theme {
 
     pub fn background(&self) -> Background {
         self.0.inputs.background
-    }
-
-    pub fn theme_name(&self) -> Option<&str> {
-        self.0.inputs.spec.as_deref().map(ThemeSpec::name)
-    }
-
-    pub fn face_names(&self) -> impl Iterator<Item = &str> {
-        self.0.order.iter().map(|n| &**n)
     }
 
     /// Resolve aliases once at the named-face boundary. Alias registration is acyclic.

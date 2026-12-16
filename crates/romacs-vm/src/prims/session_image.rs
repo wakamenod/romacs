@@ -43,7 +43,7 @@ fn path_of(cx: &Leaf<'_>, file: Value) -> std::result::Result<PathBuf, Fault> {
 }
 
 fn sha1(bytes: &[u8]) -> String {
-    crate::digest::digest("sha1", bytes).expect("sha1 is an algorithm").iter().map(|b| format!("{b:02x}")).collect()
+    crate::digest::hex(&crate::digest::digest("sha1", bytes).expect("sha1 is an algorithm"))
 }
 
 fn header(parts: &[(&str, usize, bool, String)]) -> Vec<u8> {

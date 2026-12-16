@@ -371,12 +371,6 @@ seeding exact legacy segments and recording NATIVE in `segments'."
                    (list "segments" (romacs-agent--segments-object (romacs-agent-segments session))))
                  extra)))
 
-(defun romacs-agent--session-segments (session)
-  "SESSION's exact harness segments, oldest first: each (:harness :config-dir :id).
-Returns explicit `segments' from the manifest when present; otherwise
-derives them from `renew' notes (`romacs-agent--derive-legacy-segments')."
-  (romacs-agent--derive-legacy-segments session))
-
 (defun romacs-agent--seq-floor (session)
   "`--seq-floor' and SESSION's last seq, for a host to number on from, or
 nil at none: its records in SQLite (`romacs-agent-events-p') included,

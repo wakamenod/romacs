@@ -3,6 +3,10 @@
 //! messages both ways, interrupt, kill, pidfd child reporting and
 //! retirement, no zombie and no orphan, a refused worker, the world
 //! refusal.
+//!
+//! Linux's: worker VMs need `SOCK_SEQPACKET` and pidfds, and refuse to start
+//! elsewhere (src/host/isolate.rs).
+#![cfg(target_os = "linux")]
 #[path = "support/own_test.rs"]
 mod own_test;
 #[path = "support/tree_lisp.rs"]
@@ -31,6 +35,14 @@ fn settles(mut check: impl FnMut() -> bool) -> bool {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     false
+}
+
+/// A timeout past any deadline (infinity, or seconds an Instant cannot
+/// add) waits as long as it takes; with nothing to wait on, not at all.
+#[test]
+fn an_endless_timeout_waits_without_a_deadline() {
+    let mut vm = Vm::new();
+    assert_eq!(eval(&mut vm, "(list (romacs--isolate-wait 1.0e+INF) (romacs--isolate-wait 1.0e19))"), "(nil nil)");
 }
 
 #[test]

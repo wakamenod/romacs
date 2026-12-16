@@ -121,12 +121,12 @@ Nil keeps it breathing while the buffer has focus."
            (done-fg (romacs-ui-faces--on (romacs-color-mix fg bg 0.50) (list bg) 2.8))
            (marker-fg (romacs-ui-faces--on (romacs-color-mix fg bg 0.55) (list bg band) 2.6))
            (label-fg (romacs-ui-faces--on (romacs-color-mix fg bg 0.45) (list bg band) 3.8)))
-      (romacs-ui-faces--set 'romacs-org-chrome-src-band `(:background ,band :extend t))
-      (romacs-ui-faces--set 'romacs-org-chrome-callout-info `(:background ,info-band :extend t))
-      (romacs-ui-faces--set 'romacs-org-chrome-done-item `(:foreground ,done-fg))
-      (romacs-ui-faces--set 'romacs-org-chrome-emphasis-marker
-                            `(:foreground ,marker-fg :weight normal :slant normal :underline nil :strike-through nil))
-      (romacs-ui-faces--set 'romacs-org-chrome-meta-label `(:foreground ,label-fg :weight normal))))
+      (romacs-faces-derive 'romacs-org-chrome-src-band `(:background ,band :extend t))
+      (romacs-faces-derive 'romacs-org-chrome-callout-info `(:background ,info-band :extend t))
+      (romacs-faces-derive 'romacs-org-chrome-done-item `(:foreground ,done-fg))
+      (romacs-faces-derive 'romacs-org-chrome-emphasis-marker
+                          `(:foreground ,marker-fg :weight normal :slant normal :underline nil :strike-through nil))
+      (romacs-faces-derive 'romacs-org-chrome-meta-label `(:foreground ,label-fg :weight normal))))
   (let ((pill-spec '((t :inherit romacs-ui-pill-muted :height 0.83 :weight normal))))
     (unless (equal pill-spec (get 'romacs-org-chrome-fold-badge 'face-defface-spec))
       (face-spec-set 'romacs-org-chrome-fold-badge pill-spec 'face-defface-spec)))
@@ -159,12 +159,6 @@ Nil keeps it breathing while the buffer has focus."
 (defun romacs-org-chrome--tree-node (kind face width step)
   "GPU SDF node display spec of KIND (`filled', `ring', `match') in FACE."
   (list 'tree :width width :step step :lane 0 :node kind :node-face face))
-
-(defun romacs-org-chrome--rail-glyph (face)
-  "Continuous 3px GPU left rail in FACE, or `▌' when non-graphic."
-  (if (display-graphic-p)
-      (propertize "▌" 'face face 'display '(space :width 1 :rule rail))
-    (propertize "▌" 'face face)))
 
 (defun romacs-org-chrome-heading-marker (level folded active _motion)
   "Return fallback propertized marker string for LEVEL, FOLDED, and ACTIVE."
@@ -415,7 +409,7 @@ Quotes and source blocks use neutral theme surfaces rather than violet.")
 Keeps `#+begin_' and `#+end_' lines directly editable in place, using a
 quiet rail-only bottom cap on `#+end_' that reveals raw text at point."
   (pcase-let* ((`(,band . ,rail) (romacs-org-chrome--block-faces type))
-               (prefix (concat (romacs-org-chrome--rail-glyph rail) " ")))
+               (prefix (concat (romacs-ui-rail rail) " ")))
     (add-face-text-property 0 (length prefix) band t prefix)
     (romacs-org-chrome--style-block-body beg (min (point-max) (1+ end-eol)) band prefix)
     (when (< beg beg-eol)

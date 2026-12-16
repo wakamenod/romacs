@@ -389,6 +389,8 @@ fn use_log_appends_and_yields_to_maintenance() {
 /// pruning; its maintenance runs once). Measured in this thread's
 /// instructions; a machine without the counter fails, never passes
 /// unmeasured.
+// Linux's: it counts instructions with perf_event_open.
+#[cfg(target_os = "linux")]
 #[test]
 fn publication_into_a_growing_store_is_constant() {
     let store = test_store("scaling");

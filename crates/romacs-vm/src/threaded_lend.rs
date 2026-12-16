@@ -535,12 +535,30 @@ pub(super) fn block_engine<'b>(m: &mut Orch<'_, 'b, '_>, _gc: Gc<'_, 'b>) -> std
     e.code_suspended(|vm| vm.block(&wait)).map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))
 }
 
-/// Eval keeps the request id and, for a trial only, its dispatch function.
-/// Arm after frame admission so a rejected request leaves no budget behind.
-pub(super) fn admit_request(e: &mut Engine<'_>, saved: &[Value]) {
-    if let [id, _dispatch] = saved && let Some(id) = id.integer_value().and_then(|n| usize::try_from(n).ok()) {
-        e.vm.mutator_rest.computation = Some((id, 8));
-    }
+/// An internal call has no Lisp activation, even while profiling. A
+/// retry completes the original call and owns its debug-on-exit flag.
+pub(super) fn internal_call(e: &mut Engine<'_>, kind: crate::step_call::CallFrame, saved: &[Value]) {
+    use crate::step_call::CallFrame;
+    let mark = match kind {
+        CallFrame::Retry => {
+            let Some(frame) = e.vm.mutator_rest.frames.last_mut() else { unreachable!("admitted retry") };
+            std::mem::replace(&mut frame.mark, UNLISTED) as usize
+        }
+        CallFrame::Eval => {
+            // Arm the trial after admission so refusal leaves no budget.
+            if let [id, _dispatch] = saved && let Some(id) = id.integer_value().and_then(|n| usize::try_from(n).ok()) {
+                e.vm.mutator_rest.computation = Some((id, 8));
+            }
+            // The ordinary entry derives its own unlisted frame. Only
+            // force the slow path under observation or across a poll.
+            if e.vm.call_flags == 0 && e.budget > 0 { return; }
+            NO_MARK
+        }
+        CallFrame::Internal => NO_MARK,
+        CallFrame::Ordinary => unreachable!("ordinary calls have their own trace entry"),
+    };
+    e.native_mark = Some(mark);
+    e.call_flags |= CF_NATIVE;
 }
 
 /// No continuation was installed. Undo a wait registered by its leaf
@@ -627,13 +645,17 @@ pub(super) fn read<'a, 'b, B: Plain, R: Plain>(m: &mut Orch<'_, 'b, 'a>, gc: Gc<
         let _native = crate::stall_sample::NativeGuard::enter(target.get().0);
         crate::gap_probe::enter(vm, move || prim::generated(target.get()).map_or("(reader)", |d| d.name));
         let out = vm.root_frame(&[Value::NIL; 3]);
-        let signalled = over_vm(vm, gc, (index, start, argc, &out), |mut m, gc, (index, start, argc, out)| {
-            prim::reader_body(index)(prim::ReadCall { m: &mut m, gc, start, argc, out })
+        let (signalled, timeout) = over_vm(vm, gc, (index, start, argc, &out), |mut m, gc, (index, start, argc, out)| {
+            let mut timeout = None;
+            let signalled = prim::reader_body(index)(prim::ReadCall { m: &mut m, gc, start, argc, out, timeout: &mut timeout });
+            (signalled, timeout)
         });
         let [value, condition, data] = vm.release_frame(out);
         crate::gap_probe::exit(vm);
         if !signalled {
-            Ok(prim::Step::Done(value))
+            Ok(timeout.map_or_else(|| prim::Step::Done(value), |seconds| {
+                prim::prims::sysname::sleep_seconds(&mut prim::Leaf::new(vm), seconds)
+            }))
         } else if condition == Value::NIL {
             // The body's fault was an escape, which waits in
             // `propagated_escape` for `read_body` to take first (`prim::land`).
@@ -664,5 +686,27 @@ pub(crate) mod test_requests {
     /// A collection now, for a test standing in for Lisp that collects.
     pub(crate) fn collect_now<'b>(m: &mut Mx<'_, 'b, Vm>, gc: Gc<'_, 'b>) {
         m.request(&EngineKey, gc, |vm| { vm.collect(&mut []); }, (), |_, (), ()| ());
+    }
+}
+
+#[path = "threaded_load.rs"]
+mod load;
+pub(super) use load::{autoload_step, resume_load, start_load};
+
+/// Preserve the original Lisp escape across a loader lend. A reader
+/// or compiler diagnostic without an escape follows the primitive's
+/// normal condition mapping.
+pub(super) fn loader_error(e: &mut Engine<'_>, p: Primitive, start: usize, argc: usize, error: String) {
+    if let Some(escape) = e.vm.mutator.propagated_escape.take() {
+        e.escape = Some(escape);
+        e.escape_hooked = std::mem::take(&mut e.vm.mutator.propagated_escape_hooked);
+        e.failed_eval_depth = e.vm.mutator.propagated_eval_depth.take();
+    } else if error == "native stack exhausted while compiling Lisp" {
+        native_stack_failure(e, &error);
+    } else {
+        if let Some((condition, data)) = e.vm.primitive_condition(p, start, argc, &error) {
+            e.escape = Some(Escape::Signal(condition, data));
+        }
+        e.error = Some(error);
     }
 }

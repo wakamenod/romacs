@@ -328,33 +328,6 @@ impl Leaf<'_> {
         }
     }
 
-    /// GNU p->tick = ++process_tick.
-    pub(crate) fn process_tick(&mut self, proc: Value) {
-        self.vm.subprocesses.tick += 1;
-        let tick = self.vm.subprocesses.tick;
-        self.process_mut(proc).tick = tick;
-    }
-    /// status_notify's per-process test: true, and acknowledged, when PROC's
-    /// tick moved.
-    pub(crate) fn process_changed(&mut self, proc: Value, incidental: bool) -> bool {
-        let p = self.process_mut(proc);
-        if p.tick == p.update_tick || (incidental && self.defer_notification(proc)) {
-            return false;
-        }
-        let p = self.process_mut(proc);
-        p.update_tick = p.tick;
-        true
-    }
-    pub(crate) fn process_ticks_pending(&self) -> bool {
-        self.vm.subprocesses.tick != self.vm.subprocesses.update_tick
-    }
-    pub(crate) fn process_ticks_acknowledge(&mut self) {
-        self.vm.subprocesses.update_tick = self.vm.subprocesses.tick;
-    }
-    /// Make the global tick pending again, no process's own tick moved.
-    pub(crate) fn process_ticks_raise(&mut self) {
-        self.vm.subprocesses.tick += 1;
-    }
     /// status_notify after the drain: update the status, deactivate or
     /// remove a finished process, and return the sentinel's message.
     pub(crate) fn process_status_finish(&mut self, proc: Value) -> Out {
@@ -410,6 +383,20 @@ impl Leaf<'_> {
         }
     }
 
+    /// Avoid entering Lisp for an idle pipe. Use the same interests as
+    /// the zero-time select, including connects, writes and internal TLS
+    /// buffers. Leave errors and ready events to the full pass.
+    pub(crate) fn process_channels_quiet(&mut self) -> bool {
+        let (fds, owners) = self.select_set(Value::NIL, false, Value::NIL, None, true);
+        self.decrypted(&owners).is_empty() && sp::poll_now(&fds).is_ok_and(|events| events.iter().all(|&event| event == 0))
+    }
+
+    fn decrypted(&mut self, owners: &[(Value, Wake)]) -> Vec<Value> {
+        owners.iter().filter(|(_, w)| matches!(w, Wake::Read)).map(|(p, _)| *p)
+            .filter(|&p| self.channel_mut(p).and_then(|c| c.tls.as_deref_mut()).is_some_and(|s| s.active && s.plaintext_pending()))
+            .collect()
+    }
+
     /// One pass of wait_reading_process_output's select, up to its wait:
     /// reap, and answer at once, or say what to wait on (`process_select_finish'
     /// then reads the wait). The answer is the process whose channel is
@@ -423,16 +410,8 @@ impl Leaf<'_> {
     /// events end it with `input', unread, for read_char to handle.
     pub(crate) fn process_select_prepare(&mut self, wait_proc: Value, just_this: bool, seconds: Option<f64>,
                                          read_kbd: bool, send_proc: Value, shared: Option<RawFd>) -> Result<Select> {
-        // Reaping closes a child's pidfd and stops reading it, so nothing
-        // would wake the poll for its status change: hand that change to
-        // status_notify before blocking, as GNU's SIGCHLD wakeup does.
-        let tick = self.vm.subprocesses.tick;
-        self.reap_children();
-        if self.vm.subprocesses.tick != tick {
-            self.vm.subprocesses.activity += 1;
-            return Ok(Select::Answer(Value::TRUE));
-        }
-        let (mut fds, owners) = self.select_set(wait_proc, just_this, send_proc, shared);
+        if self.reaped_status() { return Ok(Select::Answer(Value::TRUE)); }
+        let (mut fds, owners) = self.select_set(wait_proc, just_this, send_proc, shared, self.vm.process_turn());
         if read_kbd {
             for fd in self.vm.keyboard_notify_fds().into_iter().flatten() {
                 fds.push((fd, libc::POLLIN));
@@ -443,9 +422,7 @@ impl Leaf<'_> {
         }
         // Records a TLS session already decrypted wake no descriptor
         // (gnutls_record_check_pending in wait_reading_process_output).
-        let decrypted: Vec<Value> = owners.iter().filter(|(_, w)| matches!(w, Wake::Read)).map(|(p, _)| *p)
-            .filter(|&p| self.channel_mut(p).and_then(|c| c.tls.as_deref_mut()).is_some_and(|s| s.active && s.plaintext_pending()))
-            .collect();
+        let decrypted = self.decrypted(&owners);
         if !decrypted.is_empty() {
             self.vm.subprocesses.activity += 1;
             return self.process_select_ready(decrypted, Vec::new()).map(Select::Answer);
@@ -484,7 +461,7 @@ impl Leaf<'_> {
             }
         }
         let named = self.process_read_fd(wait_proc);
-        let (fds, owners) = self.select_set(wait_proc, just_this, send_proc, named);
+        let (fds, owners) = self.select_set(wait_proc, just_this, send_proc, named, self.vm.process_turn());
         let ready: Vec<i16> = if waited.starts_with(&fds) {
             revents[..fds.len()].to_vec()
         } else {
@@ -542,7 +519,7 @@ impl Leaf<'_> {
     /// WAIT_PROC's alone when JUST_THIS, else every process's.
     /// Only SEND_PROC polls its own `Writer::Send` queue. Only a parking
     /// wait naming the same process can share a parked wait's wake.
-    fn select_set(&mut self, wait_proc: Value, just_this: bool, send_proc: Value, shared: Option<RawFd>) -> SelectSet {
+    fn select_set(&mut self, wait_proc: Value, just_this: bool, send_proc: Value, shared: Option<RawFd>, idle: bool) -> SelectSet {
         let mut fds: Vec<(RawFd, i16)> = Vec::new();
         let mut owners: Vec<(Value, Wake)> = Vec::new();
         let candidates = if wait_proc != Value::NIL && just_this { vec![wait_proc] } else { self.process_values() };
@@ -578,7 +555,7 @@ impl Leaf<'_> {
         }
         fds.into_iter().zip(owners).filter(|((fd, _), (proc, wake))| {
             (Some(*fd) == shared || !self.vm.held_by_parked_turn(*fd))
-                && (!matches!(wake, Wake::Read) || *proc == wait_proc || *proc == send_proc || self.output_holder(*proc).is_none())
+                && (!matches!(wake, Wake::Read) || *proc == wait_proc || *proc == send_proc || self.output_holder(*proc, idle).is_none())
         }).unzip()
     }
     /// What the wait selected: a finished connection, else the readable
@@ -1191,12 +1168,12 @@ impl Leaf<'_> {
         Ok(self.list(&[local, remote, port]))
     }
     /// A local (Unix domain) socket at PATH: the socket, the remote address
-    /// a client connects to, and no further addresses.
+    /// a client connects to, and no further addresses. A PATH past `sun_path` is too long to bind or reach.
     fn local_socket(&mut self, server: bool, nowait: bool, path: &[u8], contact: Value) -> Result<Made> {
         use crate::host::LOCAL_SOCKET_PATH_MAX;
         use std::os::unix::ffi::OsStrExt;
         let file = std::path::Path::new(std::ffi::OsStr::from_bytes(path));
-        if server && path.len() > LOCAL_SOCKET_PATH_MAX {
+        if path.len() > LOCAL_SOCKET_PATH_MAX {
             return Err(Fault::Error(format!("Service name too long: {} ({} bytes, maximum {LOCAL_SOCKET_PATH_MAX})",
                                             file.display(), path.len())));
         }
@@ -1408,7 +1385,8 @@ impl Vm {
     /// poll events it waits for: what an owner's loop waits on beside its
     /// spawner (`romacs--isolate-wait`).
     pub(crate) fn process_fds(&mut self) -> Vec<(RawFd, i16)> {
-        Leaf::new(self).select_set(Value::NIL, false, Value::NIL, None).0
+        let idle = self.process_turn();
+        Leaf::new(self).select_set(Value::NIL, false, Value::NIL, None, idle).0
     }
 
     /// The descriptors the command loop's idle wait watches with the
@@ -1416,7 +1394,13 @@ impl Vm {
     /// (process.c:5358), each with the poll events it waits for.  They stay
     /// open while the VM runs no Lisp.
     pub fn process_wait_fds(&mut self) -> Vec<(RawFd, i16)> {
-        let mut fds = self.process_fds();
+        // The host also watches parked turns' polls. Only include channels
+        // the idle pass can actually service here.
+        self.input_wait_fds(true)
+    }
+
+    pub(crate) fn input_wait_fds(&mut self, idle: bool) -> Vec<(RawFd, i16)> {
+        let mut fds = Leaf::new(self).select_set(Value::NIL, false, Value::NIL, None, idle).0;
         // The isolates' sockets and workers' pidfds wake the same wait,
         // and so do file notification events, the keyboard's.
         fds.extend(self.isolate_fds());

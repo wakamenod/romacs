@@ -28,6 +28,7 @@
 (require 'cl-lib)
 (require 'server)
 (require 'romacs-mcp)
+(require 'romacs-service-socket)
 
 (defgroup romacs-server nil
   "Server-first Romacs sessions."
@@ -84,11 +85,36 @@ any more is unlinked at once.")
       (if previous (aset previous 1 next) (setq romacs-server--order next))
       (if next (aset next 0 previous) (setq romacs-server--order-last previous)))))
 
+(defun romacs-server--runtime-directory ()
+  "The directory the native sockets live under: `$XDG_RUNTIME_DIR', else
+/tmp/romacsUID, as the client, the keeper and romacs-mcp name it.  Not
+under `$TMPDIR': macOS's is long, and a socket's name must fit in 104
+bytes."
+  (or (getenv "XDG_RUNTIME_DIR")
+      (format "/tmp/romacs%d" (user-uid))))
+
 (defun romacs-server-directory (name)
   "The private directory of server NAME's native socket."
-  (expand-file-name (concat "romacs/" name "/")
-                    (or (getenv "XDG_RUNTIME_DIR")
-                        (format "/tmp/romacs%d" (user-uid)))))
+  (expand-file-name (concat "romacs/" name "/") (romacs-server--runtime-directory)))
+
+(defun romacs-server--make-directory (name)
+  "Make server NAME's directory and return it.  Under `$XDG_RUNTIME_DIR',
+the system's private directory, it is made with its parents and given
+mode 700.  Elsewhere each directory from /tmp/romacsUID down is made, or
+checked, as this user's own with mode 700
+\(`romacs-service-ensure-private-dir'), as another user may have made
+one first in /tmp.  They are checked where /tmp's own links lead (on
+macOS /tmp is /private/tmp), the same directories the sockets' names
+reach."
+  (let ((directory (romacs-server-directory name)))
+    (if (getenv "XDG_RUNTIME_DIR")
+        (progn (make-directory directory t)
+               (set-file-modes directory #o700))
+      (let* ((base (expand-file-name (format "romacs%d" (user-uid)) (file-truename "/tmp")))
+             (servers (expand-file-name "romacs" base)))
+        (dolist (dir (list base servers (expand-file-name name servers)))
+          (romacs-service-ensure-private-dir dir))))
+    directory))
 
 ;;; Native waiters
 
@@ -414,9 +440,7 @@ beside its build.json), or nil."
 ;;;###autoload
 (defun romacs-server-start (name)
   "Serve this session as NAME: the native socket, and GNU's for emacsclient."
-  (let ((directory (romacs-server-directory name)))
-    (make-directory directory t)
-    (set-file-modes directory #o700)
+  (let ((directory (romacs-server--make-directory name)))
     (setq romacs-server-name name)
     (romacs-mcp-register-method "romacs/frame" #'romacs-server--frame)
     (romacs-mcp-register-method "romacs/eval" #'romacs-server--eval)

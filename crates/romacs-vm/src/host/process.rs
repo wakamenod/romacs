@@ -11,9 +11,10 @@ use std::process::Command;
 
 use super::blocking::blocking;
 use super::env::LAUNCH_MARKERS;
+#[cfg(target_os = "linux")]
 use super::fs::read_to_string;
 use super::record::{
-    Fact, building, capturing, encoded, errno, gate, host_fact, is_baked_system_name, p_read, path_json, pinned_pid, record, sha256,
+    Fact, building, capturing, encoded, errno, gate, host_fact, is_baked_system_name, p_read, path_json, pinned_pid, record,
 };
 use super::sys::{self, Passwd};
 use super::{bytes, os};
@@ -70,10 +71,11 @@ pub fn uid() -> u32 {
 
 /// Die with PARENT: SIGTERM when the thread that started this process
 /// ends, and exit now if PARENT is gone already. A child of a session
-/// thread then never outlives the session.
+/// thread then never outlives the session. macOS has no death signal, so
+/// there only a parent gone already is noticed.
 // HOST(escape): sets the kernel's death signal and may exit: a process attribute the host keeps
 pub fn die_with_parent(parent: u32) {
-    let _ = rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::TERM));
+    let _ = super::platform::parent_death_signal(rustix::process::Signal::TERM);
     if std::os::unix::process::parent_id() != parent {
         std::process::exit(1);
     }
@@ -113,7 +115,7 @@ pub fn lower_priority(priority: Priority) {
 pub fn set_thread_name(name: &str) -> io::Result<()> {
     gate(|| "thread-name".into())?;
     let name = std::ffi::CString::new(name).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    rustix::thread::set_name(&name).map_err(os)
+    sys::set_thread_name(&name)
 }
 
 // HOST(pure): a process, user or system query
@@ -163,7 +165,7 @@ pub fn user_by_name(name: &CStr, buffer: usize) -> Result<Passwd, i32> {
 fn user_db(key: Json, result: &Result<Passwd, i32>) {
     if building() {
         let result = match result {
-            Ok(p) => json!(sha256(&[Some(p.uid.to_string().as_bytes()), p.name.as_deref(), Some(&p.gecos), p.dir.as_deref()].map(|f| f.map(<[u8]>::to_vec)).iter()
+            Ok(p) => json!(crate::digest::sha256_hex(&[Some(p.uid.to_string().as_bytes()), p.name.as_deref(), Some(&p.gecos), p.dir.as_deref()].map(|f| f.map(<[u8]>::to_vec)).iter()
                 .flat_map(|f| f.as_ref().map_or(vec![0xff], |f| [f.as_slice(), &[0]].concat())).collect::<Vec<u8>>())),
             Err(status) => json!({"status": status}),
         };
@@ -204,7 +206,7 @@ pub fn account_names(groups: bool) -> Vec<Vec<u8>> {
     let _walk = WALK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let names = blocking("account-names", "block", || sys::account_names(groups));
     if building() {
-        record("user-db", json!({"key": if groups { "groups" } else { "users" }, "result": sha256(&names.join(&0))}));
+        record("user-db", json!({"key": if groups { "groups" } else { "users" }, "result": crate::digest::sha256_hex(&names.join(&0))}));
     }
     names
 }
@@ -215,7 +217,7 @@ pub fn account_names(groups: bool) -> Vec<Vec<u8>> {
 /// unsafe syscall. HOSTNAME and DNS are not consulted.
 // HOST(pure): a process, user or system query
 pub fn system_name() -> io::Result<String> {
-    let result = std::fs::read_to_string("/proc/sys/kernel/hostname");
+    let result = super::platform::hostname();
     if building() {
         if is_baked_system_name() && capturing() {
             p_read(Fact::SystemName, "system-name".into());
@@ -247,7 +249,7 @@ pub fn processors(set: Processors) -> u64 {
 fn count_processors(set: Processors) -> u64 {
     let name = match set {
         Processors::Current => {
-            let count = rustix::thread::sched_getaffinity(None).map_or(0, |cpus| cpus.count());
+            let count = super::platform::affinity_count().unwrap_or(0);
             if count > 0 { return u64::from(count); }
             libc::_SC_NPROCESSORS_ONLN
         }
@@ -326,15 +328,17 @@ pub fn kill(pid: i32, signal: i32) -> io::Result<()> {
     sys::kill(pid, signal)
 }
 
-/// A pidfd for PID, readable once it exits.
+/// A pidfd for PID, readable once it exits: on macOS a kqueue watching
+/// its exit (`romacs_keeper::spawn::Pidfd`).
 // HOST(acquisition): a pidfd: a descriptor made
 pub fn pidfd_open(pid: i32) -> Option<OwnedFd> {
     gate(|| format!("pidfd {pid}")).ok()?;
-    rustix::process::pidfd_open(rustix::process::Pid::from_raw(pid)?, rustix::process::PidfdFlags::empty()).ok()
+    romacs_keeper::spawn::Pidfd::open(pid).ok().map(OwnedFd::from)
 }
 
 /// The process umask, from /proc/self/status (GNU reads it once at
 /// startup, fileio.c realmask).
+#[cfg(target_os = "linux")]
 // HOST(pure): a process, user or system query
 pub fn umask() -> io::Result<u32> {
     let status = read_to_string("/proc/self/status")?;
@@ -343,25 +347,40 @@ pub fn umask() -> io::Result<u32> {
     crate::host_calls::counted("umask", || mask)
 }
 
+/// The process umask (GNU reads it once at startup, fileio.c realmask).
+#[cfg(target_os = "macos")]
+// HOST(pure): a process, user or system query
+pub fn umask() -> io::Result<u32> {
+    let mask = super::platform::umask();
+    crate::host_calls::counted("umask", || mask)
+}
+
 /// umask(2): replace the process's file mode creation mask with MASK.
 // HOST(escape): the umask (`set-default-file-modes`)
 pub fn set_umask(mask: u32) {
-    rustix::process::umask(rustix::fs::Mode::from_raw_mode(mask));
+    super::platform::set_umask(mask);
 }
 
 /// Name this process NAME (the kernel keeps 15 bytes): its thread-group
 /// leader's name, the one `ps` and `pgrep` show, from any of its threads.
+/// macOS names a process only by its executable, so there the name goes to
+/// the calling thread, as samples and crash reports show it, at best.
 // HOST(escape): a name `ps` shows: others observe it
 pub fn set_process_name(name: &str) -> io::Result<()> {
     gate(|| "process-name".into())?;
-    std::fs::write("/proc/self/comm", name)
+    if cfg!(target_os = "linux") {
+        std::fs::write("/proc/self/comm", name)
+    } else {
+        let _ = std::ffi::CString::new(name).map(|name| sys::set_thread_name(&name));
+        Ok(())
+    }
 }
 
 /// `emacs_pipe`: a close-on-exec pipe (read end, write end).
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
 pub fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     gate(|| "pipe".into())?;
-    rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).map_err(os)
+    super::platform::pipe(false).map_err(os)
 }
 
 /// The SIGTERM or SIGHUP noted and not yet taken, else 0.
@@ -469,17 +488,15 @@ pub fn daemon() -> Option<&'static str> {
 /// A close-on-exec, nonblocking eventfd: a wakeup counter no file names.
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
 pub fn eventfd() -> io::Result<OwnedFd> {
-    use rustix::event::EventfdFlags;
     gate(|| "eventfd".into())?;
-    rustix::event::eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).map_err(os)
+    super::platform::wake_fd()
 }
 
 /// allocate_pty with posix_openpt: the master and the slave's name.
 // HOST(acquisition): a pipe, socket pair, eventfd or pty: a descriptor made
 pub fn allocate_pty() -> io::Result<(OwnedFd, Vec<u8>)> {
-    use rustix::pty::OpenptFlags;
     gate(|| "pty".into())?;
-    let master = rustix::pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC).map_err(os)?;
+    let master = super::platform::openpt().map_err(os)?;
     rustix::pty::grantpt(&master).and_then(|()| rustix::pty::unlockpt(&master)).map_err(os)?;
     let name = rustix::pty::ptsname(&master, Vec::with_capacity(64)).map_err(os)?;
     Ok((master, name.into_bytes()))
@@ -564,8 +581,10 @@ pub fn foreign(what: impl FnOnce() -> String) -> io::Result<()> {
     gate(|| format!("foreign {}", what()))
 }
 
-// sockaddr_un's sun_path holds the name and its NUL.
-pub(crate) const LOCAL_SOCKET_PATH_MAX: usize = 107;
+// sockaddr_un's sun_path holds the name and its NUL: 107 bytes of name on
+// Linux, 103 on macOS.
+pub(crate) const LOCAL_SOCKET_PATH_MAX: usize =
+    std::mem::size_of::<libc::sockaddr_un>() - std::mem::offset_of!(libc::sockaddr_un, sun_path) - 1;
 
 /// A listening local (Unix domain) stream socket bound to PATH.
 // HOST(acquisition): a socket: a listener or a connection
@@ -596,8 +615,7 @@ pub fn connect_local_nonblocking(path: &Path) -> io::Result<OwnedFd> {
 /// connected or (EINPROGRESS, or EINTR, which leaves a nonblocking connect
 /// in progress) connecting.
 fn connect_in_progress(family: rustix::net::AddressFamily, address: &impl rustix::net::addr::SocketAddrArg) -> io::Result<OwnedFd> {
-    use rustix::net::{SocketFlags, SocketType};
-    let socket = rustix::net::socket_with(family, SocketType::STREAM, SocketFlags::NONBLOCK | SocketFlags::CLOEXEC, None).map_err(os)?;
+    let socket = super::platform::socket(family, rustix::net::SocketType::STREAM, true).map_err(os)?;
     match rustix::net::connect(&socket, address) {
         Ok(()) | Err(rustix::io::Errno::INPROGRESS | rustix::io::Errno::INTR) => Ok(socket),
         Err(error) => Err(os(error)),
@@ -612,7 +630,7 @@ fn connect_in_progress(family: rustix::net::AddressFamily, address: &impl rustix
 // HOST(acquisition): a socket: a listener or a connection
 pub fn accept(listener: std::os::fd::BorrowedFd<'_>) -> io::Result<(OwnedFd, Option<rustix::net::SocketAddrAny>)> {
     gate(|| format!("accept on {}", std::os::fd::AsRawFd::as_raw_fd(&listener)))?;
-    Ok(rustix::net::acceptfrom_with(listener, rustix::net::SocketFlags::CLOEXEC)?)
+    Ok(super::platform::accept(listener)?)
 }
 
 /// connect_network_socket's nonblocking connect: a close-on-exec stream
@@ -667,4 +685,45 @@ pub fn keeper_reconnect(client: &mut romacs_keeper::Client) -> Result<(), String
 pub fn keeper_exec(client: &mut romacs_keeper::Client, program: &Path) -> Result<(), String> {
     gate(|| format!("keeper {} exec {}", bytes(client.path()), bytes(program))).map_err(|e| e.to_string())?;
     client.exec(program)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LOCAL_SOCKET_PATH_MAX;
+
+    /// The longest local socket name is `sun_path`'s, less its NUL.
+    #[test]
+    fn a_local_socket_name_fits_sun_path() {
+        assert_eq!(LOCAL_SOCKET_PATH_MAX, if cfg!(target_os = "macos") { 103 } else { 107 });
+    }
+
+    /// A local socket's name past `sun_path` is "Service name too long" to a
+    /// server, a client and a client that does not wait alike; one that
+    /// fits is bound and reached.
+    #[test]
+    fn a_local_socket_name_past_sun_path_is_too_long() {
+        let dir = std::path::PathBuf::from(format!("/tmp/romacs-sun-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = |n: usize| { let d = dir.to_str().unwrap(); format!("{d}/{}", "a".repeat(n - d.len() - 1)) };
+        let mut vm = crate::Vm::new();
+        vm.install_lisp_prelude().unwrap();
+        let mut made = |args: &str, path: &str| vm.eval_source(&format!(
+            r#"(condition-case e (progn (make-network-process :name "t" :family 'local :service {path:?} :noquery t {args}) 'made)
+                 (error (if (string-match "\\`Service name too long" (car (cdr e))) 'too-long e)))"#))
+            .and_then(crate::Local::display).unwrap();
+        let (fits, past) = (name(LOCAL_SOCKET_PATH_MAX), name(LOCAL_SOCKET_PATH_MAX + 1));
+        let shown = [made(":server t", &past), made("", &past), made(":nowait t", &past), made(":server t", &fits), made("", &fits)];
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(shown.map(|s| s), ["too-long", "too-long", "too-long", "made", "made"].map(String::from));
+    }
+    /// macOS names the calling thread, at best, and never refuses: a
+    /// forked child that names itself goes on.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn naming_the_process_never_refuses() {
+        std::thread::spawn(|| {
+            assert!(super::set_process_name("romacs-worker").is_ok());
+            assert!(super::set_process_name("no\0name").is_ok());
+        }).join().unwrap();
+    }
 }

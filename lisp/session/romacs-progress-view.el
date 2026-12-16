@@ -20,7 +20,7 @@
 
 (declare-function romacs-popup-show "romacs-popup" (kind buffer &rest args))
 (declare-function romacs-popup-hide "romacs-popup" (buffer))
-(declare-function romacs-layer--root-frame "romacs-layer" ())
+(declare-function romacs-chrome-root-frame "romacs-chrome" (&optional frame-or-window))
 
 (defvar romacs-progress-state)
 
@@ -105,7 +105,7 @@ in the order they first reported."
 corner; hide it a while after the last one ended.  The menus' library
 loads here, not with this one, which a start may load early."
   (require 'romacs-popup)
-  (let* ((root (romacs-layer--root-frame))
+  (let* ((root (romacs-chrome-root-frame))
          (room (max 24 (min 80 (- (frame-width root) 8))))
          (steps (romacs-progress-view--steps))
          (lines (mapcar (lambda (entry) (romacs-progress-view--line (car entry) (cdr entry) room)) steps))

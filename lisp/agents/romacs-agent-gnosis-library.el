@@ -89,8 +89,8 @@ A nil TAG or TITLE matches every source; both compare ignoring case."
   "Answer the sources matching ARGUMENTS' optional tag and title, up to limit.
 Each answers its index status, asked for the page of sources at once."
   (romacs-agent-gnosis-library--need 'gnosis-library 'gnosis-library-index)
-  (let* ((tag (romacs-agent-gnosis--arg arguments "tag"))
-         (title (romacs-agent-gnosis--arg arguments "title"))
+  (let* ((tag (romacs-mcp-arg arguments "tag"))
+         (title (romacs-mcp-arg arguments "title"))
          (limit (or (romacs-agent-gnosis--pos-limit arguments) romacs-agent-gnosis-library--list-limit))
          (found (seq-filter (lambda (source) (romacs-agent-gnosis-library--matches-p source tag title))
                             (gnosis-library-sources)))

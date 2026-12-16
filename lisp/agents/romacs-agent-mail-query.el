@@ -34,11 +34,6 @@
     ("unmute"      nil          ("muted")))
   "Tag workflow presets mapping action names to (ADD REMOVE) tag lists.")
 
-(defun romacs-agent-mail--arg (arguments name)
-  "Return ARGUMENTS field NAME, converting JSON `:null' to nil."
-  (let ((value (gethash name arguments)))
-    (unless (eq value :null) value)))
-
 (defun romacs-agent-mail--bool-arg (arguments name)
   "Return ARGUMENTS boolean field NAME as `t', `:false', or nil when absent."
   (let ((value (gethash name arguments :absent)))
@@ -49,7 +44,7 @@
 (defun romacs-agent-mail--string-list (arguments name)
   "Return ARGUMENTS field NAME as a list of nonempty strings.
 Accepts a single string or an array of strings; nil when absent."
-  (let ((value (romacs-agent-mail--arg arguments name)))
+  (let ((value (romacs-mcp-arg arguments name)))
     (cond
      ((null value) nil)
      ((stringp value)
@@ -64,7 +59,7 @@ Accepts a single string or an array of strings; nil when absent."
 
 (defun romacs-agent-mail--int-list (arguments name)
   "Return ARGUMENTS field NAME as a list of integers, or nil when absent."
-  (let ((value (romacs-agent-mail--arg arguments name)))
+  (let ((value (romacs-mcp-arg arguments name)))
     (cond
      ((null value) nil)
      ((integerp value) (list value))
@@ -124,7 +119,7 @@ Accepts a single string or an array of strings; nil when absent."
 
 (defun romacs-agent-mail--nonempty-arg (arguments name)
   "Return trimmed nonempty string field NAME from ARGUMENTS, or nil."
-  (let ((val (romacs-agent-mail--arg arguments name)))
+  (let ((val (romacs-mcp-arg arguments name)))
     (when (stringp val)
       (let ((trimmed (string-trim val)))
         (unless (string-empty-p trimmed) trimmed)))))
@@ -160,7 +155,7 @@ FOLDERS is the list of known daemon folders used to expand `account'."
 
 (defun romacs-agent-mail--action-tags (arguments)
   "Resolve `action', `add', and `remove' in ARGUMENTS to (ADD . REMOVE)."
-  (let* ((action (romacs-agent-mail--arg arguments "action"))
+  (let* ((action (romacs-mcp-arg arguments "action"))
          (preset (when action
                    (or (assoc action romacs-agent-mail--action-presets)
                        (user-error "Unknown mail_tag action %S; expected one of: %s"

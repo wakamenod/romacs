@@ -42,7 +42,6 @@ pub(crate) enum Effect {
 
 /// Every way a leaf may fail. Each maps to GNU's condition AND data, so no
 /// primitive formats a string that `route_escape` must later guess from.
-#[allow(dead_code)]
 pub(crate) enum Fault {
     /// `(wrong-type-argument PREDICATE VALUE)`, GNU `wrong_type_argument`.
     Wrong(&'static str, Value),
@@ -114,10 +113,11 @@ pub(crate) enum Step {
     /// The command loop's idle collection there (`Vm::collect_garbage_until_key'):
     /// t when it collected, nil when held or abandoned for a key press.
     CollectIdle,
-    /// An ordinary poll of the engine at the next instruction, nil returned:
-    /// a collection due, a job's memory, a collection's aftermath through the
-    /// gate, a quit (`threaded::poll_resume').
+    /// Poll for collection, job memory, aftermath and quit (`threaded::poll_resume`).
     Safepoint,
+    /// Continue a top-level walk under a fresh collection permission.
+    ResumeLoad { unwinding: bool },
+    RetryLoad,
     /// Return this value from the primitive.
     Done(Value),
     /// Establish non-unwinding signal handlers for the dynamic extent of BODY.
@@ -175,9 +175,8 @@ pub(crate) struct Protect {
     /// when the last is `Done` the escape goes on, unless one the cleanup
     /// made replaced it.
     pub(crate) unwound: Option<Then>,
-    /// Whether the call's activation is one GNU counts no eval level for:
-    /// Lisp's `eval''s request (`threaded::count_level`).
-    pub(crate) free_level: bool,
+    /// Eval depth and backtrace ownership for the call.
+    pub(crate) frame: crate::step_call::CallFrame,
 }
 /// What a protected call establishes around its call, outermost first, as
 /// `(catch TAG (condition-case nil (handler-bind-1 F '(t) BIND) CATCHES))`
@@ -229,15 +228,15 @@ pub(crate) type LeafBody = fn(&mut Leaf<'_>, &[Value]) -> Out;
 /// returns whether it signalled.
 pub(crate) type ReaderBody = for<'r, 'm, 'b, 'g> fn(ReadCall<'r, 'm, 'b, 'g>) -> bool;
 /// A reading primitive's call (`Body::Reader`): orchestration over the VM
-/// under GC, its engine's permission. Its ARGC arguments stay in the engine's
-/// registers from START (`code_suspended` keeps them in place), and its
-/// outcome goes to OUT, a frame of three (`land`).
+/// under GC. Its ARGC arguments stay in registers from START. OUT holds
+/// the result (`land`), or TIMEOUT requests a wait without taking a key.
 pub(crate) struct ReadCall<'r, 'm, 'b, 'g> {
     pub m: &'r mut crate::brand::Mx<'m, 'b, Vm>,
     pub gc: crate::brand::Gc<'g, 'b>,
     pub start: usize,
     pub argc: usize,
     pub out: &'r crate::gc::RootFrame,
+    pub timeout: &'r mut Option<f64>,
 }
 /// A reading primitive's OUTCOME, written where its caller reads it: the value
 /// first in OUT, or a signal's condition and data after it. The condition
@@ -293,7 +292,6 @@ mod leaf {
     pub(crate) struct Leaf<'a> {
         vm: &'a mut Vm,
     }
-    #[allow(dead_code)]
     /// The encoding facts and annotations a concat source already holds.
     pub(crate) struct ConcatPart<'a> {
         pub(crate) bytes: &'a [u8],
@@ -2262,7 +2260,7 @@ mod leaf {
     mod gnutls;
     pub(crate) use process::{CallOutput, CallSpec, Select, Target, strerror};
     pub(crate) use call_process_wait::call_process;
-    #[cfg(test)]
+    #[cfg(test)] #[cfg_attr(target_os = "macos", expect(unused_imports, reason = "the tests that reap a child are Linux's"))]
     pub(crate) use call_process_wait::{ChildEnd, call_process_reap, call_process_stop, wait_child};
     mod random;
     mod labeled_restrictions;
@@ -3036,7 +3034,7 @@ mod tests {
             Body::Reader(_) => unreachable!("the arity fixtures declare no reading primitive"),
             Body::Call(f) => match f(&mut cx, args)? {
                 Step::Done(v) => Ok(v),
-                Step::Call { .. } | Step::Protected { .. } | Step::Again { .. } | Step::Handle { .. } | Step::Park { .. } | Step::Collect | Step::CollectIdle | Step::Safepoint => panic!("expected immediate test result"),
+                Step::Call { .. } | Step::Protected { .. } | Step::Again { .. } | Step::Handle { .. } | Step::Park { .. } | Step::Collect | Step::CollectIdle | Step::Safepoint | Step::ResumeLoad { .. } | Step::RetryLoad => panic!("expected immediate test result"),
             },
         }
     }

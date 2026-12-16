@@ -132,7 +132,7 @@ FRAME is FOCUSED-FRAME (by default `romacs-floater-focused-frame')."
   "Focus the root frame of ANCHOR, a window, or of FRAME when it is shown,
 and select ANCHOR when it is shown and, OWNER given, shows OWNER.  A dead
 or invisible frame is never selected."
-  (let ((root (romacs-layer-root-frame (if (window-live-p anchor) anchor (and (frame-live-p frame) frame)))))
+  (let ((root (romacs-chrome-root-frame (if (window-live-p anchor) anchor (and (frame-live-p frame) frame)))))
     (when (romacs-floater-frame-shown-p root)
       (select-frame-set-input-focus root)
       (when (and (romacs-floater-window-shown-p anchor)

@@ -20,7 +20,9 @@ fn tree_copy(root: &Path) -> PathBuf {
     let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
     let copy = root.join("tree");
     std::fs::create_dir_all(&copy).unwrap();
-    let copied = Command::new("cp").args(["-a", "--reflink=auto"]).arg(tree.join("lisp")).arg(tree.join("etc")).arg(&copy)
+    // macOS's cp clones with -c, falling back to a copy, as GNU's --reflink=auto does.
+    let clone = if cfg!(target_os = "macos") { "-c" } else { "--reflink=auto" };
+    let copied = Command::new("cp").args(["-a", clone]).arg(tree.join("lisp")).arg(tree.join("etc")).arg(&copy)
         .status().unwrap();
     assert!(copied.success());
     copy.canonicalize().unwrap()
@@ -89,6 +91,8 @@ fn an_unfinished_defun_in_a_site_file_is_said_at_that_file() {
     assert_eq!(said.len(), 1, "{stderr}");
     assert!(said[0].starts_with(&head) && said[0].contains("end-of-file"), "{stderr}");
 
+    // Linux's: the rest builds a world, which macOS does not have.
+    if cfg!(target_os = "macos") { return; }
     let store = root.join("worlds");
     let store = store.to_str().unwrap();
     let (ok, _, stderr) = run(&root, &tree, &["--world-store", store, "--world-build", "--batch"]);
@@ -150,6 +154,8 @@ fn the_error_that_escaped_is_said_not_one_caught_before_it() {
 
 /// An isolate worker restored from a world whose build noted an error says
 /// it, as a worker booted from source says the errors its boot meets.
+// Linux's: world images are written from the world arena, which macOS does not have (src/world/arena.rs).
+#[cfg(target_os = "linux")]
 #[test]
 fn an_isolate_worker_restored_from_a_world_says_its_noted_errors() {
     let root = std::env::temp_dir().join(format!("romacs-loadup-errors-isolate-{}", std::process::id()));

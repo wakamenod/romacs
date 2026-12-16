@@ -4,6 +4,10 @@
 //! earlier job's state, and exits; a spare is forked ahead; a changed
 //! preparation input retires the zygote; the kill and death paths settle
 //! futures and leave no process behind.
+
+// Linux's: worker VMs need `SOCK_SEQPACKET` and pidfds, and refuse to start elsewhere (src/host/isolate.rs).
+#![cfg(target_os = "linux")]
+
 use romacs_vm::Vm;
 
 fn vm() -> Vm {

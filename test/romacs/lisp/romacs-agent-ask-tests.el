@@ -69,6 +69,16 @@
         (romacs-agent-ask-close-all a)
         (should-not (buffer-live-p first))))))
 
+(ert-deftest romacs-agent-ask-turn-end-closes-layers ()
+  ;; A live turn's end puts its session's layers away.
+  (let* ((session (romacs-agent--make :id "cccccccc-0000-4000-8000-000000000003" :harness 'codex :title "c"))
+         (layer (romacs-agent-ask-open session "1:0" '(("C?" :options ("z"))))))
+    (unwind-protect
+        (progn
+          (run-hook-with-args 'romacs-agent-event-functions session '(:type done))
+          (should-not (buffer-live-p layer)))
+      (when (buffer-live-p layer) (kill-buffer layer)))))
+
 (ert-deftest romacs-agent-ask-size-wraps-long-text ()
   ;; As wide as its longest line, at most the room it has; as tall as
   ;; its lines wrapped there.

@@ -88,11 +88,6 @@ page id to the agent that opened it (`romacs-agent-browser--caller').")
 
 ;;;; Checking (pure)
 
-(defun romacs-agent-browser--arg (arguments name)
-  "ARGUMENTS' NAME, JSON null as nil."
-  (let ((value (gethash name arguments)))
-    (unless (eq value :null) value)))
-
 (defun romacs-agent-browser--check-act (action ref text fill question)
   "Refuse an act ACTION on the element REF with TEXT, after FILL, a vector
 of [REF VALUE] pairs or nil, answering a question as QUESTION says, that
@@ -137,7 +132,7 @@ and ACTION, not ACTED, still to do; nil when it stopped nothing."
 word, section, limit, offset and from; DEFAULT the include when they
 name none (a section's is text), nil for no read then; `none' when
 include is \"none\"."
-  (let* ((arg (lambda (name) (romacs-agent-browser--arg arguments name)))
+  (let* ((arg (lambda (name) (romacs-mcp-arg arguments name)))
          (find (let ((find (string-trim (or (funcall arg "find") "")))) (and (not (string-empty-p find)) find)))
          (section (funcall arg "section"))
          (limit (funcall arg "limit"))
@@ -228,7 +223,7 @@ connection, else nil."
   "The page ARGUMENTS name, or the one the user looks at; a dead one
 only when DEAD."
   (require 'romacs-browser-read)
-  (let* ((named (romacs-agent-browser--arg arguments "page"))
+  (let* ((named (romacs-mcp-arg arguments "page"))
          (page (or named (car (romacs-agent-browser--seen))
                    (user-error "The user is looking at no web page; give a page (browser_pages lists them)")))
          (state (and (romacs-agent-browser--buffer page) (romacs-agent-browser--state page))))
@@ -374,12 +369,12 @@ is in; the refs it gave stay."
   "Open the page ARGUMENTS name, in a hidden buffer unless shown."
   (require 'romacs-browser-read)
   (require 'romacs-browser-url)
-  (let* ((url (romacs-browser-url-from-input (romacs-agent-browser--arg arguments "url")))
+  (let* ((url (romacs-browser-url-from-input (romacs-mcp-arg arguments "url")))
          (read (romacs-agent-browser--read-options arguments nil))
          (buffer (generate-new-buffer " *agent web*"))
          (page (condition-case err (romacs-browser-open-page url buffer)
                  (error (kill-buffer buffer) (signal (car err) (cdr err))))))
-    (if (eq (romacs-agent-browser--arg arguments "show") t)
+    (if (eq (romacs-mcp-arg arguments "show") t)
         (progn (puthash page (romacs-agent-browser--caller) romacs-agent-browser--owners)
                (romacs-agent-browser--show page))
       (romacs-agent-browser--keep page buffer (romacs-agent-browser--caller)))
@@ -439,7 +434,7 @@ is in; the refs it gave stay."
   "Read the page ARGUMENTS name, optionally waiting for a find match."
   (let* ((page (romacs-agent-browser--page arguments))
          (read (romacs-agent-browser--read-options arguments (caar romacs-agent-browser--includes)))
-         (ms (or (romacs-agent-browser--arg arguments "waitMs") 0)))
+         (ms (or (romacs-mcp-arg arguments "waitMs") 0)))
     (when (eq read 'none) (user-error "include is what to read: none reads nothing"))
     (unless (and (natnump ms) (<= ms 10000)) (user-error "waitMs must be between 0 and 10000"))
     (cond ((zerop ms) (romacs-agent-browser--snapshot-answer page (romacs-browser-read page read)))
@@ -506,12 +501,12 @@ lines of the fields it set, and :note."
   "Fill the fields and do the act ARGUMENTS name, and answer once what it
 did is in."
   (let* ((page (romacs-agent-browser--page arguments))
-         (action (romacs-agent-browser--arg arguments "action"))
-         (ref (romacs-agent-browser--arg arguments "ref"))
-         (text (romacs-agent-browser--arg arguments "text"))
-         (files (romacs-agent-browser--files action (romacs-agent-browser--arg arguments "files")))
-         (fill (romacs-agent-browser--arg arguments "fill"))
-         (question (romacs-agent-browser--arg arguments "dialog")))
+         (action (romacs-mcp-arg arguments "action"))
+         (ref (romacs-mcp-arg arguments "ref"))
+         (text (romacs-mcp-arg arguments "text"))
+         (files (romacs-agent-browser--files action (romacs-mcp-arg arguments "files")))
+         (fill (romacs-mcp-arg arguments "fill"))
+         (question (romacs-mcp-arg arguments "dialog")))
     (romacs-agent-browser--check-act action ref text fill question)
     (let ((left (romacs-agent-browser--fill-steps fill))
           (presses (and (equal action "press") (romacs-agent-browser--presses text)))
@@ -548,8 +543,8 @@ did is in."
   "Load the URL ARGUMENTS name, or go back, forward or reload."
   (require 'romacs-browser-url)
   (let* ((page (romacs-agent-browser--page arguments))
-         (url (romacs-agent-browser--arg arguments "url"))
-         (go (romacs-agent-browser--arg arguments "go"))
+         (url (romacs-mcp-arg arguments "url"))
+         (go (romacs-mcp-arg arguments "go"))
          (read (romacs-agent-browser--read-options arguments nil))
          (state (romacs-browser-page-state page))
          (target (progn (romacs-agent-browser--check-move url go state)
@@ -599,7 +594,7 @@ result as one, waiting TIMEOUT seconds at most."
   (let* ((page (romacs-agent-browser--page arguments))
          (reply (romacs-agent-browser--call
                  page "Runtime.evaluate"
-                 (romacs-mcp--object "expression" (romacs-agent-browser--arg arguments "expression")
+                 (romacs-mcp--object "expression" (romacs-mcp-arg arguments "expression")
                                      "returnByValue" t "awaitPromise" t "userGesture" t)
                  10))
          (thrown (gethash "exceptionDetails" reply))
@@ -613,14 +608,14 @@ result as one, waiting TIMEOUT seconds at most."
 (defun romacs-agent-browser--cdp (arguments)
   "The result of the DevTools call ARGUMENTS give."
   (let ((page (romacs-agent-browser--page arguments)))
-    (romacs-agent-browser--call page (romacs-agent-browser--arg arguments "method")
-                                (or (romacs-agent-browser--arg arguments "params") (romacs-mcp--object))
+    (romacs-agent-browser--call page (romacs-mcp-arg arguments "method")
+                                (or (romacs-mcp-arg arguments "params") (romacs-mcp--object))
                                 10)))
 
 (defun romacs-agent-browser--close-pages (arguments)
   "The pages ARGUMENTS name to close, page or pages, each once and there."
-  (let ((one (romacs-agent-browser--arg arguments "page"))
-        (many (romacs-agent-browser--arg arguments "pages")))
+  (let ((one (romacs-mcp-arg arguments "page"))
+        (many (romacs-mcp-arg arguments "pages")))
     (cond ((and one many) (user-error "Give page or pages, not both"))
           (one (list (romacs-agent-browser--page arguments t)))
           ((not (and (vectorp many) (> (length many) 0) (seq-every-p #'natnump many)))
@@ -631,7 +626,7 @@ result as one, waiting TIMEOUT seconds at most."
 (defun romacs-agent-browser--close (arguments)
   "Close the page ARGUMENTS name, or the pages, and their buffers: none
 unless all are there."
-  (let ((many (romacs-agent-browser--arg arguments "pages"))
+  (let ((many (romacs-mcp-arg arguments "pages"))
         (pages (romacs-agent-browser--close-pages arguments)))
     (dolist (page pages)
       (when-let* ((buffer (romacs-agent-browser--buffer page))) (kill-buffer buffer))

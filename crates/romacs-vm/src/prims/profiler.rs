@@ -8,11 +8,11 @@ fn profiler_cpu_start(cx, sampling_interval: Value) {
 }}
 defsubr! { name = "profiler-cpu-stop", gnu = "profiler.c:489", effect = Global,
 fn profiler_cpu_stop(cx) {
-    Ok(truth(cx.profiler_cpu_stop()))
+    Ok(Value::from_bool(cx.profiler_cpu_stop()))
 }}
 defsubr! { name = "profiler-cpu-running-p", gnu = "profiler.c:524", effect = Reads,
 fn profiler_cpu_running_p(cx) {
-    Ok(truth(cx.profiler_cpu_running()))
+    Ok(Value::from_bool(cx.profiler_cpu_running()))
 }}
 defsubr! { name = "profiler-cpu-log", gnu = "profiler.c:533", effect = Global,
 fn profiler_cpu_log(cx) {
@@ -25,11 +25,11 @@ fn profiler_memory_start(cx) {
 }}
 defsubr! { name = "profiler-memory-stop", gnu = "profiler.c:622", effect = Global,
 fn profiler_memory_stop(cx) {
-    Ok(truth(cx.profiler_memory_stop()))
+    Ok(Value::from_bool(cx.profiler_memory_stop()))
 }}
 defsubr! { name = "profiler-memory-running-p", gnu = "profiler.c:635", effect = Reads,
 fn profiler_memory_running_p(cx) {
-    Ok(truth(cx.profiler_memory_running()))
+    Ok(Value::from_bool(cx.profiler_memory_running()))
 }}
 defsubr! { name = "profiler-memory-log", gnu = "profiler.c:644", effect = Global,
 fn profiler_memory_log(cx) {
@@ -37,7 +37,7 @@ fn profiler_memory_log(cx) {
 }}
 defsubr! { name = "function-equal", gnu = "profiler.c:680", effect = Reads,
 fn function_equal(cx, f1: Value, f2: Value) {
-    Ok(truth(cx.function_equal(f1, f2)))
+    Ok(Value::from_bool(cx.function_equal(f1, f2)))
 }}
 
 // The user-space instructions the evaluating thread has run since its first reading,
@@ -82,7 +82,3 @@ fn romacs_redisplay_since_mark(cx; optional mark: Value) {
         None => Ok(Value::NIL),
     }
 }}
-
-fn truth(b: bool) -> Value {
-    if b { Value::TRUE } else { Value::NIL }
-}

@@ -288,6 +288,11 @@ loop reports one (cmd_error), and the loop goes on."
       (romacs--file-notify-dispatch)
     ((debug t) (romacs--cmd-error data) t)))
 
-(provide 'inotify)
+;; inotify is the Linux kernel's, as the host says.  Elsewhere the
+;; `inotify-*' functions stay defined but their descriptor calls fail with
+;; ENOSYS, and filenotify.el, finding no feature, reports that it has no
+;; file notification library.
+(when (romacs--inotify-available-p)
+  (provide 'inotify))
 
 ;;; inotify.el ends here

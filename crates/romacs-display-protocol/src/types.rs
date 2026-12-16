@@ -327,17 +327,9 @@ impl Color {
 
     /// Convert this color from linear space back to sRGB.
     ///
-    /// Use at output boundaries that expect sRGB values, such as
-    /// the TTY rasterizer which emits 24-bit ANSI color codes
-    /// interpreted as sRGB by terminals. The GPU surface
-    /// (`Bgra8UnormSrgb`) handles this conversion automatically,
-    /// so only non-GPU outputs need it.
-    ///
-    /// Mirrors the architectural boundary in GNU Emacs where
-    /// face pixel values (sRGB) are emitted directly to the TTY
-    /// via terminfo `setab`/`setaf` with no conversion
-    /// (`src/term.c::tty_defined_color`), while the X11/Cairo
-    /// backend lets the server apply gamma at draw time.
+    /// The `Bgra8UnormSrgb` surface encodes on write, so only outputs outside
+    /// it need this: CPU-side clears/blits and colours baked into textures
+    /// (busy logo).
     pub fn linear_to_srgb(self) -> Self {
         Self {
             r: Self::linear_component_to_srgb(self.r),
@@ -350,8 +342,9 @@ impl Color {
     /// Quantize a linear component directly to its 8-bit sRGB value:
     /// equivalent to `(linear_component_to_srgb(c).clamp(0.0, 1.0) * 255.0)
     /// .round() as u8` but via a binary search over precomputed linear-space
-    /// midpoint boundaries instead of a `powf`. Hot on the TTY emit path,
-    /// which converts cell colors every rasterized frame.
+    /// midpoint boundaries instead of a `powf`. Used where sRGB bytes are
+    /// needed outside the sRGB surface: box tessellation and busy-logo
+    /// textures in the wgpu renderer, and `#rrggbb` diagnostics.
     pub fn linear_component_to_srgb_u8(c: f32) -> u8 {
         let bounds = &*LINEAR_TO_SRGB_U8_BOUNDARIES;
         // A missing ordering routes NaN to 0, matching the saturating `as u8`

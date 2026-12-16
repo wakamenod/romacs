@@ -160,12 +160,27 @@ pub(crate) fn digest_until(algorithm: &str, bytes: &[u8], stop: &dyn Fn() -> boo
     })
 }
 
+/// BYTES in lower-case hex, two digits a byte.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes).into()
+}
+
+/// BYTES' SHA-256 in lower-case hex.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&sha256(bytes))
+}
+
 #[cfg(test)]
 mod pbkdf2_tests {
     fn pbkdf2_hmac(algorithm: &str, password: &[u8], salt: &[u8], iterations: u64) -> Option<Vec<u8>> {
         super::pbkdf2_hmac_until(algorithm, password, salt, iterations, &|| false).and_then(Result::ok)
     }
-    fn hex(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() }
+    use super::hex;
 
     // RFC 6070's PBKDF2-HMAC-SHA1 vectors (dkLen 20).
     #[test]
@@ -190,12 +205,13 @@ mod pbkdf2_tests {
         assert_eq!(pbkdf2_hmac("sha1", &long, b"salt", 2), pbkdf2_hmac("sha1", &{ use sha2::Digest; sha1::Sha1::digest(long).to_vec() }, b"salt", 2));
     }
 
-    // The largest count SCRAM accepts (`sasl-scram-max-iterations').
+    // The largest count SCRAM accepts (`sasl-scram-max-iterations'), in
+    // the thread's CPU time: a loaded machine's wall clock counts others'.
     #[test]
     fn the_largest_count_stays_a_fraction_of_a_second() {
-        let start = std::time::Instant::now();
+        let start = crate::host::thread_cpu_time();
         pbkdf2_hmac("sha1", b"password", b"salt", 100_000).unwrap();
-        let took = start.elapsed();
+        let took = crate::host::thread_cpu_time().saturating_sub(start);
         eprintln!("pbkdf2 sha1 100000 iterations: {took:?}");
         assert!(took.as_millis() < 1000, "{took:?}");
     }

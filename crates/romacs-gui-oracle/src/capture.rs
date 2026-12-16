@@ -57,16 +57,6 @@ impl Capture {
         })
     }
 
-    pub fn save_png(&self, path: &Path) -> Result<(), String> {
-        let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), self.width, self.height);
-        enc.set_color(png::ColorType::Rgb);
-        enc.set_depth(png::BitDepth::Eight);
-        let mut w = enc.write_header().map_err(|e| e.to_string())?;
-        let bytes: Vec<u8> = self.px.iter().flat_map(|c| c.0).collect();
-        w.write_image_data(&bytes).map_err(|e| e.to_string())
-    }
-
     pub fn get(&self, x: i32, y: i32) -> Option<Rgb> {
         if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
             return None;

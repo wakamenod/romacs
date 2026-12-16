@@ -38,7 +38,6 @@ mod spans;
 pub mod store;
 pub mod text;
 mod tree;
-pub mod view;
 
 pub use anchors::{AnchorId, Bias};
 pub use apply::{Delta, PropChange, Removed};

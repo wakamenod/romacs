@@ -59,8 +59,7 @@ impl Shared {
 
 /// A descriptor its waiter blocks on, and the mirror's copy that wakes it.
 fn eventfd() -> Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd), String> {
-    use rustix::event::EventfdFlags;
-    let ours = rustix::event::eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).map_err(|e| e.to_string())?;
+    let ours = romacs_vm::host::eventfd().map_err(|e| e.to_string())?;
     let theirs = ours.try_clone().map_err(|e| e.to_string())?;
     Ok((ours, theirs))
 }

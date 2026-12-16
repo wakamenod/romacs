@@ -5,7 +5,6 @@ mod support;
 use romacs_store::internal::{Unheld, encode};
 use romacs_store::ops::{OverlayEdit, PropEdit};
 use romacs_store::props::{FaceKey, Sticky, Typed};
-use romacs_store::view::Shown as View;
 use romacs_store::{
     AnchorId, Bias, Buffer, CommitError, Delta, Error, Inherit, Insert, Key, Op, Piece, Place,
     Recode, Store, TextId,
@@ -320,8 +319,6 @@ fn an_edit_reports_what_it_changed_and_moves_its_ticks() {
     let (piece, props) = deleted.removed.expect("removed text");
     assert_eq!((deleted.old, deleted.new_len, piece.len()), (1..3, 0, 2));
     assert_eq!(props.len(), 2);
-    assert_eq!(b.chars_modiff(), b.modiff());
-    b.b.mark_saved();
     let put = b
         .apply(Op::Props {
             range: 0..4,
@@ -329,7 +326,6 @@ fn an_edit_reports_what_it_changed_and_moves_its_ticks() {
         })
         .expect("in range");
     assert_eq!(put.props.first().map(|(r, _, _)| r.start), Some(0));
-    assert!(b.modified() && b.chars_modiff() < b.modiff());
     let again = b
         .apply(Op::Props {
             range: 0..4,
@@ -532,7 +528,6 @@ fn set_buffer_multibyte_moves_positions_with_their_characters() {
     assert_eq!(refused, Some(Error::Narrowed));
     b.narrow(0..7);
     b.goto(3);
-    b.b.mark_saved();
     let v = b.version();
     b.ok(Op::SetMultibyte(Recode::Decode));
     assert_eq!(b.version(), v, "no change, nothing logged");
@@ -558,16 +553,8 @@ fn set_buffer_multibyte_moves_positions_with_their_characters() {
     let ov = b.overlays().range(id(10)).expect("kept");
     assert_eq!(chars(&b, ov.start)..chars(&b, ov.end), 3..6);
     assert_eq!(places(&b), (0, 3, 7));
-    assert!(!b.modified() && b.chars_modiff() > 0);
     assert_eq!(romacs_store::rows::follow(&b.b, v, 1), None);
     assert_eq!(romacs_store::rows::follow(&b.b, v, 0), Some(0));
-    let view = View {
-        text: &b.b,
-        place: b.p,
-        owner: 0,
-    };
-    assert_eq!(view.map_range(v, 1..2), None);
-    assert!(view.changed_since(v, 1..2));
     b.ok(Op::SetMultibyte(Recode::Decode));
     assert_eq!(text(&b), "aé日b");
     assert_eq!(marks(&b), vec![0, 1, 2, 3, 4]);
@@ -863,15 +850,10 @@ fn raw_chunks_in_both_buffer_kinds_split_mixed_and_line_view() {
     assert_eq!(b.text().code_at(3), Some(u32::from('X')));
     assert_eq!(b.text().code_at(4), Some(0x3F_FFFF));
 
-    // Mixed UTF-8 + raw input exposed by kind through Shown::content.
+    // Mixed UTF-8 + raw input exposed by kind through Buffer::text.
     let mixed: Buffer<V> = Buffer::new(&Piece::from_bytes(b"ok \xc3\xa9\xff!".to_vec(), true), true);
-    let view = View {
-        text: &mixed,
-        place: mixed.whole(),
-        owner: 0,
-    };
-    let slices: Vec<_> = view
-        .content()
+    let slices: Vec<_> = mixed
+        .text()
         .chunks(0..mixed.text().len_bytes())
         .expect("valid")
         .collect();
@@ -884,11 +866,11 @@ fn raw_chunks_in_both_buffer_kinds_split_mixed_and_line_view() {
         ]
     );
     assert_eq!(
-        view.content().contiguous(0..5).expect("valid").as_deref(),
+        mixed.text().contiguous(0..5).expect("valid").as_deref(),
         Some("ok é")
     );
-    assert_eq!(view.content().contiguous(0..8), Ok(None));
-    assert_eq!(view.content().bytes(0..8).as_ref(), b"ok \xc3\xa9\xc1\xbf!");
+    assert_eq!(mixed.text().contiguous(0..8), Ok(None));
+    assert_eq!(mixed.text().bytes(0..8).as_ref(), b"ok \xc3\xa9\xc1\xbf!");
 }
 
 #[test]

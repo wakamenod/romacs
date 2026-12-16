@@ -19,6 +19,14 @@ use std::process::{ExitCode, Stdio};
 use crate::server::{fresh, Build, Keeper};
 use crate::table::Table;
 
+/// The directory a session's sockets live under, as romacs-server.el
+/// names it: RUNTIME (`$XDG_RUNTIME_DIR`), else /tmp/romacsUID. Not under
+/// `$TMPDIR`: macOS's is long, and a socket's name must fit in 104 bytes.
+#[must_use]
+pub fn runtime_base(runtime: Option<PathBuf>, uid: u32) -> PathBuf {
+    runtime.unwrap_or_else(|| PathBuf::from(format!("/tmp/romacs{uid}")))
+}
+
 /// Where the keeper of session NAME listens, under the runtime directory.
 /// Any depth will do: [`crate::address`] binds and connects to it.
 #[must_use]
@@ -39,7 +47,7 @@ fn lock(socket: &Path) -> std::io::Result<Option<OwnedFd>> {
 fn detach(args: &[String]) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
     let program = std::env::args_os().next().unwrap_or_else(|| "romacs-keeper".into());
-    let mut child = std::process::Command::new("/proc/self/exe").arg0(program).args(args).arg("--detached")
+    let mut child = std::process::Command::new(crate::sys::own_executable()).arg0(program).args(args).arg("--detached")
         .env_clear().current_dir("/").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
         .spawn().map_err(|e| format!("cannot start a detached keeper: {e}"))?;
     let mut answer = String::new();
@@ -116,5 +124,17 @@ pub fn main(build: Build) -> ExitCode {
             eprintln!("romacs-keeper: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    /// The runtime directory, else /tmp/romacsUID.
+    #[test]
+    fn a_runtime_base_falls_back_to_tmp() {
+        assert_eq!(super::runtime_base(Some(PathBuf::from("/run/user/501")), 501), PathBuf::from("/run/user/501"));
+        assert_eq!(super::runtime_base(None, 501), PathBuf::from("/tmp/romacs501"));
     }
 }

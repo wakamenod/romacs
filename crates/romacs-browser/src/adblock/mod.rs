@@ -64,14 +64,6 @@ pub struct ListSpec {
     pub trusted: Option<bool>,
 }
 
-impl ListSpec {
-    /// Whether this list is parsed with trusted uBO scriptlet permissions.
-    #[must_use]
-    pub fn is_trusted(&self) -> bool {
-        self.trusted.unwrap_or_else(|| is_trusted_url(&self.url))
-    }
-}
-
 /// Persisted metadata for one filter list.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListMeta {

@@ -21,6 +21,8 @@
 (defvar resp-b-quit-count 0)
 (defvar resp-b-kq-pre-count 0)
 (defvar resp-quit-error-count 0)
+(defvar resp-in-command nil)
+(defvar resp-f7-returned nil)
 (defvar resp-orig-command-error command-error-function)
 (defconst resp-eval-expr "(let ((n 0)) (dotimes (i 1200000000) (setq n (1+ n))) n)")
 (defvar resp-journey-file nil)
@@ -68,6 +70,7 @@
         ("dyn_at_b_edit" . ,(symbol-name resp-a-dyn)))))))
 
 (defun resp-pre-command ()
+  (setq resp-in-command t)
   (when (and (eq this-command 'keyboard-quit)
              (eq (current-buffer) resp-buf-b))
     (setq resp-b-kq-pre-count (1+ resp-b-kq-pre-count))))
@@ -178,7 +181,15 @@
 
 (defun resp-post-command ()
   (when (resp-journey-mode-p) (resp-journey-post-command))
-  (when (and (equal resp-mode "resumed-cpu-quit")
+  (when (eq this-command 'resp-start-filter)
+    (setq resp-f7-returned t)
+    (resp-write-whole
+     "f7-returned"
+     (resp-kv `(("seq" . ,(resp-next-seq))
+                ("pid" . ,resp-filter-pid)
+                ("processes" . ,(length (process-list)))))))
+  (setq resp-in-command nil)
+  (when (and (member resp-mode '("resumed-cpu-quit" "filter-order"))
              (not resp-b-selected)
              (eq (window-buffer (selected-window)) resp-buf-b))
     (setq resp-b-selected t)
@@ -299,6 +310,31 @@
     (setcar progress 1)
     (setcdr progress 1)))
 
+;; The g++ on PATH is the driver's gated shell probe; ffap stays unmodified.
+(defvar resp-ffap-loads 0)
+
+(defun resp-ffap-count-load (file)
+  (when (string-match-p "/ffap\\.elc?\\(?:\\.gz\\)?\\'" file)
+    (setq resp-ffap-loads (1+ resp-ffap-loads))))
+
+(defun resp-ffap (progress)
+  (when (featurep 'ffap)
+    (error "Expected a first require of ffap"))
+  (resp-write-whole "ffap-pre" (executable-find "g++"))
+  (add-hook 'after-load-functions #'resp-ffap-count-load)
+  (unwind-protect
+      (require 'ffap)
+    (remove-hook 'after-load-functions #'resp-ffap-count-load))
+  (resp-write-whole
+   "ffap-post"
+   (resp-kv `(("feature" . ,(resp-bool (featurep 'ffap)))
+              ("loads" . ,resp-ffap-loads)
+              ("include_dir" . ,(car ffap-c++-path))
+              ("c_path_tail" . ,(resp-bool (equal (cdr ffap-c++-path) ffap-c-path))))))
+  (setcar progress 1)
+  (setcdr progress 1)
+  nil)
+
 (defun resp-run-mode (progress)
   (cond
    ((string-prefix-p "browser-" resp-mode)
@@ -310,6 +346,8 @@
       (while (and (not (eq resp-stage 'journey-returned)) (< (float-time) deadline))
         (sleep-for 0.2)))
     (eq resp-stage 'journey-returned))
+   ((equal resp-mode "ffap-order")
+    (resp-ffap progress))
    ((equal resp-mode "io-order")
     (setcar progress 1)
     (setcdr progress 1)
@@ -340,6 +378,91 @@
     (resp-run-resumed-cpu-quit progress))
    (t
     (error "Unknown ROMACS_RESP_MODE: %S" resp-mode))))
+
+;; filter-order: a user process filter runs in the background after the F7
+;; command that made its process has returned, and blocks in `call-process'
+;; on an external command until the driver opens the gate.
+(defconst resp-emit-script
+  "n=0; while [ ! -e emit ]; do n=$((n + 1)); [ \"$n\" -gt 800 ] && exit 3; sleep 0.05; done; printf 'hello\\n'")
+(defconst resp-gate-script
+  "echo $$ > gate-pid; echo run >> gate-runs; : > gate-started; n=0; while [ ! -e gate ]; do n=$((n + 1)); [ \"$n\" -gt 800 ] && exit 3; sleep 0.05; done; printf 'gated\\n'")
+(defvar resp-filter-calls 0)
+(defvar resp-filter-blocked nil)
+(defvar resp-filter-ticks 0)
+(defvar resp-filter-timer nil)
+(defvar resp-filter-pid nil)
+(defvar resp-sentinel-count 0)
+
+(defun resp-filter-tick ()
+  "Count timer runs while the filter is blocked; mark the first one."
+  (when resp-filter-blocked
+    (setq resp-filter-ticks (1+ resp-filter-ticks))
+    (when (= resp-filter-ticks 1)
+      (resp-write-whole "timer-during-block"
+                        (resp-kv `(("seq" . ,(resp-next-seq))))))))
+
+(defun resp-filter-gate ()
+  "Run the gated external command synchronously; return (STATUS . OUTPUT)."
+  (let ((default-directory (file-name-as-directory resp-dir)))
+    (with-temp-buffer
+      (let ((status (call-process "sh" nil t nil "-c" resp-gate-script)))
+        (cons status (buffer-string))))))
+
+(defun resp-user-filter (_proc chunk)
+  "Record CHUNK, start the tick timer, then block on the gate under a binding."
+  (setq resp-filter-calls (1+ resp-filter-calls))
+  (resp-write-whole
+   "filter-start"
+   (resp-kv `(("seq" . ,(resp-next-seq))
+              ("calls" . ,resp-filter-calls)
+              ("chunk" . ,(resp-encode chunk))
+              ("in_command" . ,(resp-bool resp-in-command))
+              ("f7_returned" . ,(resp-bool resp-f7-returned))
+              ("selected_buf" . ,(buffer-name (window-buffer (selected-window)))))))
+  (let* ((resp-a-dyn 'in-filter)
+         (result (progn (setq resp-filter-blocked t
+                              resp-filter-timer (run-at-time 0.05 0.05 #'resp-filter-tick))
+                        (unwind-protect (resp-filter-gate)
+                          (setq resp-filter-blocked nil)))))
+    (setq resp-a-finished t)
+    (resp-write-whole
+     "filter-end"
+     (resp-kv `(("seq" . ,(resp-next-seq))
+                ("status" . ,(car result))
+                ("output" . ,(resp-encode (cdr result)))
+                ("dyn" . ,resp-a-dyn)
+                ("ticks" . ,resp-filter-ticks)
+                ("b_text" . ,(with-current-buffer resp-buf-b (buffer-string)))
+                ("selected_buf" . ,(buffer-name (window-buffer (selected-window)))))))))
+
+(defun resp-user-sentinel (proc event)
+  "Record EVENT for PROC and how often a sentinel ran; stop the tick timer."
+  (setq resp-sentinel-count (1+ resp-sentinel-count))
+  (when (timerp resp-filter-timer)
+    (cancel-timer resp-filter-timer))
+  (resp-write-whole
+   "sentinel"
+   (resp-kv `(("seq" . ,(resp-next-seq))
+              ("count" . ,resp-sentinel-count)
+              ("event" . ,(resp-encode event))
+              ("status" . ,(process-status proc))
+              ("exit" . ,(process-exit-status proc))
+              ("live" . ,(resp-bool (process-live-p proc)))
+              ("filter_finished" . ,(resp-bool resp-a-finished))
+              ("filter_blocked" . ,(resp-bool resp-filter-blocked))))))
+
+(defun resp-start-filter ()
+  "Start the gated emitter with a user filter and sentinel, then return.
+Nothing else is scheduled, so the editor is idle until the output arrives."
+  (interactive)
+  (let* ((default-directory (file-name-as-directory resp-dir))
+         (proc (make-process :name "resp-emit"
+                             :command (list "sh" "-c" resp-emit-script)
+                             :connection-type 'pipe
+                             :noquery t
+                             :filter #'resp-user-filter
+                             :sentinel #'resp-user-sentinel)))
+    (setq resp-filter-pid (process-id proc))))
 
 (defun resp-cmd-a ()
   (interactive)
@@ -419,6 +542,11 @@
       ("journey_file_text" . ,(if (buffer-live-p resp-journey-buf)
                                   (resp-encode (with-current-buffer resp-journey-buf (buffer-string)))
                                 ""))
+      ("processes" . ,(length (process-list)))
+      ("filter_calls" . ,resp-filter-calls)
+      ("sentinel_count" . ,resp-sentinel-count)
+      ("filter_timer_live" . ,(resp-bool (and (timerp resp-filter-timer)
+                                              (memq resp-filter-timer timer-list))))
       ("values_after" . ,(resp-encode (prin1-to-string values)))))))
 
 (defun resp-cmd-exit ()
@@ -454,7 +582,10 @@
     (setq resp-win-b (split-window-right))
     (set-window-buffer resp-win-b resp-buf-b)
     (select-window resp-win-a))
-  (global-set-key [f7] (if (equal resp-mode "browser-event") #'resp-start-events #'resp-cmd-a))
+  (global-set-key [f7] (pcase resp-mode
+                         ("browser-event" #'resp-start-events)
+                         ("filter-order" #'resp-start-filter)
+                         (_ #'resp-cmd-a)))
   (global-set-key [f8] #'resp-cmd-sync)
   (global-set-key [f9] #'resp-cmd-exit)
   (setq command-error-function #'resp-command-error)

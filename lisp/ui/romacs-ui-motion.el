@@ -31,7 +31,7 @@
 (declare-function romacs-popup-show "romacs-popup" (kind buffer &rest args))
 (declare-function romacs-popup-hide "romacs-popup" (buffer))
 (declare-function romacs-layer-workspace-window "romacs-layer" (&optional frame))
-(declare-function romacs-layer-root-frame "romacs-layer" (&optional frame-or-window))
+(declare-function romacs-chrome-root-frame "romacs-chrome" (&optional frame-or-window))
 
 (defconst romacs-ui-motion--blank ?⠀
   "The still frame's filler: a blank braille cell, a character the display
@@ -232,7 +232,7 @@ animation ID."
   "The top left, in pixels, of a card COLUMNS wide at the workspace
 window's top right."
   (let* ((window (romacs-layer-workspace-window))
-         (root (romacs-layer-root-frame))
+         (root (romacs-chrome-root-frame))
          (padding (or (plist-get (alist-get 'card romacs-popup-look) :padding) 12))
          (edges (window-edges window t nil t)))
     (cons (max 0 (- (nth 2 edges) 16 (* columns (frame-char-width root)) (* 2 padding)))

@@ -1,67 +1,22 @@
-//! Cached-scene copying is a target-local draw, not an implicit fullscreen operation.
+//! Native-content copying is a target-local draw, not an implicit fullscreen operation.
 use super::super::{RenderTarget, WgpuRenderer, draw::DrawParameters};
 use crate::vertex::GlyphVertex;
 
-pub(in crate::renderer) enum BlitPlacement {
-    Retained,
-    NativeContent(romacs_display_protocol::Color),
-}
-
 impl WgpuRenderer {
+    /// Copy SRC_BIND_GROUP's native content onto TARGET over BACKGROUND.
     pub(in crate::renderer) fn paint_blit(
         &mut self,
         target: RenderTarget<'_>,
         draw: &DrawParameters,
         src_bind_group: &wgpu::BindGroup,
-        placement: BlitPlacement,
+        background: romacs_display_protocol::Color,
     ) {
         let dst_view = target.view;
         let size = target.surface.logical_size();
-        let (x, y, w, h, clear, pipeline) = match placement {
-            BlitPlacement::Retained => (
-                0.0,
-                0.0,
-                size.width(),
-                size.height(),
-                wgpu::Color::TRANSPARENT,
-                &self.pipelines.surface_copy,
-            ),
-            BlitPlacement::NativeContent(bg) => {
-                // Native sRGB content stores encoded-premultiplied RGB.
-                // Clears are supplied in linear space before attachment encoding,
-                // so perform the same encode -> multiply -> decode as fs_native.
-                let straight = if self.surface_format.is_srgb() {
-                    bg.linear_to_srgb()
-                } else {
-                    bg
-                };
-                let premultiplied = romacs_display_protocol::Color::new(
-                    straight.r * bg.a,
-                    straight.g * bg.a,
-                    straight.b * bg.a,
-                    bg.a,
-                );
-                let clear = if self.surface_format.is_srgb() {
-                    premultiplied.srgb_to_linear()
-                } else {
-                    premultiplied
-                };
-                (
-                    0.0,
-                    0.0,
-                    size.width(),
-                    size.height(),
-                    wgpu::Color {
-                        r: clear.r as f64,
-                        g: clear.g as f64,
-                        b: clear.b as f64,
-                        a: clear.a as f64,
-                    },
-                    &self.pipelines.native_copy,
-                )
-            }
-        };
-        let mut vertices = [
+        let (w, h) = (size.width(), size.height());
+        let clear = self.native_clear(background);
+        let pipeline = &self.pipelines.native_copy;
+        let vertices = [
             GlyphVertex {
                 position: [0.0, 0.0],
                 tex_coords: [0.0, 0.0],
@@ -93,10 +48,6 @@ impl WgpuRenderer {
                 color: [1.0, 1.0, 1.0, 1.0],
             },
         ];
-        for vertex in &mut vertices {
-            vertex.position[0] += x;
-            vertex.position[1] += y;
-        }
 
         let upload = self
             .arenas
@@ -137,5 +88,34 @@ impl WgpuRenderer {
         }
 
         self.submit_commands(std::iter::once(encoder.finish()));
+    }
+
+    /// BG as the clear colour of a native sRGB target, which stores
+    /// encoded-premultiplied RGB. Clears are supplied in linear space before
+    /// attachment encoding, so perform the same encode -> multiply -> decode
+    /// as fs_native.
+    fn native_clear(&self, bg: romacs_display_protocol::Color) -> wgpu::Color {
+        let straight = if self.surface_format.is_srgb() {
+            bg.linear_to_srgb()
+        } else {
+            bg
+        };
+        let premultiplied = romacs_display_protocol::Color::new(
+            straight.r * bg.a,
+            straight.g * bg.a,
+            straight.b * bg.a,
+            bg.a,
+        );
+        let clear = if self.surface_format.is_srgb() {
+            premultiplied.srgb_to_linear()
+        } else {
+            premultiplied
+        };
+        wgpu::Color {
+            r: clear.r as f64,
+            g: clear.g as f64,
+            b: clear.b as f64,
+            a: clear.a as f64,
+        }
     }
 }

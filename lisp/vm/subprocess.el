@@ -390,7 +390,7 @@ GNU process.c Fmake_network_process, for TCP and local stream sockets."
                     (progn (message ":family local ignores the :host property")
                            (setq contact (plist-put contact :host nil) host nil)))
                 (or (stringp service) (signal 'wrong-type-argument (list 'stringp service)))
-                (if (and (not server) (<= 108 (string-bytes service))) (error "Service name too long"))
+                (if (and (not server) (<= (if (eq system-type 'darwin) 104 108) (string-bytes service))) (error "Service name too long"))
                 (setq address service))
             (setq port (romacs--network-service service))
             (if (not (and (<= 0 port) (< port 65536)))
@@ -928,10 +928,13 @@ error handling."
       (romacs--proc-read-done proc nread (if (< nread 0) text 0)))
   nread)
 
+(defvar romacs--process-turn nil
+  "Non-nil in a background process turn, which claims free buffers
+its callbacks edit.  Callbacks in a command's wait add no claims.")
+
 (defvar romacs--filtering nil
-  "Non-nil while a process filter or sentinel runs: its writes claim no
-buffer for the turn it runs in, and go through (`romacs--read-process-output',
-`romacs--exec-sentinel').  Not in GNU.")
+  "Process whose filter or sentinel is running, or nil outside a callback.
+Background reads leave this process alone while the callback waits.")
 
 (defvar romacs--process-dispatches nil
   "How many filter and sentinel calls the waits may still make, or nil
@@ -968,7 +971,7 @@ reports it."
               (let ((inhibit-quit t)
                     (last-nonmenu-event t)
                     (romacs--process-dispatches nil)
-                    (romacs--filtering t))
+                    (romacs--filtering proc))
                 (if debug-on-error
                     (funcall (process-filter proc) proc text)
                   (condition-case err
@@ -984,7 +987,7 @@ reports it."
     (save-current-buffer
       (let ((inhibit-quit t)
             (last-nonmenu-event t)
-            (romacs--filtering t))
+            (romacs--filtering proc))
         (unwind-protect
             (romacs--process-dispatch (process-sentinel proc) (list proc reason)
                                       "error in process sentinel: ")
@@ -1005,7 +1008,7 @@ status not yet notified stays pending; in the master, GNU's loss."
         (progn
           (while procs
             (let ((proc (pop procs)))
-              (when (and (not held) (romacs--proc-changed proc (not (or (eq proc deleting) (eq proc wait-proc)))))
+              (when (and (not held) (romacs--proc-changed proc (unless (eq proc deleting) (or wait-proc t))))
                 (setq current proc stage 'draining)
                 (setq got (max got (romacs--status-drain proc deleting wait-proc)))
                 (if (romacs--process-spent-p)
@@ -1083,13 +1086,9 @@ it, with quits held and `deactivate-mark' kept."
 ;; `accept-process-output' are native (prims/process_wait.rs).
 
 (defun romacs--process-idle ()
-  "What keyboard.c read_char's wait_reading_process_output does for the
-processes while the command loop idles for a key: one round that reads
-the output, finishes the connections and reports the status changes that
-are ready now, without waiting or running timers, so that a process whose
-output keeps arriving leaves the keys, timers and redisplay their turn
-between rounds.  Non-nil if anything was ready.  With no process there is
-nothing to read, and no wait."
+  "Handle one round of ready output, connections and status changes.
+Return non-nil on activity.  Poll once so continuous output leaves
+time for keys, timers and redisplay between rounds."
   (when (process-list)
     (let ((activity (romacs--proc-activity)))
       (romacs--wait-reading-process-output 'idle nil -1)

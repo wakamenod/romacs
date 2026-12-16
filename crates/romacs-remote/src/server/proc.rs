@@ -13,13 +13,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
 use crossbeam_channel::Sender;
-use romacs_keeper::spawn::{self, End, Spec, Status};
+use romacs_keeper::spawn::{self, End, Pidfd, Spec, Status};
 use romacs_remote_proto::msg::{ErrorCode, Event, ExecResult, Frame, Response, RpcError};
 use rustix::termios::{Winsize, tcsetwinsize};
 
 struct ManagedProc {
     pid: i32,
-    pidfd: OwnedFd,
+    pidfd: Pidfd,
     stdin: Option<File>,
     pty_master: Option<OwnedFd>,
     is_pty: bool,
@@ -126,7 +126,7 @@ impl ProcManager {
 /// A session-leading child on a fresh PTY: its pid, pidfd and master.
 pub(super) struct PtyChild {
     pub pid: i32,
-    pub pidfd: OwnedFd,
+    pub pidfd: Pidfd,
     pub master: OwnedFd,
 }
 
@@ -297,10 +297,7 @@ pub fn exec_sync(
         cmd.env(k, v);
     }
     let mut child = cmd.spawn().map_err(|e| RpcError::from_io(&e))?;
-    let pidfd = i32::try_from(child.id())
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
-        .and_then(|p| rustix::process::pidfd_open(p, rustix::process::PidfdFlags::empty()).ok());
+    let pidfd = i32::try_from(child.id()).ok().and_then(|pid| Pidfd::open(pid).ok());
     if let Some(bytes) = stdin_bytes
         && let Some(mut stdin) = child.stdin.take()
     {
@@ -334,7 +331,7 @@ fn set_nonblock(fd: Option<&OwnedFd>) {
 
 fn collect_and_wait(
     child: &mut Child,
-    pidfd: Option<&OwnedFd>,
+    pidfd: Option<&Pidfd>,
     mut out_fd: Option<OwnedFd>,
     mut err_fd: Option<OwnedFd>,
     cancelled: &AtomicBool,
@@ -374,7 +371,7 @@ fn collect_and_wait(
     }
 }
 
-fn poll_exec_fds(pidfd: Option<&OwnedFd>, out_fd: Option<&OwnedFd>, err_fd: Option<&OwnedFd>) {
+fn poll_exec_fds(pidfd: Option<&Pidfd>, out_fd: Option<&OwnedFd>, err_fd: Option<&OwnedFd>) {
     let mut pfds = Vec::with_capacity(3);
     if let Some(p) = pidfd {
         pfds.push(rustix::event::PollFd::new(p, rustix::event::PollFlags::IN));
@@ -441,7 +438,7 @@ fn merged_env(extra: &[(String, String)]) -> Vec<Vec<u8>> {
 fn current_umask() -> u32 {
     let prev = rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
     rustix::process::umask(prev);
-    prev.bits()
+    crate::sys::mode_bits(prev)
 }
 
 fn pts_name(master: &OwnedFd) -> Option<String> {

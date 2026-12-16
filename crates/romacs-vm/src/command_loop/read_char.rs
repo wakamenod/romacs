@@ -62,6 +62,21 @@ pub(super) fn read_char<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, ar
     })
 }
 
+/// Clear `quit-flag` after `read_char` only when a host quit event was read,
+/// or when a watcher is installed on a nil `quit-flag` so it still runs
+/// before classification: ordinary unwatched keys skip the lookup entirely.
+pub(super) fn clear_read_quit<'b>(m: &mut M<'_, 'b>, gc: Gc<'_, 'b>, depth: usize, read: Done<bool>) -> Done<()> {
+    let Ok(quit) = read else { return Ok(()) };
+    if quit || m.leaf((), |vm, ()| {
+        let slot = vm.known_slot(Known::QuitFlag);
+        vm.variable_trapped(vm.indirect_variable(slot)) && var(vm, Known::QuitFlag) == Value::NIL
+    }) {
+        step(m, gc, depth, depth, |vm, depth| store(vm, depth, Known::QuitFlag, Value::NIL))
+    } else {
+        Ok(())
+    }
+}
+
 /// Monotonic deadline for a clamped SECONDS timeout (`None` when untimed).
 fn deadline(seconds: Option<f64>) -> Option<std::time::Instant> {
     seconds.map(|seconds| {
@@ -86,6 +101,7 @@ fn read<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &RootFrame, m
         let mut taken = Taken::unpack(if source == UNREAD { m.leaf(own, unread_entry) } else { packed });
         if source == HOST {
             super::idle::host_input(m, gc.by_ref(), at, args.seconds)?;
+            if m.leaf(at, |vm, at| vm.reads.handing_off(at)) { return Ok(false); }
             let keyboard_quit;
             (taken, keyboard_quit) = host_event(m, gc.by_ref(), at, own)?;
             quit = keyboard_quit;
@@ -135,6 +151,7 @@ fn take_queued(vm: &mut Vm, (at, own): (usize, &RootFrame)) -> Done<(u8, [bool; 
     } else if var(vm, Known::ExecutingKbdMacro) != Value::NIL && !at_end_of_macro(vm) {
         macro_event(vm, at)?
     } else {
+        vm.check_input_owner().map_err(|error| super::escape(vm, error))?;
         let event = vm.take_unread_switch_frame();
         if event == Value::NIL {
             let host = var(vm, Known::RomacsHostInput) != Value::NIL;
@@ -426,10 +443,10 @@ fn finish<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, own: &RootFrame,
 /// PROMPT INHERIT-INPUT-METHOD SECONDS.
 pub(crate) fn read_filtered_event(call: ReadCall<'_, '_, '_, '_>, ascii: bool, error_nonascii: bool) -> bool {
     let place = super::place(&call);
-    let ReadCall { m, gc, out, .. } = call;
+    let ReadCall { m, gc, out, timeout, .. } = call;
     super::activation(m, gc, out, |m, mut gc, at| {
         super::ensure_lisp_half(m, gc.by_ref(), at)?;
-        filtered(m, gc, at, place, (ascii, error_nonascii))?;
+        filtered(m, gc, at, place, (ascii, error_nonascii), timeout)?;
         m.leaf((at, out, ascii), |vm, (at, out, ascii)| {
             // `Fread_char`: a character's modifier bits resolved, or nil.
             let value = match vm.reads.act(at).result {
@@ -444,7 +461,7 @@ pub(crate) fn read_filtered_event(call: ReadCall<'_, '_, '_, '_>, ascii: bool, e
     })
 }
 
-fn filtered<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, place: (usize, usize), (ascii, error_nonascii): (bool, bool)) -> Done<()> {
+fn filtered<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, place: (usize, usize), (ascii, error_nonascii): (bool, bool), timeout: &mut Option<f64>) -> Done<()> {
     let (prompt, seconds, method) = m.leaf(place, |vm, place| {
         if var(vm, Known::InhibitInteraction) != Value::NIL {
             let condition = vm.known_symbol(Known::InhibitedInteraction);
@@ -456,6 +473,14 @@ fn filtered<'b>(m: &mut M<'_, 'b>, mut gc: Gc<'_, 'b>, at: usize, place: (usize,
         let seconds = seconds.integer_value().map(|n| if n <= 0 { 0.0 } else { i32::try_from(n).map_or(1e9, f64::from) }).or_else(|| Leaf::new(vm).float_value(seconds).ok());
         Ok(((prompt != Value::NIL).then(|| vm.root_frame(&[prompt])), seconds, super::arg(vm, place, 1) != Value::NIL))
     })?;
+    // The prompt owns the keyboard. A timed read (including sit-for)
+    // can still wait for its timeout. Locally queued and macro input wins.
+    if seconds.is_some() && m.leaf((), |vm, ()| vm.parked_prompt().is_some()
+        && !unread_p(vm) && var(vm, Known::ExecutingKbdMacro) == Value::NIL) {
+        if let Some(prompt) = prompt { m.leaf(prompt, Vm::drop_frame); }
+        *timeout = seconds;
+        return Ok(());
+    }
     // `message_with_string`'s echo, which is not logged (keyboard.c:10776).
     if let Some(prompt) = prompt {
         let shown = call_bound(m, gc.by_ref(), at, &["message-log-max"], &prompt, |_, _| Ok(vec![Value::NIL]), |vm, prompt| {

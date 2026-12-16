@@ -142,6 +142,16 @@ stays, else the first visible top-level frame's, else MINI's frame's."
            selected)
           (t (romacs--minibuf-mru-window (or other root))))))
 
+(defun romacs--minibuf-restore-window (mini mini-buffer calling-window)
+  "Restore MINI's previous MINI-BUFFER and reselect CALLING-WINDOW if shown."
+  ;; Deleting the prompt's frame while it waits already selects a successor.
+  (when (window-live-p mini)
+    (set-window-buffer mini mini-buffer)
+    ;; minibuf.c:1197: grow the next prompt from one line.
+    (when (= romacs--minibuf-level 0)
+      (romacs--resize-mini-window))
+    (select-window (romacs--minibuf-return-window calling-window mini))))
+
 (defun romacs--read-minibuf (prompt keymap initial pos histvar default inherit)
   "minibuf.c read_minibuf (minibuf.c:573) after its argument checks.
 INHERIT is INHERIT-INPUT-METHOD."
@@ -283,13 +293,7 @@ INHERIT is INHERIT-INPUT-METHOD."
         (setq deactivate-mark old-deactivate-mark))
       ;; This read is done with its buffer, which the next one reuses.
       (romacs--release-claim buffer)
-      (set-window-buffer mini mini-buffer)
-      ;; minibuf.c:1197: leaving the outermost minibuffer resizes the
-      ;; mini-window back to its display now, so a prompt the command
-      ;; reads next grows from one line.
-      (when (= romacs--minibuf-level 0)
-        (romacs--resize-mini-window))
-      (select-window (romacs--minibuf-return-window calling-window mini))
+      (romacs--minibuf-restore-window mini mini-buffer calling-window)
       (condition-case nil (set-buffer calling-buffer) (error nil)))
     ;; minibuf.c:1077-1096: history, through GNU's own subr.el function.
     (let ((histstring (cond ((> (length val) 0) val)

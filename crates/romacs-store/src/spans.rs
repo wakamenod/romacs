@@ -54,10 +54,8 @@ impl<V: Value> Buffer<V> {
             place.begv = shift_out(place.begv, span);
             place.zv = shift_out(place.zv, span);
             place.point = shift_out(place.point, span);
-            self.modiff += 1;
             self.log_op(Op::Delete { range: span.clone(), keep: false });
         }
-        self.chars_modiff = self.modiff;
         Ok(deleted)
     }
 
