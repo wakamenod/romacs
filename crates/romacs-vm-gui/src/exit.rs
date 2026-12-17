@@ -29,8 +29,10 @@ impl Exit {
     }
 }
 
-/// Say END's line and end the process with its status.
+/// Flush the watchdog's records, say END's line and end the process with
+/// its status.
 pub fn finish(end: &Exit) -> ! {
+    romacs_vm_gui::watchdog::flush();
     romacs_vm_gui::stderr::line(&end.line());
     // The render thread's counters, for a harness that names a file.
     if let Some(path) = std::env::var_os("ROMACS_FRAME_STATS") {
@@ -38,6 +40,9 @@ pub fn finish(end: &Exit) -> ! {
     }
     std::process::exit(end.status)
 }
+
+/// How the render loop on the main thread ended.
+pub type LoopEnd = Result<RenderLoopExit, RenderLoopError>;
 
 /// What the evaluator thread made of the session, as the main thread finds it.
 #[derive(Debug, PartialEq)]

@@ -497,6 +497,13 @@ impl Stall {
         let cpu = romacs_vm::host::stall_sample_cpu();
         let glance = busy::glance(ran / 1_000_000);
         if SINCE.load(Ordering::Relaxed) != since { return; }
+        self.take(glance, cpu);
+    }
+
+    /// Keep GLANCE, taken when the evaluator's CPU time was CPU: a sample
+    /// at once, else an inspection asked for its Lisp stack, unless one is
+    /// asked already.
+    fn take(&mut self, glance: busy::Glance, cpu: Option<Duration>) {
         match glance {
             busy::Glance::Now(frames, info) => {
                 self.commit(frames, info, cpu);

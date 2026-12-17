@@ -3,7 +3,15 @@
 //! before it runs. The host knows the initial size when it is made.
 
 use super::RenderApp;
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    convert::Infallible,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use winit::{
     application::ApplicationHandler,
     event::WindowEvent,
@@ -38,6 +46,10 @@ pub enum RenderLoopError {
     EventLoop(String),
 }
 
+/// The session's end, given how its event loop ended: it never returns,
+/// which its uninhabited result says.
+pub type SessionEnd = Box<dyn FnOnce(Result<RenderLoopExit, RenderLoopError>) -> Infallible>;
+
 pub enum RenderLoopExit {
     /// The loop ended for this cause, or for none it recorded.
     Finished(Option<super::RenderShutdownReason>),
@@ -66,11 +78,24 @@ pub(super) struct StartingApp {
     can_create_surfaces: bool,
     outcome: Rc<RefCell<Outcome>>,
     /// The running app's shutdown cause, once it has one (`run`).
-    ended: Rc<std::cell::Cell<Option<super::RenderShutdownReason>>>,
+    ended: Rc<Cell<Option<super::RenderShutdownReason>>>,
+    #[cfg(target_os = "macos")]
+    quit_wait: Option<QuitWait>,
+}
+
+/// What ends the session inside AppKit's wait on a request to quit.
+#[cfg(target_os = "macos")]
+struct QuitWait {
+    /// AppKit's application delegate, which knows whether AppKit waits.
+    delegate: objc2::rc::Retained<crate::macos_app::QuitDelegate>,
+    /// The session's end, which the loop's own end takes otherwise.
+    end: Rc<Cell<Option<SessionEnd>>>,
+    /// Whether the window closed while the GPU was still starting.
+    gpu_cancelled: Arc<AtomicBool>,
 }
 
 /// Keep APP's shutdown cause for the loop's exit.
-fn note_end(ended: &std::cell::Cell<Option<super::RenderShutdownReason>>, app: &RenderApp) {
+fn note_end(ended: &Cell<Option<super::RenderShutdownReason>>, app: &RenderApp) {
     if let Some(reason) = app.lifecycle_flags.shutdown_reason() {
         ended.set(Some(reason));
     }
@@ -117,6 +142,8 @@ impl ApplicationHandler for StartingApp {
     fn proxy_wake_up(&mut self, _event_loop: &dyn ActiveEventLoop) {}
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+        #[cfg(target_os = "macos")]
+        self.end_within_quit(event_loop);
         self.prepare(event_loop);
         if let Phase::Running(_) = self.phase {
             self.run_pass(event_loop);
@@ -134,6 +161,22 @@ impl StartingApp {
         if let Phase::Running(app) = &mut self.phase {
             app.handle_device_event(device, event);
         }
+    }
+
+    /// AppKit waits on Lisp's answer to a request to quit in a loop of its
+    /// own, which winit's exit does not end and the event loop cannot
+    /// return through. A loop told to exit meanwhile ends the session from
+    /// there, through the session's own end, and the process's end answers
+    /// the request (`crate::app_quit`).
+    #[cfg(target_os = "macos")]
+    fn end_within_quit(&mut self, event_loop: &dyn ActiveEventLoop) {
+        let Some(wait) = self.quit_wait.as_ref().filter(|wait| event_loop.exiting() && wait.delegate.waits()) else {
+            return;
+        };
+        let Some(end) = wait.end.take() else { return };
+        let cancelled = wait.gpu_cancelled.load(Ordering::Relaxed);
+        self.phase = Phase::Stopped;
+        end_session(end, loop_result(self.outcome.replace(Outcome::Preparing), self.ended.get(), cancelled, Ok(())));
     }
 
     /// End the loop with OUTCOME, dropping the app (which tears it down).
@@ -192,19 +235,46 @@ impl StartingApp {
     }
 }
 
-pub(super) fn run(event_loop: EventLoop, mut app: RenderApp) -> Result<RenderLoopExit, RenderLoopError> {
+pub(super) fn run(event_loop: EventLoop, mut app: RenderApp, end: SessionEnd) -> ! {
     event_loop.set_control_flow(ControlFlow::Wait);
     let outcome = Rc::new(RefCell::new(Outcome::Preparing));
-    let gpu_cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let gpu_cancelled = Arc::new(AtomicBool::new(false));
     app.gpu_startup_cancelled = gpu_cancelled.clone();
     let ended = Rc::default();
+    let end = Rc::new(Cell::new(Some(end)));
+    #[cfg(target_os = "macos")]
+    let quit_wait = app.quit_delegate.clone().map(|delegate| QuitWait {
+        delegate,
+        end: Rc::clone(&end),
+        gpu_cancelled: Arc::clone(&gpu_cancelled),
+    });
     let result = event_loop.run_app(StartingApp {
         phase: Phase::Preparing(Box::new(app)),
         can_create_surfaces: false,
         outcome: Rc::clone(&outcome),
         ended: Rc::clone(&ended),
+        #[cfg(target_os = "macos")]
+        quit_wait,
     });
-    let cancelled = gpu_cancelled.load(std::sync::atomic::Ordering::Relaxed);
+    let result = loop_result(outcome.replace(Outcome::Preparing), ended.get(), gpu_cancelled.load(Ordering::Relaxed), result);
+    let Some(end) = end.take() else { unreachable!("only an end that does not return takes the session's end") };
+    end_session(end, result)
+}
+
+/// END the session with how its loop ended, RESULT.
+fn end_session(end: SessionEnd, result: Result<RenderLoopExit, RenderLoopError>) -> ! {
+    match end(result) {}
+}
+
+/// How a loop that left OUTCOME ended: REASON its running app's shutdown
+/// cause, CANCELLED whether its window closed while the GPU was starting,
+/// RESULT what running it returned.
+fn loop_result(
+    outcome: Outcome,
+    reason: Option<super::RenderShutdownReason>,
+    cancelled: bool,
+    result: Result<(), winit::error::EventLoopError>,
+) -> Result<RenderLoopExit, RenderLoopError> {
     let successful_exit = |reason| {
         if cancelled {
             RenderLoopExit::GpuStartupCancelled
@@ -212,8 +282,7 @@ pub(super) fn run(event_loop: EventLoop, mut app: RenderApp) -> Result<RenderLoo
             RenderLoopExit::Finished(reason)
         }
     };
-    let reason = ended.get();
-    match outcome.replace(Outcome::Preparing) {
+    match outcome {
         Outcome::Preparing => Err(RenderLoopError::StartupInterrupted(
             result
                 .err()
@@ -259,7 +328,14 @@ mod tests {
     #[test]
     fn a_captures_raw_motion_reaches_the_running_app() {
         let (app, emacs) = super::super::pointer_capture::tests::captured();
-        let mut starting = StartingApp { phase: Phase::Running(Box::new(app)), can_create_surfaces: true, outcome: Rc::default(), ended: Rc::default() };
+        let mut starting = StartingApp {
+            phase: Phase::Running(Box::new(app)),
+            can_create_surfaces: true,
+            outcome: Rc::default(),
+            ended: Rc::default(),
+            #[cfg(target_os = "macos")]
+            quit_wait: None,
+        };
         starting.device_event_of_running(None, winit::event::DeviceEvent::PointerMotion { delta: (3.0, -2.0) });
         let Phase::Running(app) = &mut starting.phase else { unreachable!() };
         app.flush_surface_pointer_now();

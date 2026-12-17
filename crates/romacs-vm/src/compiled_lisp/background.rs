@@ -85,13 +85,14 @@ pub(crate) fn stop() {
 /// The worker: the misses, then the candidates, each compiled unless its
 /// key has an artifact already, a compile started only while enabled and
 /// the session idle. With nothing left it looks again now and then: a
-/// later load may miss.
+/// later load may miss. It waits out a pause (`Configured::after_compile`),
+/// and ends once no compile identity can be had.
 fn run(load_path: &[String]) {
     let Some(configured) = configured() else { return };
     let mut queue: VecDeque<PathBuf> = candidates(&configured.config).into();
-    loop {
+    while !configured.stopped() {
         let delay = Duration::from_millis(DELAY_MS.load(Ordering::Relaxed));
-        let waited = idleness().filter(|idle| ENABLED.load(Ordering::Relaxed) && *idle >= delay);
+        let waited = idleness().filter(|idle| ENABLED.load(Ordering::Relaxed) && *idle >= delay && configured.may_compile());
         if waited.is_none() {
             std::thread::sleep(Duration::from_secs(1));
             continue;
@@ -139,9 +140,13 @@ fn compiled(configured: &Configured, path: &Path) -> bool {
 }
 
 /// Compile PATH on `LOAD_PATH` in a compile process at the idle priority,
-/// and wait for it. Its standard error goes to the generation's compile
-/// log.
+/// unless a pause or a missing compile identity holds compiles off, and
+/// wait for it (`Configured::after_compile`). Its standard error goes to
+/// the generation's compile log.
 fn spawn_compile(configured: &Configured, path: &Path, load_path: &[String]) {
+    if !configured.may_compile() {
+        return;
+    }
     let Some((program, args, mut environment)) = compile_command(configured, path, load_path) else { return };
     environment.push((BACKGROUND.into(), "1".into()));
     let stderr = super::compile_log(&configured.config.store);
@@ -153,6 +158,7 @@ fn spawn_compile(configured: &Configured, path: &Path, load_path: &[String]) {
     // HOST(acquisition): starts the background compile's child
     if let Ok(mut child) = command.spawn() {
         // HOST(block): waits for the child to end
-        let _ = child.wait();
+        let status = child.wait().ok();
+        configured.after_compile(status);
     }
 }

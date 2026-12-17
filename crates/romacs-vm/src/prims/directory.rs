@@ -368,11 +368,22 @@ pub(super) mod wait_tests {
         vm.eval_source(form).and_then(crate::Local::display).unwrap()
     }
 
-    /// DIR with a, b, c.txt (5 bytes), the directory d.txt, é and byte 0xff.
+    /// The corpus's name that is no UTF-8, byte 0xff, and how `append`
+    /// lists it after the other names: none on macOS, as APFS refuses such
+    /// a name (EILSEQ).
+    const RAW_NAME: Option<(&[u8], &str)> = if cfg!(target_os = "macos") { None } else { Some((&[0xff], " (4194303)")) };
+
+    /// `RAW_NAME` as `append` lists it, or nothing without it.
+    fn raw_listed() -> &'static str {
+        RAW_NAME.map_or("", |(_, listed)| listed)
+    }
+
+    /// DIR with a, b, c.txt (5 bytes), the directory d.txt, é and
+    /// `RAW_NAME`.
     fn corpus(dir: &Path) -> String {
         std::fs::write(dir.parent().unwrap().join("test-hold"), "").unwrap();
         std::fs::create_dir_all(dir.join("d.txt")).unwrap();
-        for name in [&b"b"[..], b"a", "\u{e9}".as_bytes(), b"\xff"] {
+        for name in [&b"b"[..], b"a", "\u{e9}".as_bytes()].into_iter().chain(RAW_NAME.map(|(name, _)| name)) {
             std::fs::write(dir.join(std::ffi::OsStr::from_bytes(name)), "").unwrap();
         }
         std::fs::write(dir.join("c.txt"), "hello").unwrap();
@@ -426,7 +437,7 @@ pub(super) mod wait_tests {
     #[test]
     fn directory_files_waits_and_answers_sorted_exact_bytes() {
         held_then_released(r#"(directory-files DIR nil "\\`[^.]")"#, "(mapcar (lambda (s) (append s nil)) r)",
-            "((97) (98) (99 46 116 120 116) (100 46 116 120 116) (233) (4194303))");
+            &format!("((97) (98) (99 46 116 120 116) (100 46 116 120 116) (233){})", raw_listed()));
     }
 
     #[test]
@@ -515,7 +526,7 @@ pub(super) mod wait_tests {
             held_then_released(&format!(r#"(let ({PLAIN}) (cons DIR (file-name-all-completions "" DIR)))"#),
                 "(list (equal (mapcar #'directory-file-name (cdr r)) (directory-files (car r) nil nil t))
                        (mapcar (lambda (s) (append s nil)) (sort (copy-sequence (cdr r)) #'string-lessp)))",
-                "(t ((46 46 47) (46 47) (97) (98) (99 46 116 120 116) (100 46 116 120 116 47) (233) (4194303)))");
+                &format!("(t ((46 46 47) (46 47) (97) (98) (99 46 116 120 116) (100 46 116 120 116 47) (233){}))", super::raw_listed()));
         }
 
         #[test]

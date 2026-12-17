@@ -49,6 +49,13 @@ impl RasterizedWindowIcon {
             .map(Into::into)
     }
 
+    /// The icon as a PNG file's bytes, as AppKit reads an image.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn png(&self) -> Option<Vec<u8>> {
+        let size = resvg::tiny_skia::IntSize::from_wh(self.width(), self.height())?;
+        resvg::tiny_skia::Pixmap::from_vec(self.premultiplied_rgba.clone(), size)?.encode_png().ok()
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn to_wayland_argb8888(&self) -> Vec<u8> {
         self.premultiplied_rgba
@@ -67,7 +74,7 @@ impl RasterizedWindowIcon {
     }
 }
 
-fn decode_svg_icon(data: &[u8], size: u32) -> Option<RasterizedWindowIcon> {
+pub(crate) fn decode_svg_icon(data: &[u8], size: u32) -> Option<RasterizedWindowIcon> {
     let opts = resvg::usvg::Options::default();
     let tree = resvg::usvg::Tree::from_data(data, &opts).ok()?;
     let svg_size = tree.size();
@@ -103,6 +110,9 @@ pub(crate) struct WindowIconService {
     icon: Option<RasterizedWindowIcon>,
     #[cfg(target_os = "linux")]
     wayland: crate::wayland_toplevel_icon::WaylandToplevelIconService,
+    /// Whether the Dock shows the application icon yet.
+    #[cfg(target_os = "macos")]
+    dock_shown: bool,
 }
 
 impl WindowIconService {
@@ -115,11 +125,19 @@ impl WindowIconService {
             icon,
             #[cfg(target_os = "linux")]
             wayland: crate::wayland_toplevel_icon::WaylandToplevelIconService::new(),
+            #[cfg(target_os = "macos")]
+            dock_shown: false,
         }
     }
 
-    /// Apply the Romacs window icon to a winit window on DISPLAY.
+    /// Apply the Romacs window icon to a winit window on DISPLAY; on macOS,
+    /// where a window has no icon, show the application icon in the Dock
+    /// with the first window.
     pub(crate) fn apply(&mut self, window: &dyn Window, display: &winit::event_loop::OwnedDisplayHandle) {
+        #[cfg(target_os = "macos")]
+        if !std::mem::replace(&mut self.dock_shown, true) {
+            crate::macos_app::set_dock_icon();
+        }
         let Some(icon) = self.icon.as_ref() else {
             return;
         };

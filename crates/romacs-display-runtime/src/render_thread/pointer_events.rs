@@ -2,6 +2,7 @@
 
 use romacs_display_protocol::px;
 use super::RenderApp;
+use romacs_display_protocol::modifier_policy::EventKind;
 use super::frame_windows::GuiFrameWindowState;
 use super::surface_pointer::LispHit;
 use surface_hit::PointerAt;
@@ -388,11 +389,11 @@ impl RenderApp {
         self.route_shader_button(pressed, hit);
         let Some(at) = at else { return };
         if number <= 5 {
-            let events = self.surface_pointers.button(self.lisp_hit(hit), number, pressed, self.modifiers);
+            let events = self.surface_pointers.button(self.lisp_hit(hit), number, pressed, self.modifiers_for(EventKind::Mouse));
             self.send_surface_pointer(events);
         }
         self.surface_pointers.lisp_button(number, pressed);
-        let action = PointerAction::Button { button: u32::from(number), pressed, modifiers: self.modifiers };
+        let action = PointerAction::Button { button: u32::from(number), pressed, modifiers: self.modifiers_for(EventKind::Mouse) };
         self.send_positioned(window_id, &at, action);
     }
 
@@ -404,7 +405,7 @@ impl RenderApp {
         self.settle_captured_motion();
         if number <= 5 {
             let kind = SurfacePointerKind::Button { button: number, pressed, u: None, v: None };
-            let events = self.surface_pointers.for_capture(kind, self.modifiers);
+            let events = self.surface_pointers.for_capture(kind, self.modifiers_for(EventKind::Mouse));
             self.send_surface_pointer(events);
         }
         if !pressed {
@@ -415,7 +416,7 @@ impl RenderApp {
             && self.surface_pointers.lisp_release_while_captured(number)
             && let Some(at) = self.pointer_at(window_id, false)
         {
-            let action = PointerAction::Button { button: u32::from(number), pressed, modifiers: self.modifiers };
+            let action = PointerAction::Button { button: u32::from(number), pressed, modifiers: self.modifiers_for(EventKind::Mouse) };
             let event = self.positioned(window_id, &at, action).map(|event| self.comms.prepared_input(event));
             self.send_in_order(event);
         }
@@ -461,10 +462,10 @@ impl RenderApp {
         {
             window_state.render.mark_dirty();
         }
-        let events = self.surface_pointers.hover(self.lisp_hit(at.hit), self.modifiers);
+        let events = self.surface_pointers.hover(self.lisp_hit(at.hit), self.modifiers_for(EventKind::Mouse));
         self.send_surface_pointer(events);
         if !model_owned {
-            self.send_positioned(window_id, &at, PointerAction::Move { modifiers: self.modifiers });
+            self.send_positioned(window_id, &at, PointerAction::Move { modifiers: self.modifiers_for(EventKind::Mouse) });
         }
         self.flush_model_events();
     }
@@ -476,7 +477,7 @@ impl RenderApp {
         // The pointer left the window: a wheel fraction left over a model
         // does not wait for its return, and a surface it was over is left.
         self.model_wheel.reset();
-        let events = self.surface_pointers.hover(None, self.modifiers);
+        let events = self.surface_pointers.hover(None, self.modifiers_for(EventKind::Mouse));
         self.send_surface_pointer(events);
         if let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) {
             window_state.render.clear_pointer_hover();
@@ -524,7 +525,7 @@ impl RenderApp {
             let Some((dx, dy)) = wheel_amount(delta, scale) else { return };
             self.settle_captured_motion();
             let kind = SurfacePointerKind::Wheel { dx, dy, u: 0.5, v: 0.5 };
-            let events = self.surface_pointers.for_capture(kind, self.modifiers);
+            let events = self.surface_pointers.for_capture(kind, self.modifiers_for(EventKind::Mouse));
             return self.send_surface_pointer(events);
         }
         let Some(at) = self.pointer_at(window_id, self.button_wants_hit()) else { return };
@@ -541,7 +542,7 @@ impl RenderApp {
         if let Some(hit) = self.lisp_hit(at.hit)
             && let Some((dx, dy)) = wheel_amount(delta, scale)
         {
-            let events = self.surface_pointers.wheel(hit, (dx, dy), self.modifiers);
+            let events = self.surface_pointers.wheel(hit, (dx, dy), self.modifiers_for(EventKind::Mouse));
             return self.send_surface_pointer(events);
         }
         self.scroll_to_lisp(window_id, &at, (device, delta, phase), scale);
@@ -555,7 +556,7 @@ impl RenderApp {
         (device, delta, phase): (Option<DeviceId>, MouseScrollDelta, TouchPhase),
         scale: f64,
     ) {
-        let modifiers = self.modifiers;
+        let modifiers = self.modifiers_for(EventKind::Mouse);
         let Some(window_state) = self.frame_windows.get_by_winit_mut(window_id) else { return };
         let (x, y, target_fid) = at.place;
         let position = PointerPosition { x, y, target_frame_id: target_fid };
