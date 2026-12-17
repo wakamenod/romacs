@@ -255,6 +255,12 @@ fn refused_requests_neither_leak_descriptors_nor_break_the_link() {
     let truncated = romacs_record::Error::Truncated.to_string();
     assert_eq!(client.request(proto::kind::STORE, &[], &[writer.as_fd()]).unwrap_err(), truncated);
     drop(writer);
+    // The keeper drops what it refused before it answers, but on macOS the
+    // descriptor's end can reach this side a moment after the reply: wait
+    // for it, within a bound. One the keeper kept never ends.
+    let mut ended = [rustix::event::PollFd::new(&reader, rustix::event::PollFlags::IN)];
+    let bound = rustix::event::Timespec { tv_sec: 10, tv_nsec: 0 };
+    assert_eq!(rustix::event::poll(&mut ended, Some(&bound)).unwrap(), 1, "the refused descriptor was closed");
     reader.set_nonblocking(true).unwrap();
     assert_eq!(reader.read(&mut [0]).unwrap(), 0, "the refused descriptor was closed");
     assert_eq!(client.request(proto::kind::SPAWN, &[], &[]).unwrap_err(), truncated);

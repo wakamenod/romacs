@@ -81,12 +81,15 @@ jobs:
       # are skipped, and of the integration tests only the modules over the
       # host layer run, as most of the others compare with the pinned GNU.
       # Two tests that assume a thread is scheduled within a few milliseconds
-      # are skipped too: a runner's few cores miss that window.
+      # are skipped too: a runner's few cores miss that window. Worker VMs
+      # need SOCK_SEQPACKET, which macOS lacks, so the worker pool's test is
+      # skipped until macOS has worker VMs.
       - name: Test the VM's library and its host-layer integration tests
         run: |
           cargo test --locked -p romacs-vm --lib -- \
             --skip forwarded::forwarded_tests::c_specials_cite_their_defvar_and_are_localizable \
             --skip gc_mark::tests::a_workers_panic_reaches_the_coordinator \
+            --skip isolate::wait::tests::changing_the_pool_wakes_only_the_waits_that_saw_the_old_descriptors \
             --skip map_keymap_tests::map_keymap_real_autoload_top_and_embedded \
             --skip prim::prims::invisible::tests::invisible_gnu_oracle \
             --skip prim::prims::key_description::tests::key_description_gnu_oracle \
