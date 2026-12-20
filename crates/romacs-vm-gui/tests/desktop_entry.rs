@@ -35,13 +35,43 @@ fn expand(args: &[String], file: &std::path::Path) -> Vec<String> {
     out
 }
 
+/// The arguments ahead of the entry's, so that a launch the binary accepts
+/// ends at display selection rather than opening a window. Linux's: none,
+/// as the environment below names no display.
+#[cfg(target_os = "linux")]
+fn display_args(_socket: &std::path::Path) -> Vec<std::ffi::OsString> {
+    Vec::new()
+}
+
+/// macOS's window server is always there, so the launch names a Wayland
+/// socket (`--wayland`), which macOS refuses, and stays the live session a
+/// launcher starts (`--live`).
+#[cfg(target_os = "macos")]
+fn display_args(socket: &std::path::Path) -> Vec<std::ffi::OsString> {
+    vec!["--wayland".into(), socket.into(), "--live".into()]
+}
+
+/// The structured startup error display selection ends an accepted launch
+/// with: on Linux, no display.
+#[cfg(target_os = "linux")]
+fn display_refused(_socket: &std::path::Path) -> String {
+    "No display available: WAYLAND_DISPLAY must name a socket or DISPLAY must be set".to_owned()
+}
+
+/// On macOS, the Wayland socket named on the command line.
+#[cfg(target_os = "macos")]
+fn display_refused(socket: &std::path::Path) -> String {
+    format!("Cannot use Wayland socket {}: macOS has no Wayland compositor", socket.display())
+}
+
 /// Run the GUI binary with `args`, bounded. Only arguments it accepts reach
-/// display selection and produce the structured error for an absent display.
+/// display selection and produce its structured error (`display_refused`).
 fn accepted(args: &[String]) -> Result<(), String> {
     let dir = std::env::temp_dir().join(format!("romacs-desktop-entry-{}-{}", std::process::id(), args.len()));
     std::fs::create_dir_all(&dir).unwrap();
     let socket = dir.join("no-such-wayland-socket");
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_romacs-vm-gui"))
+        .args(display_args(&socket))
         .args(args)
         .env("WAYLAND_DISPLAY", &socket)
         .env_remove("WAYLAND_SOCKET")
@@ -66,7 +96,7 @@ fn accepted(args: &[String]) -> Result<(), String> {
     std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut stderr).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     // The session's one line saying why it ended (src/exit.rs).
-    let expected = "No display available: WAYLAND_DISPLAY must name a socket or DISPLAY must be set";
+    let expected = display_refused(&socket);
     let end: Option<serde_json::Value> = stderr.strip_prefix("romacs-exit: ").and_then(|line| serde_json::from_str(line).ok());
     let said = end.as_ref().is_some_and(|end| end["reason"] == "startup-error" && end["status"] == 1
         && end["detail"] == expected);

@@ -445,9 +445,9 @@ fn a_tree_decides_held_artifacts_itself() {
     std::fs::write(lib.join("b.el"), "(provide 'b)\n").unwrap();
     let configured = Configured {
         config: Config { compiler: vec![], environment: vec![], inherited: &[], defer_misses: false, store: store.clone(),
-                         identity: Box::new(|| Some("env".into())), runtime: vec![], root: None },
+                         identity: Box::new(|| Ok("env".into())), runtime: vec![], root: None },
         chain: String::new(), trace: false, no_prune: false, record: None, nested: false, scratch: store.join("tmp"),
-        identity: std::sync::OnceLock::new(),
+        identity: identity::Identity::new(),
     };
     // A's artifact, published as its compile would, having resolved NAME.
     let publish = |name: &str| {
@@ -505,9 +505,9 @@ fn a_compile_that_does_not_start_leaves_no_record() {
     std::fs::create_dir_all(&scratch).unwrap();
     let configured = Configured {
         config: Config { compiler: vec![], environment: vec![], inherited: &[], defer_misses: false, store: store.clone(),
-                         identity: Box::new(|| None), runtime: vec![], root: None },
+                         identity: Box::new(|| Err(NoIdentity::Pending)), runtime: vec![], root: None },
         chain: String::new(), trace: false, no_prune: false, record: None, nested: false, scratch: scratch.clone(),
-        identity: std::sync::OnceLock::new(),
+        identity: identity::Identity::new(),
     };
     assert_eq!(run_compile(&configured, store.join("no-such-program").into(), vec![], vec![]), None);
     assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0, "a record file was left in {}", scratch.display());
@@ -524,9 +524,9 @@ fn a_compile_that_failed_still_gives_its_record() {
     std::fs::create_dir_all(&scratch).unwrap();
     let configured = Configured {
         config: Config { compiler: vec![], environment: vec![], inherited: &[], defer_misses: false, store: store.clone(),
-                         identity: Box::new(|| None), runtime: vec![], root: None },
+                         identity: Box::new(|| Err(NoIdentity::Pending)), runtime: vec![], root: None },
         chain: String::new(), trace: false, no_prune: false, record: None, nested: false, scratch,
-        identity: std::sync::OnceLock::new(),
+        identity: identity::Identity::new(),
     };
     let exits = |code: i32| {
         let script = format!("printf '{{\"artifact\":\"a.rlc\",\"held\":false,\"load_path\":[]}}' > \"$ROMACS_COMPILE_RECORD\"; exit {code}");
@@ -546,4 +546,90 @@ fn the_scratch_directory_is_absolute() {
     assert!(relative.is_absolute() && relative.ends_with("tmp"), "{}", relative.display());
     assert_eq!(scratch_dir(None), Path::new("/tmp"));
     assert_eq!(scratch_dir(Some("".into())), Path::new("/tmp"));
+}
+
+/// A process over STORE that may compile (a compiler is named), a compile
+/// process another started when NESTED, whose embedder answers IDENTITY.
+fn may_compile_with(store: &Path, nested: bool,
+                    identity: impl Fn() -> std::result::Result<String, NoIdentity> + Send + Sync + 'static) -> Configured {
+    Configured {
+        config: Config { compiler: vec!["/bin/false".into()], environment: vec![], inherited: &[], defer_misses: false,
+                         store: store.to_owned(), identity: Box::new(identity), runtime: vec![], root: None },
+        chain: String::new(), trace: false, no_prune: false, record: None, nested, scratch: store.join("tmp"),
+        identity: identity::Identity::new(),
+    }
+}
+
+/// A process whose compile world cannot be made (a store path through a
+/// symlink, say) compiles nothing, and asks its embedder no more.
+#[test]
+fn no_compile_world_to_be_had_compiles_nothing() {
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = asked.clone();
+    let configured = may_compile_with(&test_store("unavailable"), false, move || {
+        counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Err(NoIdentity::Unavailable("a symlink".into()))
+    });
+    assert!(configured.may_compile(), "nothing asked yet");
+    assert_eq!((configured.identity(), configured.identity()), (None, None));
+    assert!(!configured.may_compile());
+    assert_eq!(configured.identity.unavailable(), Some("a symlink"));
+    assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 1, "asked again once it was unavailable");
+}
+
+/// A compile process another started, which booted on its compile world
+/// and restored none, starts no nested one: that would boot from source and
+/// restore none either. A session with none yet compiles, which makes one,
+/// and so does a compile process no other started (by hand, or an install's
+/// compile stage, in an empty store): it booted on no compile world.
+#[test]
+fn a_compile_process_without_its_compile_world_compiles_nothing() {
+    let store = test_store("pending");
+    let compile_process = may_compile_with(&store, true, || Err(NoIdentity::Pending));
+    assert_eq!(compile_process.identity(), None);
+    assert!(!compile_process.may_compile() && compile_process.stopped());
+    let session = may_compile_with(&store, false, || Err(NoIdentity::Pending));
+    assert_eq!(session.identity(), None);
+    assert!(session.may_compile() && !session.stopped(), "a session's first compile makes the compile world");
+    // Its own file on its chain from the start (`configure`), started by no
+    // other process.
+    let by_hand = Configured { chain: "/tree/lisp/file.el\n".into(), ..may_compile_with(&store, false, || Err(NoIdentity::Pending)) };
+    assert_eq!(by_hand.identity(), None);
+    assert!(by_hand.may_compile() && !by_hand.stopped(), "an install's compile stage made no compile world");
+    let restored = may_compile_with(&store, true, || Ok("env".into()));
+    assert_eq!(restored.identity(), Some("env"));
+    assert!(restored.may_compile());
+}
+
+/// A compile process that found no compile world, in a process with none
+/// either, pauses its compiles, longer each time, as the world store backs
+/// off a failed build: the process tries again later, and never stops for
+/// good. A compile killed (at its deadline, say), or one that compiled
+/// while this process's identity stayed pending (its world gone stale
+/// meanwhile), pauses nothing; one that made the world gives the identity.
+#[test]
+fn a_compile_that_found_no_compile_world_pauses_compiling() {
+    use std::os::unix::process::ExitStatusExt;
+    let exited = |code: i32| Some(std::process::ExitStatus::from_raw(code << 8));
+    let store = test_store("found-none");
+    let pending = may_compile_with(&store, false, || Err(NoIdentity::Pending));
+    pending.after_compile(None);
+    pending.after_compile(Some(std::process::ExitStatus::from_raw(libc::SIGKILL)));
+    pending.after_compile(exited(0));
+    pending.after_compile(exited(1));
+    assert!(pending.may_compile(), "a compile that said nothing of the world paused compiling");
+    pending.after_compile(exited(NO_COMPILE_WORLD_EXIT));
+    assert!(!pending.may_compile() && !pending.stopped(), "paused, not stopped");
+    assert!(pending.identity.unavailable().is_none());
+    assert_eq!([pending.identity.pause(), pending.identity.pause(), pending.identity.pause()], [600, 3600, 3600]);
+    let made = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let world = made.clone();
+    let built = may_compile_with(&store, false, move || {
+        if world.load(std::sync::atomic::Ordering::Relaxed) { Ok("env".into()) } else { Err(NoIdentity::Pending) }
+    });
+    assert_eq!(built.identity(), None);
+    made.store(true, std::sync::atomic::Ordering::Relaxed);
+    built.after_compile(exited(NO_COMPILE_WORLD_EXIT));
+    assert!(built.may_compile() && !built.identity.paused());
+    assert_eq!(built.identity(), Some("env"));
 }

@@ -91,6 +91,10 @@ fn runtime_load_path_is_the_tree_its_declared_directories_then_packages() {
 fn synthetic_name_collision_keeps_gnu_first_before_and_after_loadup() {
     let root = std::env::temp_dir().join(format!("romacs-loadpath-collision-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    // `load-path` holds the lisp directory's canonical name, which a
+    // symlinked temporary directory changes (macOS's /tmp).
+    let root = root.canonicalize().unwrap();
     let gnu = root.join("gnu");
     let owned = root.join("lisp/packages/example");
     std::fs::create_dir_all(&gnu).unwrap();

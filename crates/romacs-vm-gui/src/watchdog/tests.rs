@@ -396,9 +396,11 @@ fn cpu_last_advances_only_when_a_sample_is_committed() {
     let _guard = lock_tests();
     let base = Duration::from_millis(100);
     let mut stall = Stall { since: 1_000, cpu_last: Some(base), ..Stall::default() };
-    SINCE.store(1_000, Ordering::Relaxed);
-    stall.sample(500_000_000);
-    SINCE.store(0, Ordering::Relaxed);
+    // The evaluator runs Lisp, so an inspection is asked. The glance is
+    // given: one read off this process would see the primitives other
+    // tests run (`stall_sample::current_native`).
+    stall.take(busy::Glance::Ask("lisp"), Some(Duration::from_millis(300)));
+    assert!(stall.asked.is_some());
     assert!(stall.samples.is_empty());
     assert_eq!(stall.cpu_last, Some(base), "uncommitted tick must not advance cpu_last");
     stall.commit(vec!["fn".into()], serde_json::json!({"at_ms": 500, "in": "lisp"}), Some(Duration::from_millis(350)));

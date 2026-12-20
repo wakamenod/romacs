@@ -145,10 +145,12 @@ mod tests {
             let (r, _w) = UnixStream::pair().unwrap();
             let watch = ProcessWatch::start(vec![(r.as_raw_fd(), libc::POLLIN)], || {}).unwrap();
             let cancel = watch.0.as_ref().unwrap().cancel.try_clone().unwrap();
+            // While the worker holds the other end: macOS refuses a timeout
+            // on a socket whose peer has closed (EINVAL).
+            cancel.set_read_timeout(Some(LIMIT)).unwrap();
             drop(watch);
             cancel
         }).join().unwrap();
-        cancel.set_read_timeout(Some(LIMIT)).unwrap();
         assert_eq!(cancel.read(&mut [0]).unwrap(), 0);
     }
 }

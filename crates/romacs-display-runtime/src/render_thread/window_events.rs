@@ -4,11 +4,12 @@ use super::frame_stats;
 use super::state::SceneDraw;
 use crate::thread_comm::InputEvent;
 use crate::host_types::FrontendKey;
+#[cfg(any(target_os = "linux", test))]
 use romacs_display_protocol::TransportModifierBit;
 use winit::event::{ElementState, Ime, KeyEvent, WindowEvent};
 use romacs_display_protocol::frame_time::EventTime;
 use winit::event_loop::ActiveEventLoop;
-use winit::keyboard::{ModifiersState, PhysicalKey};
+use winit::keyboard::PhysicalKey;
 use winit::window::WindowId;
 
 impl RenderApp {
@@ -243,7 +244,7 @@ impl RenderApp {
                 self.handle_mouse_wheel(window_id, device_id, delta, phase);
             }
             WindowEvent::RedrawRequested => self.draw_window(window_id),
-            WindowEvent::ModifiersChanged(mods) => self.modifiers_changed(mods.state()),
+            WindowEvent::ModifiersChanged(mods) => self.modifiers_changed(mods),
             WindowEvent::Ime(event) => self.ime_event(window_id, event),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => self.scale_changed(window_id, scale_factor),
             _ => {}
@@ -337,9 +338,12 @@ impl RenderApp {
         }
     }
 
-    fn modifiers_changed(&mut self, state: ModifiersState) {
+    /// MODS are held now: the modifiers each key and click carries from
+    /// here on.
+    fn modifiers_changed(&mut self, mods: winit::event::Modifiers) {
         let old_modifiers = self.modifiers;
-        self.modifiers = transport_modifiers(state);
+        let state = mods.state();
+        self.note_held_modifiers(mods);
         tracing::debug!(
             "ModifiersChanged: old=0x{:x} new=0x{:x} shift={} ctrl={} alt={} super={}",
             old_modifiers,
@@ -355,6 +359,7 @@ impl RenderApp {
         let pressed = event.state == ElementState::Pressed;
         let physical = event.physical_key;
         self.send_key_edge(physical, pressed, event.repeat);
+        if self.key_is_the_systems(&event.logical_key) { return; }
         if pressed && !self.key_repeats.admit(window, physical, event.repeat) { return; }
         let ingress = pressed.then(|| self.key_press(window, physical, event.repeat));
         let logical = &event.logical_key;
@@ -377,7 +382,7 @@ impl RenderApp {
         // The layout key has Shift applied, with no command modifier folded in.
         // This is the identity GNU reads for a command chord.
         if let Some(key) = Self::translate_key_input(logical) {
-            let modifiers = self.modifiers;
+            let modifiers = self.modifiers_for(super::input::key_kind(key));
             tracing::debug!(
                 "KeyboardInput translated path: logical_key={logical:?} physical_key={physical:?} key={key:?} mods=0x{modifiers:x} pressed={pressed}"
             );
@@ -410,7 +415,7 @@ impl RenderApp {
             self.send_native_key(window, event.physical_key, input, ingress.take());
         };
         if let Some(key) = Self::translate_control_text(text, &event.logical_key) {
-            let modifiers = modifiers | TransportModifierBit::Ctrl.mask();
+            let modifiers = super::input::control_text_modifiers(modifiers, cfg!(not(target_os = "macos")));
             tracing::debug!("KeyboardInput control text path: text={text:?} key={key:?} mods=0x{modifiers:x}");
             send(key, modifiers);
         } else if let Some(keys) = Self::translate_committed_text(text, modifiers) {
@@ -467,8 +472,10 @@ impl RenderApp {
 }
 
 /// The transport mask for winit's modifier state: Alt is Emacs Meta and the
-/// logo key (winit's `META`) is Super, either side alike.
-pub(super) fn transport_modifiers(state: ModifiersState) -> u32 {
+/// logo key (winit's `META`) is Super, either side alike. A Mac keyboard's
+/// keys cook by the modifier policy instead (`modifier_sides`).
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn transport_modifiers(state: winit::keyboard::ModifiersState) -> u32 {
     [
         (state.shift_key(), TransportModifierBit::Shift),
         (state.control_key(), TransportModifierBit::Ctrl),

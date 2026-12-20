@@ -339,12 +339,16 @@ fn apply_subdirs_applies_nothing_outside_its_domain_and_says_so() {
     use std::os::unix::ffi::OsStrExt;
     let root = std::env::temp_dir().join(format!("romacs-subdirs-names-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let cases: [(&str, &[&[u8]]); 4] = [
+    let mut cases: Vec<(&str, &[&[u8]])> = vec![
         ("rewritten", &[b"ok", b"~root", b"a\\z"]),
         ("quote", &[b"ok", b"q\"x"]),
-        ("bytes", &[b"ok", b"bad\xff"]),
         ("space", &[b"ok", b"has space/child"]),
     ];
+    // APFS refuses a name that is not UTF-8 (EILSEQ), so on macOS no
+    // directory can have one.
+    if cfg!(not(target_os = "macos")) {
+        cases.insert(2, ("bytes", &[b"ok", b"bad\xff"]));
+    }
     let mut results = vec![];
     for (case, dirs) in cases {
         let lisp = root.join(case).join("lisp");

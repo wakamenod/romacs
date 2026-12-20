@@ -459,8 +459,10 @@ fn inspect_store_ready(store: &Path) -> bool {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     if std::fs::DirBuilder::new().recursive(true).mode(0o700).create(store).is_err() { return false; }
     std::fs::symlink_metadata(store).is_ok_and(|meta| {
+        // std gives the mode as a u32, rustix takes `mode_t`: 16 bits on macOS.
         meta.is_dir() && meta.uid() == rustix::process::geteuid().as_raw()
-            && !Mode::from_raw_mode(meta.mode()).intersects(Mode::RWXG | Mode::RWXO)
+            && rustix::fs::RawMode::try_from(meta.mode())
+                .is_ok_and(|mode| !Mode::from_raw_mode(mode).intersects(Mode::RWXG | Mode::RWXO))
     })
 }
 

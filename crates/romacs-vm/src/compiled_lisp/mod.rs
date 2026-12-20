@@ -26,12 +26,14 @@
 //! Which loads are compiled is decided once per process: only when
 //! `ROMACS_COMPILED_LISP=on`, the embedder configured a store (`configure`),
 //! and this is no world build. Without a store every load reads source,
-//! as a GNU installation without `.elc` files.
+//! as a GNU installation without `.elc` files, and without a compile
+//! identity to be had it compiles nothing (`identity`).
 mod background;
 mod compiler;
 pub(crate) mod codec;
 pub(crate) mod stats;
 mod tree;
+mod identity;
 pub(crate) mod store;
 mod unit;
 #[cfg(test)]
@@ -40,6 +42,7 @@ mod compiled_lisp_tests;
 use crate::{Arc, Result, Value, Vm, host};
 pub(crate) use background::{note_idle, start as start_background, stop as stop_background};
 pub use tree::compile_tree;
+pub use identity::{NO_COMPILE_WORLD_EXIT, NoIdentity, no_compile_world};
 pub(crate) use stats::Route;
 use stats::Miss;
 use serde_json::{Value as Json, json};
@@ -49,7 +52,9 @@ use std::path::{Path, PathBuf};
 /// What a process needs to load compiled Lisp.
 pub struct Config {
     /// The compile command: a program and its leading arguments, to which
-    /// the source file is appended.
+    /// the source file is appended. The process it starts boots on the
+    /// compile world, restored or built and waited for, whose identity
+    /// keys what it compiles (`identity`).
     /// Empty when this process compiles nothing: it loads what is
     /// compiled already, and source otherwise.
     pub compiler: Vec<OsString>,
@@ -70,10 +75,8 @@ pub struct Config {
     pub store: PathBuf,
     /// The compile environment's identity, the world a compile process
     /// restores: asked at the first compiled load, so a process that loads
-    /// nothing pays nothing, and again while there is none. None: no
-    /// compile world yet; a load compiles, which makes one, or reads
-    /// source.
-    pub identity: Box<dyn Fn() -> Option<String> + Send + Sync>,
+    /// nothing pays nothing, and again while it is pending.
+    pub identity: Box<dyn Fn() -> std::result::Result<String, NoIdentity> + Send + Sync>,
     /// The installation's Lisp trees, whose files have a compiled form as
     /// GNU's installed `.elc` files do.
     pub runtime: Vec<PathBuf>,
@@ -98,24 +101,14 @@ struct Configured {
     /// file it writes its record to (`write_record`).
     record: Option<PathBuf>,
     /// A compile process another started: its standard error is the
-    /// store's compile log, which every compile's diagnostic reaches once.
+    /// store's compile log, which every compile's diagnostic reaches once,
+    /// and its compile world is the one it booted on (`Config::compiler`).
     nested: bool,
     /// This process's temporary directory, where the records of the
     /// compile processes it starts are made (`start_compile`): its own, not
     /// the shared store, so a record a killed process leaves is no store's.
     scratch: PathBuf,
-    // CELL(Plain)
-    identity: std::sync::OnceLock<String>,
-}
-
-impl Configured {
-    fn identity(&self) -> Option<&str> {
-        if let Some(identity) = self.identity.get() {
-            return Some(identity);
-        }
-        let identity = (self.config.identity)()?;
-        Some(self.identity.get_or_init(|| identity))
-    }
+    identity: identity::Identity,
 }
 
 static CONFIG: std::sync::OnceLock<Configured> = std::sync::OnceLock::new();
@@ -169,7 +162,7 @@ pub fn configure(config: Config, compiling: Option<&Path>) {
             std::process::exit(124);
         });
     }
-    let _ = CONFIG.set(Configured { config, chain, trace, no_prune, record, nested, scratch, identity: std::sync::OnceLock::new() });
+    let _ = CONFIG.set(Configured { config, chain, trace, no_prune, record, nested, scratch, identity: identity::Identity::new() });
 }
 
 /// The chain CHAIN with FILE on it, unless it is there already (the
@@ -201,7 +194,7 @@ pub(crate) fn note_load(path: &Path, route: Route) {
 /// compile identity that keyed them: None while unknown (no store, or
 /// nothing has asked the identity yet: a load, or `identity`).
 pub(crate) fn stats() -> (stats::Stats, Option<&'static Path>, Option<&'static str>) {
-    let identity = configured().and_then(|c| c.identity.get()).map(String::as_str);
+    let identity = configured().and_then(|c| c.identity.known());
     (stats::snapshot(), store_dir(), identity)
 }
 
@@ -424,6 +417,7 @@ fn run_compile(configured: &Configured, program: OsString, args: Vec<OsString>, 
         let _ = kill_compile(&mut child);
         reap_compile(&mut child);
     }
+    configured.after_compile(status);
     compile_record(status, &record, &configured.config.store)
 }
 
@@ -608,10 +602,12 @@ impl Configured {
         let (route, artifact, data) = match found {
             Some((artifact, data)) => (Route::Taken, artifact, data),
             None if self.config.compiler.is_empty() => return miss(Miss::ReadOnly),
+            None if self.stopped() => return miss(Miss::NoIdentity),
             None if self.config.defer_misses => {
                 background::note_miss(path, load_path);
                 return miss(Miss::Deferred);
             }
+            None if !self.may_compile() => return miss(Miss::NoIdentity),
             None => match compile_now(self, path, load_path) {
                 Some(found) => found,
                 None => return miss(Miss::Failed),
@@ -643,8 +639,8 @@ impl Vm {
 
     /// The compiled load of the source file PATH (resolved), when this
     /// load is one: a stored artifact whose inputs hold, else one compiled
-    /// now. None loads PATH as source: no store, a compile refused,
-    /// failed or not ours to run, or PATH being compiled
+    /// now. None loads PATH as source: no store, no compile identity to
+    /// be had, a compile refused, failed or not ours to run, or PATH being compiled
     /// up this compile's chain (a cycle: gnus-sum's compile requires
     /// gnus-art, which requires gnus-sum), whatever the store holds, so a
     /// compile's result never depends on whether another one published

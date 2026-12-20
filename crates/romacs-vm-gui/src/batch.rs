@@ -190,8 +190,8 @@ fn compiled_store(worlds: Option<&Path>, interactive: bool) -> Option<(PathBuf, 
 }
 
 /// Load compiled Lisp in this process (`romacs_vm::compiled_lisp`) when
-/// it is asked for (by default in an INTERACTIVE session) and worlds are
-/// on, from the store [`compiled_store`] finds (WORLDS is a
+/// it is asked for (by default in an INTERACTIVE session) and worlds can
+/// be made ([`worlds_unavailable`]), from the store [`compiled_store`] finds (WORLDS is a
 /// `--world-store` given). A compile process restores the compile world,
 /// the batch world of the compile environment in the store's `worlds/`,
 /// and that world's identity keys every artifact. An interactive session
@@ -199,7 +199,7 @@ fn compiled_store(worlds: Option<&Path>, interactive: bool) -> Option<(PathBuf, 
 /// session compiles the file in the background (lisp/session/romacs-precompile.el).
 /// COMPILING is the file a compile process compiles.
 pub fn configure_compiled_lisp(worlds: Option<&Path>, interactive: bool, compiling: Option<&Path>) {
-    if !romacs_vm::compiled_lisp::requested(interactive) || romacs_vm::world::store::disabled() { return; }
+    if !romacs_vm::compiled_lisp::requested(interactive) || worlds_unavailable().is_some() { return; }
     let Some((store, compiles)) = compiled_store(worlds, interactive) else { return };
     configure_store(store, compiles, interactive, compiling);
 }
@@ -210,8 +210,23 @@ pub fn configure_compiled_lisp(worlds: Option<&Path>, interactive: bool, compili
 /// background compiles reach every file of the installation's trees in
 /// time.
 pub fn configure_worker_compiled_lisp(store: PathBuf) {
-    if !romacs_vm::compiled_lisp::requested(true) || romacs_vm::world::store::disabled() { return; }
+    if !romacs_vm::compiled_lisp::requested(true) || worlds_unavailable().is_some() { return; }
     configure_store(store, false, true, None);
+}
+
+/// Why this process can have no worlds, and so no compile world to key
+/// compiled Lisp by: worlds are off (`ROMACS_WORLD`), or its heap is no world
+/// arena, which no image maps into (`World::launch` boots such a process
+/// from source). Compiled Lisp is off then, as no compile identity can be
+/// had. None when it can have them.
+fn worlds_unavailable() -> Option<&'static str> {
+    if romacs_vm::world::store::disabled() {
+        Some("worlds are off (ROMACS_WORLD=off)")
+    } else if !romacs_vm::world::arena::active() {
+        Some("no world arena: this process's heap cannot hold a world image")
+    } else {
+        None
+    }
 }
 
 /// The installation's Lisp trees, every directory of it a session loads
@@ -279,17 +294,24 @@ fn configure_store(store: PathBuf, writable: bool, defer_misses: bool, compiling
         // environment records are asked of the compile environment, where
         // the world is built and restored, not of this process's: a
         // session's or an installer's LOGNAME is none of a compile's.
+        //
+        // A store the compile world cannot live in (a path through a
+        // symlink, say) or a library that cannot be identified gives none
+        // for good; no compile world published yet gives none for now.
         identity: Box::new({
             let world = std::sync::OnceLock::new();
             let roots: Vec<PathBuf> = root.iter().cloned().collect();
             let environment = compile_processes;
             move || {
-                let world = world.get_or_init(|| World::new(worlds.clone(), recipe.clone()).ok()).as_ref()?;
+                use romacs_vm::compiled_lisp::NoIdentity;
+                let world = world.get_or_init(|| World::new(worlds.clone(), recipe.clone()).map_err(|e| e.to_string())).as_ref()
+                    .map_err(|why| NoIdentity::Unavailable(format!("no compile world in {}: {why}", worlds.display())))?;
                 let (source, lisp) = compile_lisp_digest(world, &roots, &environment, RESTORED.get());
                 diagnose(&serde_json::json!({"compile_identity": source, "lisp": lisp}));
-                let lisp = lisp?;
-                let libraries = romacs_vm::world::store::libraries_identity().ok()?;
-                Some(format!("compile build {} libraries {libraries} {GEOMETRY} lisp {lisp}", env!("ROMACS_BUILD_ID")))
+                let lisp = lisp.ok_or(NoIdentity::Pending)?;
+                let libraries = romacs_vm::world::store::libraries_identity()
+                    .map_err(|why| NoIdentity::Unavailable(format!("no compile identity: {why}")))?;
+                Ok(format!("compile build {} libraries {libraries} {GEOMETRY} lisp {lisp}", env!("ROMACS_BUILD_ID")))
             }
         }),
         runtime,
@@ -302,14 +324,19 @@ fn configure_store(store: PathBuf, writable: bool, defer_misses: bool, compiling
 /// and publishes its artifact, whose path the last line of standard
 /// output names. A FILE that failed to compile, now or when the held
 /// artifact was made, exits with `COMPILE_FAILED_EXIT`, its record
-/// written: it loads as source.
+/// written: it loads as source. With no compile world to key the compile
+/// by, it exits with `NO_COMPILE_WORLD_EXIT`.
 pub fn compile_lisp(file: PathBuf, store: Option<PathBuf>) -> Result<(), String> {
     let file = std::path::absolute(file).map_err(|e| e.to_string())?;
     if let Some(home) = std::env::var_os("HOME") { std::env::set_current_dir(home).map_err(|e| e.to_string())?; }
     configure_compiled_lisp(store.as_deref(), false, Some(&file));
-    let failed = super::spawn_evaluator(move || -> Result<bool, String> {
+    let status = super::spawn_evaluator(move || -> Result<i32, String> {
         let mut vm = boot(store, true)?;
         attach_cells(&mut vm);
+        if romacs_vm::compiled_lisp::no_compile_world() {
+            eprintln!("romacs-compile: {}: no compile world", file.display());
+            return Ok(romacs_vm::compiled_lisp::NO_COMPILE_WORLD_EXIT);
+        }
         // A tree's compile (none given) keeps the chain's own.
         if let Ok(path) = std::env::var(romacs_vm::compiled_lisp::LOAD_PATH)
             && !path.is_empty()
@@ -325,10 +352,10 @@ pub fn compile_lisp(file: PathBuf, store: Option<PathBuf>) -> Result<(), String>
         // on the same `load-path'.
         println!("romacs-compile: {} {}", if held { "held" } else { "compiled" }, artifact.display());
         romacs_vm::compiled_lisp::write_record(&artifact, held, load_path)?;
-        Ok(failed.is_some())
+        Ok(if failed.is_some() { romacs_vm::compiled_lisp::COMPILE_FAILED_EXIT } else { 0 })
     })?.join().map_err(|_| "compile process panicked".to_owned())??;
-    if failed {
-        std::process::exit(romacs_vm::compiled_lisp::COMPILE_FAILED_EXIT);
+    if status != 0 {
+        std::process::exit(status);
     }
     Ok(())
 }
@@ -343,6 +370,9 @@ pub fn compile_lisp(file: PathBuf, store: Option<PathBuf>) -> Result<(), String>
 /// faults are files that failed to compile (their artifacts say so, and
 /// they load as source) exits with status 2, for the installer to judge.
 pub fn compile_lisp_tree(jobs: usize) -> Result<(), String> {
+    if let Some(why) = worlds_unavailable() {
+        return Err(format!("compiled Lisp is off in this process: {why}"));
+    }
     configure_compiled_lisp(None, true, None);
     let summary = romacs_vm::compiled_lisp::compile_tree(jobs)?;
     println!("{summary}");

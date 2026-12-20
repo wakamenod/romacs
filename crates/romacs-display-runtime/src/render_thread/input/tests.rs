@@ -1025,3 +1025,44 @@ fn a_family_stays_held_while_either_key_is_down() {
     let got: Vec<u32> = key_edges(&emacs).into_iter().map(|edge| edge.modifiers).collect();
     assert_eq!(got, [TransportModifierBit::Shift.mask(), 0, 0], "the reset, then a release after it holds nothing");
 }
+
+/// A key that names no character is a function key to a policy that
+/// tells them apart; a character, typed or by its keysym, is ordinary.
+#[test]
+fn keys_that_name_no_character_are_function_keys() {
+    use romacs_display_protocol::modifier_policy::EventKind::{Function, Ordinary};
+    assert_eq!(key_kind(FrontendKey::Character('q')), Ordinary);
+    assert_eq!(key_kind(FrontendKey::Keysym(0x61)), Ordinary);
+    assert_eq!(key_kind(FrontendKey::Keysym(0x0100_00e9)), Ordinary);
+    assert_eq!(key_kind(FrontendKey::Event("ns-power-off")), Ordinary);
+    for named in [0xff51, 0xff0d, 0xff09, 0xffbe, 0xffff] {
+        assert_eq!(key_kind(FrontendKey::Keysym(named)), Function, "keysym {named:#x}");
+    }
+}
+
+/// A control-text key gets Ctrl added where the platform's Control is
+/// always Emacs's; where a policy cooked the mask (macOS), it stands, so
+/// a Control key remapped to super is not made Ctrl again.
+#[test]
+fn control_text_adds_ctrl_only_to_an_uncooked_mask() {
+    let (ctrl, super_) = (TransportModifierBit::Ctrl.mask(), TransportModifierBit::Super.mask());
+    assert_eq!(control_text_modifiers(0, true), ctrl);
+    assert_eq!(control_text_modifiers(super_, false), super_);
+    assert_eq!(control_text_modifiers(ctrl, false), ctrl);
+}
+
+/// A modifier key that stands for no modifier (`none`) holds nothing in a
+/// key edge, and its release leaves the other keys' bits alone.
+#[test]
+fn an_edge_of_a_key_that_is_no_modifier_holds_nothing() {
+    let mut families = MODIFIER_KEYS;
+    families[6].1 = None;
+    families[4].1 = Some(TransportModifierBit::Super);
+    let super_ = TransportModifierBit::Super.mask();
+    let (mask, held) = edge_modifiers(&families, 0, 0, winit::keyboard::KeyCode::MetaLeft, true);
+    assert_eq!(mask, 0);
+    let (mask, held) = edge_modifiers(&families, mask, held, winit::keyboard::KeyCode::AltLeft, true);
+    assert_eq!(mask, super_);
+    let (mask, _) = edge_modifiers(&families, mask, held, winit::keyboard::KeyCode::MetaLeft, false);
+    assert_eq!(mask, super_, "Option, super here, is still down");
+}

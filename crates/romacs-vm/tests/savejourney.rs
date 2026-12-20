@@ -267,16 +267,16 @@ fn filename_case_measures_a_real_casefold_directory() {
     assert_eq!(eval(&mut vm, &source), "(t t t nil nil nil)", "CASEFOLD_MEASURED");
 }
 /// macOS asks the filesystem (pathconf `_PC_CASE_SENSITIVE`): what
-/// `file-name-case-insensitive-p' answers of a directory, a file in it and
+/// `file-name-case-insensitive-p` answers of a directory, a file in it and
 /// a missing name there is what the filesystem does with a name in another
 /// case.
 #[cfg(target_os = "macos")]
 #[test]
 fn filename_case_asks_the_filesystem() {
     let fixture = Fixture::new();
-    std::fs::write(fixture.0.join("Abc"), b"").unwrap();
-    let folds = fixture.0.join("ABC").exists();
-    let names = [fixture.0.clone(), fixture.0.join("Abc"), fixture.0.join("missing/nested")];
+    std::fs::write(fixture.probe.join("Abc"), b"").unwrap();
+    let folds = fixture.probe.join("ABC").exists();
+    let names = [fixture.probe.clone(), fixture.probe.join("Abc"), fixture.probe.join("missing/nested")];
     let calls: Vec<String> = names.iter().map(|name| format!("(file-name-case-insensitive-p {})", serde_json::to_string(name).unwrap())).collect();
     let answer = if folds { "t" } else { "nil" };
     assert_eq!(eval(&mut Vm::new(), &format!("(list {})", calls.join(" "))), format!("({answer} {answer} {answer})"));

@@ -146,7 +146,7 @@ pub(crate) static C_VARIABLES: &[CVariable] = &[
     CVariable { name: "minibuffer-local-map", gnu: "keymap.c:3362", kind: Kind::Lisp(Init::List(&[Init::Symbol("keymap")])) },
     // Census (first failure of a file at 6eb76ddc, WARM and COLD counts):
     // 19/19 files.
-    CVariable { name: "system-type", gnu: "emacs.c:3500", kind: Kind::Lisp(Init::Symbol("gnu/linux")) },
+    CVariable { name: "system-type", gnu: "emacs.c:3500", kind: Kind::Lisp(Init::Symbol(super::build_system::SYSTEM_TYPE)) },
     CVariable { name: "system-name", gnu: "editfns.c:4858", kind: Kind::Lisp(Init::SystemName) },
     // GNU expands "../" against the build-time PATH_DUMPLOADSEARCH's first
     // entry (the source lisp directory). Preserve that build source root,

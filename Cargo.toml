@@ -213,6 +213,12 @@ swash = "0.2.9"
 harfrust = "0.5.2"
 ttf-parser = "0.25"
 arboard = "3.4"
+# macOS's application around the windows (romacs-display-runtime
+# `macos_app`). Versions track the objc2 generation winit already pulls in,
+# so the graph keeps a single objc2.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std"] }
 smithay-clipboard = "0.7.3"
 
 
